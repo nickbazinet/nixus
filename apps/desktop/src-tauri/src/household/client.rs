@@ -1122,4 +1122,254 @@ mod tests {
             assert_eq!(code_for_status(status), None, "status {status}");
         }
     }
+
+    // --- the real client against a loopback stub (36.6 review finding 6) -------------------
+    //
+    // Minimal on purpose: `billing_client.rs` owns the exhaustive version of this harness, and
+    // what is untested here otherwise is the only thing `send` adds over the pure functions
+    // above — the single refresh-and-retry budget, and the envelope-to-refusal mapping as the
+    // REAL response path produces it rather than as a unit test hands it over.
+
+    const TOKEN_BASE_URL_ENV: &str = "NIXUS_TEST_COGNITO_TOKEN_BASE_URL";
+    const SUBJECT: &str = "11111111-2222-3333-4444-555555555555";
+    const FULL_SCOPES: &str = "openid email profile nixus-api/household";
+
+    fn jwt(payload: &str) -> String {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        format!(
+            "{}.{}.{}",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#),
+            URL_SAFE_NO_PAD.encode(payload),
+            "c2ln"
+        )
+    }
+
+    fn stub_access_token(marker: &str) -> String {
+        jwt(&format!(
+            r#"{{"sub":"{SUBJECT}","token_use":"access","scope":"{FULL_SCOPES}","jti":"{marker}"}}"#
+        ))
+    }
+
+    fn stub_id_token() -> String {
+        jwt(&format!(
+            r#"{{"sub":"{SUBJECT}","email":"user@example.com","token_use":"id"}}"#
+        ))
+    }
+
+    struct Stub {
+        server: std::sync::Arc<tiny_http::Server>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        authorizations: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    /// Replies in order; the last reply repeats, so a test expecting one call fails loudly on a
+    /// second instead of hanging.
+    fn spawn_stub(script: Vec<(u16, String)>) -> (String, Stub) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("stub binds"));
+        let base = format!(
+            "http://127.0.0.1:{}",
+            server.server_addr().to_ip().expect("ip addr").port()
+        );
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let authorizations = Arc::new(Mutex::new(Vec::new()));
+        let stub = Stub {
+            server: Arc::clone(&server),
+            calls: Arc::clone(&calls),
+            authorizations: Arc::clone(&authorizations),
+        };
+
+        std::thread::spawn(move || {
+            while let Ok(request) = server.recv() {
+                let index = calls.fetch_add(1, Ordering::SeqCst);
+                let authorization = request
+                    .headers()
+                    .iter()
+                    .find(|header| header.field.equiv("Authorization"))
+                    .map(|header| header.value.as_str().to_string())
+                    .unwrap_or_default();
+                authorizations
+                    .lock()
+                    .expect("auth lock")
+                    .push(authorization);
+
+                let (status, reply) = script
+                    .get(index)
+                    .or_else(|| script.last())
+                    .cloned()
+                    .unwrap_or((503, String::new()));
+                let header =
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+                        .expect("header");
+                let _ = request.respond(
+                    tiny_http::Response::from_string(reply)
+                        .with_status_code(status)
+                        .with_header(header),
+                );
+            }
+        });
+
+        (base, stub)
+    }
+
+    fn with_stub<T>(script: Vec<(u16, String)>, body: impl FnOnce() -> T) -> (T, Stub) {
+        let _guard = crate::credentials::test_keyring_guard();
+        let (base, stub) = spawn_stub(script);
+        let (token_base, token_stub) = spawn_stub(vec![(
+            200,
+            serde_json::json!({
+                "access_token": stub_access_token("refreshed"),
+                "id_token": stub_id_token(),
+                "expires_in": 3600,
+            })
+            .to_string(),
+        )]);
+
+        crate::credentials::store_cognito_session(&crate::models::CognitoSession {
+            access_token: stub_access_token("original"),
+            id_token: stub_id_token(),
+            refresh_token: "refresh".to_string(),
+            expires_at: 4_000_000_000,
+        })
+        .expect("session stored");
+
+        std::env::set_var(TEST_OVERRIDE_ENV, &base);
+        std::env::set_var(TOKEN_BASE_URL_ENV, &token_base);
+
+        let outcome = body();
+
+        std::env::remove_var(TEST_OVERRIDE_ENV);
+        std::env::remove_var(TOKEN_BASE_URL_ENV);
+        stub.server.unblock();
+        token_stub.server.unblock();
+
+        (outcome, stub)
+    }
+
+    fn credentials_body() -> String {
+        serde_json::json!({
+            "access": "read_write",
+            "access_key_id": "ASIAEXAMPLE",
+            "secret_access_key": "secret-example",
+            "session_token": "session-example",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "bucket": "nixus-sync-objects-example",
+            "region": "us-east-1",
+            "prefix": "hh/7f3c2b10-5d6e-4a21-9c84-1b2d3e4f5a60/",
+        })
+        .to_string()
+    }
+
+    fn wire_envelope(code: &str) -> String {
+        serde_json::json!({
+            "error": { "code": code, "message": "refused", "request_id": "req-1" }
+        })
+        .to_string()
+    }
+
+    /// AD-9's single refresh-and-retry, on the one route that exists: the second attempt must
+    /// carry a DIFFERENT token, or the retry is a replay that cannot repair anything.
+    #[test]
+    fn a_401_is_retried_exactly_once_with_a_refreshed_token() {
+        use std::sync::atomic::Ordering;
+
+        let (outcome, stub) = with_stub(
+            vec![
+                (401, String::from(r#"{"message":"Unauthorized"}"#)),
+                (200, credentials_body()),
+            ],
+            || tauri::async_runtime::block_on(post_credentials(SUBJECT)),
+        );
+
+        let session = outcome.expect("the retry succeeds");
+        assert!(!session.is_read_only());
+        assert_eq!(stub.calls.load(Ordering::SeqCst), 2);
+
+        let authorizations = stub.authorizations.lock().expect("auth");
+        assert!(authorizations[0].starts_with("Bearer "));
+        assert_ne!(
+            authorizations[0], authorizations[1],
+            "the retry must spend the refreshed token, not replay the rejected one"
+        );
+    }
+
+    /// A second `401` is a signed-out session, never a third attempt.
+    #[test]
+    fn a_second_401_signs_out_rather_than_retrying_again() {
+        use std::sync::atomic::Ordering;
+
+        let (outcome, stub) = with_stub(
+            vec![(401, String::from(r#"{"message":"Unauthorized"}"#))],
+            || tauri::async_runtime::block_on(post_credentials(SUBJECT)),
+        );
+
+        assert_eq!(
+            outcome.expect_err("refused"),
+            HouseholdRefusal::SignedOut,
+            "a session the service rejects twice is not a transient fault"
+        );
+        assert_eq!(
+            stub.calls.load(Ordering::SeqCst),
+            2,
+            "one attempt plus one retry, never a third"
+        );
+    }
+
+    /// The envelope decides, through the real response path, and a `403` is NEVER retried: no
+    /// refresh can repair a lapsed plan, a read-only membership or a removed member.
+    #[test]
+    fn an_envelope_becomes_its_contract_refusal_and_a_403_is_never_retried() {
+        use std::sync::atomic::Ordering;
+
+        for (status, code, expected) in [
+            (
+                403,
+                "not_member",
+                HouseholdRefusal::Refused {
+                    code: Some("not_member"),
+                    recoverable: false,
+                },
+            ),
+            (
+                403,
+                "household_read_only",
+                HouseholdRefusal::Refused {
+                    code: Some("household_read_only"),
+                    recoverable: false,
+                },
+            ),
+            // A code this build's closed union cannot name degrades to `None` through the real
+            // response path too — never to a neighbour.
+            (
+                403,
+                "something_a_later_service_invented",
+                HouseholdRefusal::Refused {
+                    code: None,
+                    recoverable: false,
+                },
+            ),
+            (
+                429,
+                "rate_limited",
+                HouseholdRefusal::Refused {
+                    code: Some("rate_limited"),
+                    recoverable: true,
+                },
+            ),
+        ] {
+            let (outcome, stub) = with_stub(vec![(status, wire_envelope(code))], || {
+                tauri::async_runtime::block_on(post_credentials(SUBJECT))
+            });
+
+            assert_eq!(outcome.expect_err("refused"), expected, "code {code}");
+            assert_eq!(
+                stub.calls.load(Ordering::SeqCst),
+                1,
+                "a stated refusal spends no refresh budget ({code})"
+            );
+        }
+    }
 }

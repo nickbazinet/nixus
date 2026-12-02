@@ -53,9 +53,19 @@ pub enum CredentialsError {
     /// The broker refused, or could not be reached. Carries the service's own answer.
     Refused(HouseholdRefusal),
     /// The broker answered with a session this build cannot use: an `expires_at` that is not an
-    /// RFC 3339 instant, an empty secret, or a `prefix` that is not a `hh/<hid>/` root. Not
-    /// retryable as-is, and never half-used.
+    /// RFC 3339 instant, an empty secret, an access level outside the contract's vocabulary, or a
+    /// `prefix` that is not a `hh/<hid>/` root. Not retryable as-is, and never half-used.
     Unusable,
+    /// The broker answered for a DIFFERENT household than this engine is running against: the
+    /// prefix is well-formed but names another mailbox.
+    ///
+    /// Its own variant and not `Unusable`, because the two have different consequences: an
+    /// unusable answer is a malformed response to retry nothing about, while this one is the pin
+    /// refusal AD-7 exists for — writing a converged dataset into another household's prefix
+    /// would make it a second source of truth. `ScopeCredentialError::pin_mismatch` surfaces it,
+    /// so it reaches the same `account_mismatch` fault, state `error` and persisted freeze as the
+    /// account path's own mismatch.
+    PrefixMismatch,
     /// A fresh broker call answered with a session that has already expired — this computer's
     /// clock and AWS's disagree by more than the session length. Caching it would produce one
     /// broker call per request forever, so it is terminal instead.
@@ -73,7 +83,9 @@ impl CredentialsError {
                         ..
                     }
             ),
-            CredentialsError::Unusable | CredentialsError::Expired => false,
+            CredentialsError::Unusable
+            | CredentialsError::PrefixMismatch
+            | CredentialsError::Expired => false,
         }
     }
 }
@@ -112,10 +124,18 @@ impl BrokeredSession {
             .map_err(|_| CredentialsError::Unusable)?
             .with_timezone(&Utc);
 
-        let prefix = wire.prefix.trim();
-        if !prefix.starts_with("hh/") || !prefix.ends_with('/') {
+        // The access level is a CLOSED vocabulary (`client::ACCESS_LEVELS`), and an unknown or
+        // empty value must not fail open: `is_read_only` compares against `"read_only"`, so a
+        // broker answering `""`, `readonly` or a level a later version adds would otherwise be
+        // used as full read-write access to a shared ledger.
+        if !super::client::ACCESS_LEVELS.contains(&wire.access.as_str()) {
             return Err(CredentialsError::Unusable);
         }
+
+        if !is_household_prefix(wire.prefix.trim()) {
+            return Err(CredentialsError::Unusable);
+        }
+        let prefix = wire.prefix.trim();
 
         for secret in [
             &wire.access_key_id,
@@ -173,6 +193,30 @@ impl BrokeredSession {
             remaining
         }
     }
+}
+
+/// Exactly `hh/<segment>/`, and nothing that could be read as something else.
+///
+/// `starts_with("hh/") && ends_with('/')` admitted `hh//`, `hh/a/b/`, `hh/../` and a percent
+/// escape — and this string is the authority every object key is joined under, so a traversal or
+/// an empty segment in it is a write outside the session policy (or into another household's
+/// prefix) rather than a cosmetic problem. The id itself is checked against the SCOPE as well
+/// (`sync::scope`), which is what ties it to the household this engine is running against; this
+/// check is what makes the string a prefix at all.
+fn is_household_prefix(prefix: &str) -> bool {
+    let parts: Vec<&str> = prefix.split('/').collect();
+    if parts.len() != 3 || parts[0] != "hh" || !parts[2].is_empty() {
+        return false;
+    }
+
+    let id = parts[1];
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains('%')
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 impl fmt::Debug for BrokeredSession {
@@ -253,11 +297,17 @@ where
             }
         }
 
-        let wire = self
-            .broker
-            .broker()
-            .await
-            .map_err(CredentialsError::Refused)?;
+        let wire = match self.broker.broker().await {
+            Ok(wire) => wire,
+            Err(refusal) => {
+                // A refusal — above all `not_member`, which is HD-10's trigger — must not leave
+                // the previous session reachable: it was brokered against a membership that no
+                // longer holds, and keeping it would let writes continue for up to the 720 s
+                // refresh margin after access was revoked.
+                *cached = None;
+                return Err(CredentialsError::Refused(refusal));
+            }
+        };
 
         let fresh = match BrokeredSession::from_wire(&wire, self.clock.now()) {
             Ok(fresh) => fresh,
@@ -495,19 +545,110 @@ mod tests {
         assert!(holder.current().await.expect("brokers").read_only);
     }
 
+    /// 36.6 review finding 2: the cache is PRE-POPULATED, so this proves the refusal CLEARS a
+    /// live session and not merely that none was ever held. A `not_member` that left the previous
+    /// session reachable would keep writes working for up to the 720 s refresh margin after the
+    /// membership ended — which is exactly the window HD-10 turns into a local copy.
     #[tokio::test]
-    async fn a_refusal_is_carried_with_its_contract_recoverability_and_holds_nothing() {
+    async fn a_refusal_is_carried_with_its_contract_recoverability_and_drops_the_held_session() {
         let holder = holder(
-            vec![Err(HouseholdRefusal::Refused {
-                code: Some("not_member"),
-                recoverable: false,
-            })],
+            vec![
+                Ok(wire(at(1_700_000_900), "read_write")),
+                Err(HouseholdRefusal::Refused {
+                    code: Some("not_member"),
+                    recoverable: false,
+                }),
+            ],
             1_700_000_000,
         );
 
+        holder.current().await.expect("the first call brokers");
+        assert!(
+            holder.cached.lock().await.is_some(),
+            "a session really is held before the refusal"
+        );
+
+        // Past the refresh margin, so the next call re-brokers and is refused.
+        holder.clock.set(1_700_000_800);
         let error = holder.current().await.expect_err("a refusal fails");
+        assert_eq!(
+            error,
+            CredentialsError::Refused(HouseholdRefusal::Refused {
+                code: Some("not_member"),
+                recoverable: false
+            })
+        );
         assert!(!error.retryable());
-        assert!(holder.cached.lock().await.is_none());
+        assert!(
+            holder.cached.lock().await.is_none(),
+            "a refused re-broker must not leave the old session reachable"
+        );
+    }
+
+    /// 36.6 review finding 1: `access` is a closed vocabulary and an unknown value must not fail
+    /// open to read-write. `""`, `readonly` and a level a later version introduces are all
+    /// refused rather than used.
+    #[tokio::test]
+    async fn an_access_level_outside_the_contract_is_refused_rather_than_read_as_read_write() {
+        for unknown in ["", "readonly", "read-only", "READ_ONLY", "admin", "write"] {
+            let holder = holder(vec![Ok(wire(at(1_700_000_900), unknown))], 1_700_000_000);
+
+            assert_eq!(
+                holder.current().await.expect_err("an unknown level fails"),
+                CredentialsError::Unusable,
+                "access {unknown:?} must not be usable"
+            );
+        }
+
+        for known in super::super::client::ACCESS_LEVELS {
+            let holder = holder(vec![Ok(wire(at(1_700_000_900), known))], 1_700_000_000);
+            holder
+                .current()
+                .await
+                .unwrap_or_else(|_| panic!("the contract's own level {known} is usable"));
+        }
+    }
+
+    /// 36.6 review finding 4: the prefix is the authority every object key is joined under, so it
+    /// has to be exactly `hh/<id>/` — not merely something that starts with `hh/` and ends with a
+    /// slash. A traversal or an empty segment in it is a write outside the session policy.
+    #[tokio::test]
+    async fn a_prefix_that_is_not_exactly_one_household_root_is_refused() {
+        for malformed in [
+            "hh//",
+            "hh/../",
+            "hh/./",
+            "hh/a/b/",
+            &format!("hh/{HID}/log/"),
+            &format!("hh/{HID}"),
+            &format!("hh/%2e%2e/{HID}/"),
+            "hh/a%2fb/",
+            "acct/123/",
+            "/hh/a/",
+            "hh/",
+        ] {
+            let mut answer = wire(at(1_700_000_900), "read_write");
+            answer.prefix = malformed.to_string();
+            let holder = holder(vec![Ok(answer)], 1_700_000_000);
+
+            assert_eq!(
+                holder
+                    .current()
+                    .await
+                    .expect_err("a malformed prefix fails"),
+                CredentialsError::Unusable,
+                "prefix {malformed:?} must not be usable"
+            );
+        }
+
+        // And the real shape still is, with surrounding whitespace trimmed.
+        let mut padded = wire(at(1_700_000_900), "read_write");
+        padded.prefix = format!("  hh/{HID}/  ");
+        let holder = holder(vec![Ok(padded)], 1_700_000_000);
+        assert_eq!(
+            holder.current().await.expect("the real shape works").prefix,
+            format!("hh/{HID}/")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

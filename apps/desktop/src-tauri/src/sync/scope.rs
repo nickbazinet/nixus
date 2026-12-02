@@ -422,6 +422,14 @@ impl ScopeCredentialError {
             Self::Account(GatedError::Blocked(super::gate::SyncBlocked::PinMismatch { field })) => {
                 Some(PinMismatch { field: *field })
             }
+            // A broker answering for another household is the SAME fault as a vend for another
+            // identity: the mailbox the credentials unlock is not the one this engine is running
+            // against. Reported on `IdentityId` — the field that means "wrong mailbox" — so it
+            // reaches `SyncFault::code() == "account_mismatch"`, state `error` and the persisted
+            // freeze, instead of being retried as an ordinary refusal.
+            Self::Household(CredentialsError::PrefixMismatch) => Some(PinMismatch {
+                field: PinField::IdentityId,
+            }),
             _ => None,
         }
     }
@@ -556,7 +564,9 @@ where
         // be the same string: a broker answering with another household's prefix would otherwise
         // have this engine write a converged dataset into it.
         if session.prefix != self.scope.prefix_root() {
-            return Err(ScopeCredentialError::Household(CredentialsError::Unusable));
+            return Err(ScopeCredentialError::Household(
+                CredentialsError::PrefixMismatch,
+            ));
         }
 
         Ok(ScopedCredentials {
@@ -887,8 +897,23 @@ mod tests {
 
         assert_eq!(
             error,
-            ScopeCredentialError::Household(CredentialsError::Unusable)
+            ScopeCredentialError::Household(CredentialsError::PrefixMismatch)
         );
         assert!(!error.retryable());
+        // AC: it refuses exactly like the account path's pin mismatch, so it reaches the freeze
+        // rather than a retry loop (36.6 review finding 3).
+        assert_eq!(
+            error.pin_mismatch(),
+            Some(PinMismatch {
+                field: PinField::IdentityId
+            })
+        );
+        assert_eq!(
+            SyncFault::Auth(AuthError::PinMismatch(
+                error.pin_mismatch().expect("a pin mismatch")
+            ))
+            .code(),
+            "account_mismatch"
+        );
     }
 }
