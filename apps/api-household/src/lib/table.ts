@@ -81,6 +81,14 @@ export const VERSION_ATTRIBUTE = "version";
 export const EXPIRES_AT_ATTRIBUTE = "expires_at";
 
 /**
+ * The tombstone-only marker saying a removed member's own objects were confirmed
+ * deleted (Story 37.1 review; Story 37.5's sweep re-cleans a tombstone without
+ * it). Absent on every LIVE member row on purpose: a `null` there would read as
+ * a claim about a current member's published projection.
+ */
+export const OBJECTS_CLEANED_ATTRIBUTE = "objects_cleaned";
+
+/**
  * The claim must look like a Cognito `sub`, and a household id like the
  * server-generated UUIDv4 it is, BEFORE either becomes half of a key.
  *

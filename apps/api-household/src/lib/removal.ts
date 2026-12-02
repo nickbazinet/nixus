@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
-import type { MemberRemovalReason } from "@nixus/shared";
+import {
+  HOUSEHOLD_CREDENTIALS_DURATION_SECONDS,
+  type MemberRemovalReason,
+} from "@nixus/shared";
 
 import type { RequestInstant } from "./clock.ts";
 import { fail } from "./errors.ts";
 import { logHouseholdAnomaly } from "./logging.ts";
 import {
   callerMember,
+  cancelPendingInviteItems,
   liveMemberCount,
+  memberObjectsCleanedUpdate,
   metaGuardAndBump,
   newEventRecord,
   readHouseholdSnapshot,
@@ -118,6 +123,49 @@ export async function removeMember(args: {
   // comment. A failure here is loud but not fatal - the membership change is
   // already true, and refusing the request would tell a member who HAS left that
   // they have not.
+  const objectsDeleted = await cleanUpMemberObjects({
+    context,
+    targetSub,
+    instant,
+  });
+
+  return {
+    snapshot: await snapshotAfterRemoval({
+      context,
+      instant,
+      before: snapshot,
+      targetSub,
+      reason,
+      archived,
+    }),
+    archived,
+    alreadyRemoved,
+    objectsDeleted,
+  };
+}
+
+/**
+ * Deletes the departed member's own namespaces and, if that ran to completion,
+ * stamps the tombstone so Story 37.5's sweep knows not to look again.
+ *
+ * The marker is the point of this being a function (Story 37.1 review): a removed
+ * member's brokered session lives up to
+ * `HOUSEHOLD_CREDENTIALS_DURATION_SECONDS` longer, so their device can re-`PUT`
+ * its projection and inbox objects AFTER this cleanup - and nothing else in the
+ * service would ever look at those prefixes again. An unmarked tombstone is what
+ * makes the sweep's re-clean possible.
+ *
+ * Nothing here throws, including the marker write: by now the membership change
+ * has committed, and an unwritten marker costs one extra idempotent cleanup
+ * rather than a wrong answer.
+ */
+async function cleanUpMemberObjects(args: {
+  readonly context: RecordContext;
+  readonly targetSub: string;
+  readonly instant: RequestInstant;
+}): Promise<boolean> {
+  const { context, targetSub, instant } = args;
+
   const cleanup = await deleteMemberObjects({
     householdId: context.householdId,
     memberSub: targetSub,
@@ -129,15 +177,96 @@ export async function removeMember(args: {
       sub: targetSub,
       household_id: context.householdId,
     });
+    return false;
   }
 
-  return {
-    snapshot: await readHouseholdSnapshot(context, instant),
-    archived,
-    alreadyRemoved,
-    objectsDeleted: cleanup.complete,
-  };
+  try {
+    await transactWrite([
+      {
+        Update: {
+          TableName: tableName(),
+          Key: householdMemberKey(context.householdId, targetSub),
+          ...memberObjectsCleanedUpdate({
+            instant,
+            householdId: context.householdId,
+          }),
+        },
+      },
+    ]);
+  } catch {
+    // An unmarked tombstone is the SAFE side of this failure: the sweep will
+    // re-list two prefixes that are already empty. The reason is not logged
+    // because a DynamoDB error message can carry the composed key (HD-12); the
+    // anomaly below says what an operator needs.
+    logHouseholdAnomaly({
+      request_id: context.requestId,
+      anomaly: "member_objects_not_deleted",
+      sub: targetSub,
+      household_id: context.householdId,
+    });
+  }
+  return true;
 }
+
+/**
+ * The household as it is after the removal, WITHOUT a read that can fail the
+ * request (Story 37.1 review finding).
+ *
+ * The re-read is still preferred - it is the only thing that sees a concurrent
+ * change - but `readHouseholdSnapshot` refuses with an UNSTATED `unavailable`
+ * when `META` or the member list does not parse, and by this point the removal
+ * has COMMITTED. Raising here would answer "you could not leave" to somebody who
+ * has left, which is precisely the state HD-10's local copy must be reached from.
+ *
+ * So a failed re-read falls back to projecting the committed transaction onto the
+ * snapshot the caller already read: the target becomes their tombstone, `version`
+ * is bumped and the household is archived if this removal archived it. That is
+ * the same arithmetic the transaction performed, so the fallback is not a guess.
+ */
+async function snapshotAfterRemoval(args: {
+  readonly context: RecordContext;
+  readonly instant: RequestInstant;
+  readonly before: HouseholdSnapshot;
+  readonly targetSub: string;
+  readonly reason: MemberRemovalReason;
+  readonly archived: boolean;
+}): Promise<HouseholdSnapshot> {
+  try {
+    return await readHouseholdSnapshot(args.context, args.instant);
+  } catch {
+    const { before, targetSub, reason, instant, archived } = args;
+    return {
+      household: {
+        ...before.household,
+        status: archived ? "archived" : before.household.status,
+        version: before.household.version + 1,
+      },
+      members: before.members.map((member) =>
+        member.member_sub === targetSub
+          ? {
+              ...member,
+              status: "removed",
+              removed_at: instant.iso,
+              removal_reason: reason,
+              grace_ends_at: null,
+            }
+          : member,
+      ),
+      // Archiving cancels every pending invitation in the same transaction.
+      pendingInvites: archived ? [] : before.pendingInvites,
+      objectsCleanedAt: before.objectsCleanedAt,
+    };
+  }
+}
+
+/**
+ * How long after a removal the departed member's own device can still write
+ * their namespaces, and therefore how long a cleanup's result stays unproven.
+ * It IS the brokered credential lifetime (HD-3): the session the broker minted
+ * before the transaction keeps working until it expires.
+ */
+export const MEMBER_OBJECT_RECLEAN_AFTER_SECONDS =
+  HOUSEHOLD_CREDENTIALS_DURATION_SECONDS;
 
 async function commitRemoval(args: {
   readonly context: RecordContext;
@@ -198,10 +327,36 @@ async function commitRemoval(args: {
           ConditionExpression: "attribute_not_exists(pk)",
         },
       },
+      // Archiving the household cancels its pending invitations in the SAME
+      // transaction (Story 37.1 review finding): an invite that outlived its
+      // household can only ever be answered with a refusal, while still being
+      // listed to the invitee as pending. Bounded by
+      // HOUSEHOLD_MAX_PENDING_INVITES, and appended LAST so the positional
+      // indexes the cancellation handling below is written against do not move.
+      ...(args.archive
+        ? cancelPendingInviteItems({
+            householdId,
+            invites: snapshot.pendingInvites,
+          })
+        : []),
     ]);
   } catch (error: unknown) {
     const cancelled = cancelledConditionIndexes(error);
     if (cancelled === null) throw error;
+    // A cancellation this path can RECOVER from is one whose failed conditions
+    // are all races it knows the meaning of: the member row's own status guard
+    // (index 0) and `META`'s version guard (index 2). Every other reason is
+    // something else entirely - a cancellation with no failed condition at all
+    // (a transaction conflict, a throttle), or the `EVENT#` key colliding, which
+    // would mean a repeated UUID rather than a concurrent removal. Re-reading
+    // and answering "already removed" or "try again" for those would turn an
+    // unexplained failure into a membership claim.
+    if (
+      cancelled.length === 0 ||
+      cancelled.some((index) => !RECOVERABLE_CANCELLATIONS.has(index))
+    ) {
+      throw error;
+    }
 
     // ONE re-read decides what the cancellation meant, rather than a guess. If
     // the member is now a tombstone, a concurrent removal did exactly what this
@@ -215,3 +370,10 @@ async function commitRemoval(args: {
     fail("rate_limited");
   }
 }
+
+/**
+ * The POSITIONS in the transaction above whose condition failing is a race this
+ * module knows how to resolve: the member row's status guard and `META`'s version
+ * guard. Reordering that array means revisiting these two numbers.
+ */
+const RECOVERABLE_CANCELLATIONS = new Set([0, 2]);

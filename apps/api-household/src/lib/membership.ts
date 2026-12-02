@@ -20,12 +20,14 @@ import {
   householdFromRecord,
   householdIdFromMembershipRecord,
   memberFromRecord,
+  objectsCleanedFromRecord,
   storedInviteFromRecord,
   type RecordContext,
   type StoredInvite,
 } from "./records.ts";
 import {
   EXPIRES_AT_ATTRIBUTE,
+  OBJECTS_CLEANED_ATTRIBUTE,
   VERSION_ATTRIBUTE,
   getItem,
   householdEventKey,
@@ -65,6 +67,17 @@ export interface HouseholdSnapshot {
   readonly members: readonly Member[];
   /** Pending invites that have NOT expired, by this request's own instant. */
   readonly pendingInvites: readonly StoredInvite[];
+  /**
+   * `member_sub` -> the instant that member's own objects were confirmed gone,
+   * or `null` while they have not been (Story 37.1's review finding).
+   *
+   * NOT part of the contract's `Member`, and deliberately not on the wire: it is
+   * an operational marker about STORAGE, not about membership, and no surface has
+   * anything to render from it. It is here rather than read separately because
+   * Story 37.5's sweep decides "does this tombstone still need cleaning" from the
+   * same strongly-consistent read it decides everything else from.
+   */
+  readonly objectsCleanedAt: ReadonlyMap<string, string | null>;
 }
 
 /**
@@ -121,6 +134,12 @@ export async function readHouseholdSnapshot(
     household: householdFromRecord(metaRecord.item, context),
     members,
     pendingInvites,
+    objectsCleanedAt: new Map(
+      memberRecords.map((record) => [
+        memberFromRecord(record.item, context).member_sub,
+        objectsCleanedFromRecord(record.item),
+      ]),
+    ),
   };
 }
 
@@ -409,6 +428,83 @@ export function removedMemberUpdate(args: {
       ":household_id": args.householdId,
     },
   };
+}
+
+/**
+ * The tombstone's "their objects really are gone" marker (Story 37.1 review).
+ *
+ * A removed member's brokered session lives for up to
+ * `HOUSEHOLD_CREDENTIALS_DURATION_SECONDS` after the transaction tombstoned them
+ * (HD-3's revocation lag), and within that window their device can still `PUT`
+ * its own `members/<sub>/shared` and `inbox/<sub>/<seq>` objects - re-creating
+ * exactly what the cleanup just deleted. So a cleanup that completed is not
+ * proof that the namespaces are empty; it is only proof that they were empty at
+ * that moment.
+ *
+ * This marker is therefore written ONLY after a cleanup that ran to completion,
+ * and Story 37.5's sweep re-cleans any tombstone that is older than the
+ * credential lifetime and still carries no marker. Writing it unconditionally
+ * would turn the marker into "we tried once".
+ *
+ * Conditioned on the row being a `removed` tombstone of this household: a marker
+ * on a LIVE member's row would claim their published projection had been
+ * deleted, which is the one thing it must never say.
+ */
+export function memberObjectsCleanedUpdate(args: {
+  readonly instant: RequestInstant;
+  readonly householdId: string;
+}): {
+  readonly UpdateExpression: string;
+  readonly ConditionExpression: string;
+  readonly ExpressionAttributeNames: Record<string, string>;
+  readonly ExpressionAttributeValues: Record<string, unknown>;
+} {
+  return {
+    UpdateExpression: `SET ${OBJECTS_CLEANED_ATTRIBUTE} = :at`,
+    ConditionExpression: "#status = :removed AND household_id = :household_id",
+    ExpressionAttributeNames: { "#status": "status" },
+    ExpressionAttributeValues: {
+      ":at": args.instant.iso,
+      ":removed": "removed",
+      ":household_id": args.householdId,
+    },
+  };
+}
+
+/**
+ * The deletes that cancel every pending invitation of a household being archived
+ * (Story 37.1 review finding).
+ *
+ * An archived household refuses accepts (36.4) and is never issued credentials
+ * again (36.5), so a surviving `INVITEE#<hmac>/INVITE#<iid>` record is an
+ * invitation that can only ever be answered with a refusal - while still being
+ * listed by `GET /me` as a pending invite to a household that no longer exists.
+ * They go in the SAME transaction as the removal that archives, so there is no
+ * moment in which the household is terminal and the invitations are not.
+ *
+ * Unconditional deletes, in both namespaces: an invite reclaimed by TTL between
+ * the read and the commit is an ordinary state, and DynamoDB treats deleting an
+ * absent item as success. Bounded by `HOUSEHOLD_MAX_PENDING_INVITES`, so the
+ * transaction stays well inside DynamoDB's item limit.
+ */
+export function cancelPendingInviteItems(args: {
+  readonly householdId: string;
+  readonly invites: readonly StoredInvite[];
+}): TransactItem[] {
+  return args.invites.flatMap((invite) => [
+    {
+      Delete: {
+        TableName: tableName(),
+        Key: householdInviteKey(args.householdId, invite.inviteId),
+      },
+    },
+    {
+      Delete: {
+        TableName: tableName(),
+        Key: inviteeInviteKey(invite.inviteeEmailHmac, invite.inviteId),
+      },
+    },
+  ]);
 }
 
 export function newInviteRecord(args: {

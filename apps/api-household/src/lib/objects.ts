@@ -248,9 +248,23 @@ async function deletePrefix(prefix: string): Promise<MemberObjectCleanup> {
         deleted += batch.length - failed;
       }
 
-      continuationToken = listed.IsTruncated
-        ? listed.NextContinuationToken
-        : undefined;
+      if (listed.IsTruncated !== true) {
+        continuationToken = undefined;
+      } else if (
+        typeof listed.NextContinuationToken === "string" &&
+        listed.NextContinuationToken.length > 0
+      ) {
+        continuationToken = listed.NextContinuationToken;
+      } else {
+        // A TRUNCATED listing with no continuation token is unresumable: there
+        // are more keys under this prefix and nothing says where to carry on
+        // from. Reporting `complete` here is the one failure this function must
+        // not have - it would retire a cleanup with objects still in the
+        // bucket, and (from Story 37.5) stamp the tombstone's
+        // `objects_cleaned` marker so no sweep ever looks again.
+        complete = false;
+        break;
+      }
     } while (continuationToken !== undefined);
   } catch {
     // The reason is deliberately not logged: an S3 error message carries the

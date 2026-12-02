@@ -121,6 +121,7 @@ export class FakeS3 {
   private unDeletable = new Set<string>();
   /** Forces pagination, so the cleanup's own listing loop is exercised. */
   private listPageSize = Number.POSITIVE_INFINITY;
+  private listWithoutToken = false;
 
   seedObject(key: string): this {
     this.objects.add(key);
@@ -152,6 +153,17 @@ export class FakeS3 {
 
   paginateListingsEvery(size: number): this {
     this.listPageSize = size;
+    return this;
+  }
+
+  /**
+   * Answers a TRUNCATED listing with no `NextContinuationToken` - S3's own
+   * contract says the token is present when `IsTruncated` is true, so this is the
+   * impossible-but-not-unthinkable response a cleanup must not read as "done"
+   * (Story 37.1 review finding).
+   */
+  truncateWithoutToken(): this {
+    this.listWithoutToken = true;
     return this;
   }
 
@@ -209,8 +221,11 @@ export class FakeS3 {
 
     return {
       Contents: page.map((Key) => ({ Key })),
-      IsTruncated: truncated,
-      NextContinuationToken: truncated ? page[page.length - 1] : undefined,
+      IsTruncated: this.listWithoutToken ? true : truncated,
+      NextContinuationToken:
+        this.listWithoutToken || !truncated
+          ? undefined
+          : page[page.length - 1],
     };
   }
 

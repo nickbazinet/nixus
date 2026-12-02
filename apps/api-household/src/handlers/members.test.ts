@@ -4,10 +4,12 @@ import { dispatch } from "../functions/api.ts";
 import { HOUSEHOLD_ANOMALIES } from "../lib/logging.ts";
 import { householdMemberObjectPrefixes } from "../lib/objects.ts";
 import {
+  OBJECTS_CLEANED_ATTRIBUTE,
   householdMemberKey,
   householdMetaKey,
   membershipKey,
 } from "../lib/table.ts";
+import type { CapturedCommand } from "../lib/testing/fake-dynamo.ts";
 import {
   installHousehold,
   teardownHousehold,
@@ -106,6 +108,22 @@ function parse(body: string): Record<string, unknown> {
   return JSON.parse(body) as Record<string, unknown>;
 }
 
+/**
+ * Every transaction but the one-item `objects_cleaned` marker write, which the
+ * cleanup stamps on a tombstone AFTER it ran to completion (Story 37.1's review
+ * finding - a removed member's brokered session can re-create those objects for
+ * up to 900 s, so a cleanup is only proven by a marker Story 37.5's sweep reads).
+ *
+ * Filtered rather than counted, so "the whole MEMBERSHIP change is one
+ * transaction" keeps asserting exactly that.
+ */
+function membershipTransactions(): CapturedCommand[] {
+  return harness.dynamo.transactions.filter(
+    (command) =>
+      !JSON.stringify(command.input).includes(OBJECTS_CLEANED_ATTRIBUTE),
+  );
+}
+
 beforeEach(() => {
   harness = installHousehold();
 });
@@ -153,7 +171,7 @@ describe("POST /leave", () => {
 
     await dispatch(apiEvent({ ...LEAVE, sub: SUB_A, body: {} }));
 
-    expect(harness.dynamo.transactions).toHaveLength(1);
+    expect(membershipTransactions()).toHaveLength(1);
     expect(
       harness.dynamo.itemAt(householdMetaKey(HOUSEHOLD_ID))?.version,
     ).toBe(2);
@@ -252,7 +270,7 @@ describe("the last member leaving archives the household (FR-40)", () => {
     const meta = harness.dynamo.itemAt(householdMetaKey(HOUSEHOLD_ID));
     expect(meta?.status).toBe("archived");
     expect(meta?.version).toBe(2);
-    expect(harness.dynamo.transactions).toHaveLength(1);
+    expect(membershipTransactions()).toHaveLength(1);
   });
 
   /* "No further credentials are ever issued for that household" - the broker's
@@ -432,9 +450,10 @@ describe("removal is idempotent and its cleanup is retry-safe", () => {
 
     expect(response.statusCode).toBe(200);
     for (const key of leftover) expect(harness.s3.keys).not.toContain(key);
-    // No second transaction: the membership change had already committed, and a
-    // second `removed_at` would rewrite history.
-    expect(harness.dynamo.transactions).toHaveLength(0);
+    // No second MEMBERSHIP transaction: the change had already committed, and a
+    // second `removed_at` would rewrite history. The cleanup's own marker write
+    // is the only thing this re-run adds.
+    expect(membershipTransactions()).toHaveLength(0);
     expect(memberItem(SUB_B)?.removed_at).toBe("2026-12-01T12:00:00.000Z");
   });
 

@@ -15,6 +15,7 @@ import { failUnstated } from "./errors.ts";
 import { logHouseholdAnomaly } from "./logging.ts";
 import {
   EXPIRES_AT_ATTRIBUTE,
+  OBJECTS_CLEANED_ATTRIBUTE,
   VERSION_ATTRIBUTE,
   isUuidShaped,
 } from "./table.ts";
@@ -151,6 +152,22 @@ export function memberFromRecord(
             context,
           ),
   };
+}
+
+/**
+ * The `objects_cleaned` marker of a `removed` tombstone, or `null` when it is not
+ * there (Story 37.1 review finding).
+ *
+ * LENIENT like the invite reader and unlike every membership reader: this is an
+ * operational marker about storage, not a membership claim, so a value this build
+ * cannot read means "treat the cleanup as unproven" - which costs one extra
+ * idempotent cleanup - rather than refusing the request.
+ */
+export function objectsCleanedFromRecord(
+  item: Record<string, unknown>,
+): string | null {
+  const value = item[OBJECTS_CLEANED_ATTRIBUTE];
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 /**
