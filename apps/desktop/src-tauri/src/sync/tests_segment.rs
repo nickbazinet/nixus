@@ -352,20 +352,29 @@ async fn a_refused_batch_stays_owed_instead_of_being_skipped() {
 // Roster
 // ------------------------------------------------------------------------------------------
 
+/// One install's entry in an ACCOUNT roster: no `member_sub`, because every install on an account
+/// is the same person (HD-6). These bytes are what every shipped version writes.
+fn bare(install: &str) -> crate::sync::scope::RosterEntry {
+    crate::sync::scope::RosterEntry {
+        install: install.to_string(),
+        member_sub: None,
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn two_computers_racing_on_the_roster_both_end_up_in_it() {
     let cloud = Arc::new(FakeObjectStore::default());
     let gated = syncing_fake(Arc::clone(&cloud));
     let (first, second) = ("0123456789abcdef", "fedcba9876543210");
 
-    let mine = segment::join_roster(&gated, first, 0)
+    let mine = segment::join_roster_as(&gated, &bare(first), 0)
         .await
         .expect("A joins");
     assert_eq!(mine.installs, vec![first.to_string()]);
 
     // B loses the compare-and-swap once, which is exactly what a concurrent writer looks like.
     cloud.fail_next(FakeOp::PutIfMatch, StoreError::PreconditionFailed);
-    let merged = segment::join_roster(&gated, second, 0)
+    let merged = segment::join_roster_as(&gated, &bare(second), 0)
         .await
         .expect("B re-reads, merges and writes");
 
@@ -377,7 +386,7 @@ async fn two_computers_racing_on_the_roster_both_end_up_in_it() {
         "what is stored is the union, not one computer's view of it"
     );
 
-    let again = segment::join_roster(&gated, first, 0)
+    let again = segment::join_roster_as(&gated, &bare(first), 0)
         .await
         .expect("A re-joins");
     assert_eq!(again, merged, "an install already listed writes nothing");

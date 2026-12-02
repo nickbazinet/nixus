@@ -1159,8 +1159,15 @@ mod tests {
     // ---- the HTTP client (Story 36.6) ----
 
     /// A release binary reaches exactly one household base URL, and it is https.
+    ///
+    /// Serialized against the loopback-stub tests through the SAME process-wide guard they hold:
+    /// `TEST_OVERRIDE_ENV` is a process-wide environment variable, so without this the assertion
+    /// below reads another test's stub URL and fails depending on scheduling (36.8's recorded
+    /// flake). The guard is released by `with_stub` only after it has removed the override.
     #[test]
     fn the_compiled_in_base_url_is_the_production_household_stage() {
+        let _guard = crate::credentials::test_keyring_guard();
+
         assert_eq!(PRODUCTION_BASE_URL, "https://api.nixusapp.com/v1/household");
         assert!(PRODUCTION_BASE_URL.starts_with("https://"));
         assert_eq!(

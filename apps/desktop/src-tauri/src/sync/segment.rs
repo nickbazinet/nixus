@@ -1045,35 +1045,13 @@ fn is_member_sub(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
-/// Adds `install` to the roster of `epoch` by compare-and-swap, merging whatever it finds (AD-6).
+/// Adds this install's entry to the roster of `epoch` by compare-and-swap, merging whatever it
+/// finds (AD-6), and writing whatever entry the SCOPE says this install has (HD-6): bare in
+/// account scope, `{ install, member_sub }` in household scope.
 ///
 /// The merge is a UNION, which is what makes a race benign: the loser of a 412 re-reads, sees the
 /// winner's list, adds itself to THAT and writes again, so both end up in the roster rather than
 /// one replacing the other.
-pub async fn join_roster<S, L, C, T>(
-    store: &GatedStore<S, SyncGate<L, C, T>>,
-    install: &str,
-    epoch: u64,
-) -> Result<Roster, SegmentError>
-where
-    S: ObjectStore,
-    L: DatasetLink,
-    C: CapabilitySource,
-    T: GateStateSource,
-{
-    join_roster_as(
-        store,
-        &scope::RosterEntry {
-            install: install.to_string(),
-            member_sub: None,
-        },
-        epoch,
-    )
-    .await
-}
-
-/// The same join, writing whatever entry the SCOPE says this install has (HD-6): bare in account
-/// scope, `{ install, member_sub }` in household scope.
 pub async fn join_roster_as<S, L, C, T>(
     store: &GatedStore<S, SyncGate<L, C, T>>,
     entry: &scope::RosterEntry,

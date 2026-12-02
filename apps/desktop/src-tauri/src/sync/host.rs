@@ -57,7 +57,7 @@ pub struct AppDatasetSlot {
 /// Checkpointing before the drop is best-effort: dropping the connection checkpoints
 /// anyway, and SQLite only unlinks the `-wal`/`-shm` sidecars once the last connection
 /// closes. A failure here must not stop the close, or the swap could never proceed.
-fn checkpoint_and_drop(conn: Connection) {
+pub(in crate::sync) fn checkpoint_and_drop(conn: Connection) {
     if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)") {
         warn!("Pre-swap WAL checkpoint failed, continuing: {}", error);
     }
@@ -424,12 +424,15 @@ impl SyncHost for DatasetHost {
     }
 }
 
-/// Whether a profile of this kind may sync at all (inherited AD-12).
+/// Whether a profile of this kind may sync against an ACCOUNT mailbox (inherited AD-12).
 ///
 /// Split out of `for_active_dataset` so the decision is testable without a running Tauri
 /// app — which is the only way the "a local profile starts no actor" claim gets a test at
 /// the production level rather than only through a fake.
-fn syncs(kind: &DatasetKind) -> bool {
+///
+/// A household dataset answers `false` and gets `household_host::HouseholdDatasetHost` instead:
+/// the two are disjoint, which is what stops two actors opening one dataset file.
+pub(in crate::sync) fn syncs(kind: &DatasetKind) -> bool {
     matches!(kind, DatasetKind::CloudLinked)
 }
 
@@ -443,6 +446,12 @@ mod tests {
         assert!(
             !syncs(&DatasetKind::Local),
             "a local profile must start no actor, no client and no request"
+        );
+        assert!(
+            !syncs(&DatasetKind::Household {
+                household_id: "7f3c2b10-5d6e-4a21-9c84-1b2d3e4f5a60".to_string()
+            }),
+            "a household dataset gets the household host, never the account one"
         );
     }
 }

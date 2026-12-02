@@ -113,6 +113,38 @@ impl S3ObjectStore {
         )
     }
 
+    /// The production store for one BROKERED household session (HD-3).
+    ///
+    /// Three things come from the broker and not from `sync/config.rs`: the bucket, the region and
+    /// the prefix. The service is the authority on where it just granted access, so one
+    /// server-side layout change cannot leave a device writing outside its session policy — and a
+    /// prefix the scope has already compared against `SyncScope::prefix_root` is the only string
+    /// every key is joined under.
+    pub(in crate::sync) fn for_brokered(credentials: &super::scope::ScopedCredentials) -> Self {
+        let config = aws_sdk_s3::Config::builder()
+            .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+            .region(aws_sdk_s3::config::Region::new(
+                credentials
+                    .region
+                    .clone()
+                    .unwrap_or_else(|| super::config::SYNC_REGION.to_string()),
+            ))
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                &credentials.access_key_id,
+                &credentials.secret_access_key,
+                Some(credentials.session_token.clone()),
+                Some(credentials.expires_at.into()),
+                "nixus-household-broker",
+            ))
+            .build();
+
+        Self {
+            client: Client::from_conf(config),
+            bucket: credentials.bucket.clone().unwrap_or_default(),
+            account_prefix: credentials.prefix_root.clone(),
+        }
+    }
+
     fn absolute(&self, key: &str) -> Result<String, StoreError> {
         validate_relative_key(key)?;
         Ok(format!("{}{key}", self.account_prefix))

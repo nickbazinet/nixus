@@ -20,6 +20,7 @@ use crate::error::AppError;
 use crate::models::ProjectImage;
 use crate::sync::bootstrap::LinkChoice;
 use crate::sync::host::DatasetHost;
+use crate::sync::household_host::HouseholdDatasetHost;
 use crate::sync::manager::{
     self, RemoteChoice, SyncDiagnostics, SyncEnableOutcome, SyncFault, SyncHandle, SyncPrompt,
     SyncState, SyncStatusPayload, SyncTuning,
@@ -111,15 +112,33 @@ pub(crate) async fn disable_and_stop(app: &AppHandle) {
     stop(app);
 }
 
-/// Starts the actor for the active dataset, if that dataset is cloud-linked.
+/// Starts the actor for the active dataset, if that dataset can sync.
+///
+/// Two hosts, one actor: a cloud-linked profile gets `DatasetHost` (an account mailbox, AD-6) and
+/// a household dataset gets `HouseholdDatasetHost` (a household mailbox, HD-2/HD-3). The two are
+/// disjoint by construction (`host::syncs` vs the kind's household id), so a dataset never gets
+/// two actors on one file, and a local profile gets neither — no thread, no client, no request
+/// (inherited AD-12).
 ///
 /// Never fails the caller: a sync fault at launch or at a dataset switch is logged and
-/// leaves the app exactly as it was (AD-16). A local-only profile produces no actor at all
-/// — no thread, no client, no request (inherited AD-12).
+/// leaves the app exactly as it was (AD-16).
 pub(crate) fn start_for_active_dataset(app: &AppHandle) {
     let Some(supervisor) = app.try_state::<SyncSupervisor>() else {
         return;
     };
+
+    // The household mailbox is asked about FIRST, because `DatasetHost::for_active_dataset`
+    // answers `Ok(None)` for a household dataset and that answer would otherwise read as "this
+    // dataset cannot sync".
+    match HouseholdDatasetHost::for_active_dataset(app) {
+        Ok(Some(host)) => return start_actor(app, &supervisor, host),
+        Ok(None) => {}
+        Err(error) => {
+            warn!("Household sync could not inspect the active dataset: {error}");
+            supervisor.replace(None);
+            return;
+        }
+    }
 
     let host = match DatasetHost::for_active_dataset(app) {
         Ok(Some(host)) => host,
@@ -134,6 +153,19 @@ pub(crate) fn start_for_active_dataset(app: &AppHandle) {
         }
     };
 
+    start_actor(app, &supervisor, host);
+}
+
+/// Spawns one actor for `host` and publishes it as the supervisor's current one.
+///
+/// Generic over the host so the account and household mailboxes share every line of the
+/// supervision, the event forwarding and the auto-start: `SyncHandle` is not generic, which is
+/// what lets one slot hold either.
+fn start_actor<H: manager::SyncHost + Send + 'static>(
+    app: &AppHandle,
+    supervisor: &State<SyncSupervisor>,
+    host: H,
+) {
     let (handle, mut events) = match manager::spawn(host, SyncTuning::default()) {
         Ok(started) => started,
         Err(error) => {
@@ -154,7 +186,7 @@ pub(crate) fn start_for_active_dataset(app: &AppHandle) {
         }
     });
 
-    // Fire-and-forget, and UNCONDITIONAL for a cloud-linked dataset: sync is on by default for an
+    // Fire-and-forget, and UNCONDITIONAL for a dataset that can sync: sync is on by default for an
     // account that holds the capability, and the actor itself decides — it respects the user's
     // durable switch, and the first thing that happens is still a gate check, so an account
     // without the capability joins nothing and is told nothing. A join that cannot run yet is
@@ -185,6 +217,18 @@ fn handle(app: &AppHandle) -> Result<SyncHandle, AppError> {
     app.try_state::<SyncSupervisor>()
         .and_then(|supervisor| supervisor.current())
         .ok_or_else(|| AppError::from(SyncFault::ActorUnavailable))
+}
+
+/// The running actor for `dataset_id`, if that dataset is the one the supervisor is serving.
+///
+/// The household lifecycle transfers need it: when the dataset they are about is already the
+/// active one (an accepted invite becomes active right after the join), asking THAT actor is what
+/// keeps one actor per dataset file instead of a second one restoring the same snapshot underneath
+/// it.
+pub(crate) fn actor_for(app: &AppHandle, dataset_id: &str) -> Option<SyncHandle> {
+    app.try_state::<SyncSupervisor>()
+        .and_then(|supervisor| supervisor.current())
+        .filter(|handle| handle.dataset_id() == dataset_id)
 }
 
 /// Turns sync on for the active dataset, and answers CAP-5's link choice when one is

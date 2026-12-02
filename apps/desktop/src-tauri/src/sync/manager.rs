@@ -584,6 +584,20 @@ pub(crate) trait SyncHost {
     fn registry(&self) -> ScopedRegistry {
         ScopedRegistry::PERSONAL
     }
+
+    /// HD-6: this install's entry in the `roster` object, as a value.
+    ///
+    /// The default carries no `member_sub`, which is exactly what every account mailbox writes —
+    /// every install there is the same person, so recording one would be a fact about nothing, and
+    /// the bytes stay what every shipped version wrote. The household host answers
+    /// `SyncScope::roster_entry`, which names the member whose computer this is so a change can be
+    /// attributed to a person rather than to "another device".
+    fn roster_entry(&self, install: &str) -> super::scope::RosterEntry {
+        super::scope::RosterEntry {
+            install: install.to_string(),
+            member_sub: None,
+        }
+    }
 }
 
 /// One entry of the bounded transition history AD-16's "states and transitions" asks for.
@@ -2292,8 +2306,13 @@ impl<H: SyncHost> SyncActor<H> {
 
         // On first publish, and never again: the roster is a membership list, so one successful
         // compare-and-swap is the whole of this computer's interest in it.
+        //
+        // `join_roster_as` and the host's own entry, so a household's roster records WHICH member
+        // this computer belongs to (HD-6). An account host's entry carries no `member_sub`, so the
+        // bytes written there are exactly what every shipped version wrote.
         if !self.in_roster {
-            segment::join_roster(&session.store, install, epoch).await?;
+            segment::join_roster_as(&session.store, &self.host.roster_entry(install), epoch)
+                .await?;
             self.in_roster = true;
         }
 

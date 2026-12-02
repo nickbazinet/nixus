@@ -517,9 +517,8 @@ fn seed_new_household(
     Ok(())
 }
 
-/// Schedules one piece of lifecycle work. A no-op until the household engine is wired: the
-/// decision, the ordering and the idempotence live in `household::lifecycle` and are tested there,
-/// and the transfer itself is the engine's.
+/// Schedules one piece of lifecycle work: the decision, the ordering and the idempotence live in
+/// `household::lifecycle` and are tested there, and the transfer itself is the engine's.
 fn spawn_transfer(app: &AppHandle, dataset: crate::models::Dataset, work: Work) {
     let app = app.clone();
 
@@ -537,7 +536,7 @@ fn spawn_transfer(app: &AppHandle, dataset: crate::models::Dataset, work: Work) 
         };
 
         let ledger = app.state::<std::sync::Arc<lifecycle::Ledger>>();
-        let outcome = lifecycle::run(transfer.as_ref(), &ledger, &dataset, &db_path, work);
+        let outcome = lifecycle::run(transfer.as_ref(), &ledger, &dataset, &db_path, work).await;
         info!("Household lifecycle outcome: {:?}", outcome);
     });
 }

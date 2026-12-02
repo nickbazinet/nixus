@@ -19,6 +19,7 @@ pub mod config;
 pub mod dedupe;
 pub mod gate;
 pub mod host;
+pub mod household_host;
 pub mod identity;
 pub mod limits;
 pub mod manager;
@@ -65,6 +66,8 @@ mod tests_e2e;
 mod tests_finance_capture;
 #[cfg(test)]
 mod tests_gate_boundary;
+#[cfg(test)]
+mod tests_household_overlay;
 #[cfg(test)]
 mod tests_household_scope;
 #[cfg(test)]

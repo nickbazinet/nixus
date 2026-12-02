@@ -20,7 +20,9 @@
 //! [`HouseholdTransfer`] so the decisions are testable without an object store. The production
 //! implementation is the household sync engine.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use tracing::{info, warn};
@@ -29,6 +31,7 @@ use crate::datasets;
 use crate::error::AppError;
 use crate::household::state::{self, HouseholdState};
 use crate::models::Dataset;
+use crate::sync::manager::SyncEnableOutcome;
 
 /// Which piece of work a household dataset needs next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,12 +51,24 @@ pub enum Work {
 /// Both methods take the dataset the work is about, never "the active dataset": discovery runs
 /// while the member is still looking at their personal ledger (FR-10), so the household dataset
 /// being bootstrapped is deliberately not the open one.
+///
+/// Async, because the production implementation is the sync actor and the actor is asked, not
+/// called: `run` is itself spawned, so awaiting here is what makes "schedule and return" true all
+/// the way down rather than only at the command.
 pub trait HouseholdTransfer: Send + Sync + 'static {
     /// Uploads the first snapshot of a household this computer just formed.
-    fn upload_first_snapshot(&self, dataset: &Dataset, db_path: &Path) -> Result<(), AppError>;
+    fn upload_first_snapshot<'a>(
+        &'a self,
+        dataset: &'a Dataset,
+        db_path: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>>;
 
     /// Reads `snap/LATEST` and the tail of segments after it into `db_path`.
-    fn bootstrap(&self, dataset: &Dataset, db_path: &Path) -> Result<(), AppError>;
+    fn bootstrap<'a>(
+        &'a self,
+        dataset: &'a Dataset,
+        db_path: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>>;
 }
 
 /// Why a scheduled piece of work did not run. Recorded rather than returned: a caller that has
@@ -115,11 +130,10 @@ impl Ledger {
 
 /// Runs one piece of work for one dataset, once.
 ///
-/// Synchronous and pure of Tauri on purpose: this is the whole decision — claim, transfer, record
-/// — and the caller is what makes it background. Never returns an `Err`: a failure is an `Outcome`
-/// the caller logs, because by the time this runs the member has already been told that their
-/// household exists.
-pub fn run(
+/// This is the whole decision — claim, transfer, record — and the caller is what makes it
+/// background. Never returns an `Err`: a failure is an `Outcome` the caller logs, because by the
+/// time this runs the member has already been told that their household exists.
+pub async fn run(
     transfer: &dyn HouseholdTransfer,
     ledger: &Ledger,
     dataset: &Dataset,
@@ -131,8 +145,8 @@ pub fn run(
     }
 
     let attempt = match work {
-        Work::FirstSnapshot => transfer.upload_first_snapshot(dataset, db_path),
-        Work::Bootstrap => transfer.bootstrap(dataset, db_path),
+        Work::FirstSnapshot => transfer.upload_first_snapshot(dataset, db_path).await,
+        Work::Bootstrap => transfer.bootstrap(dataset, db_path).await,
     };
 
     match attempt {
@@ -163,6 +177,7 @@ fn code_of(error: &AppError) -> &'static str {
         AppError::Database { .. } => "database",
         AppError::File { .. } => "file",
         AppError::NotConfigured => "not_configured",
+        AppError::Sync { .. } => "sync",
         _ => "unknown",
     }
 }
@@ -214,18 +229,107 @@ pub fn shared_ledger() -> Arc<Ledger> {
     Arc::new(Ledger::default())
 }
 
-/// The production transfer, or `None` while the household sync engine is not wired yet.
+/// The production transfer: the household sync actor, asked to join its mailbox.
 ///
-/// `None` and not a stub that pretends: the work is then LOGGED as pending and the claim is never
-/// taken, so the first occasion after the engine lands does it. The alternative — a stub that
-/// answers `Ok(())` — would record the work as DONE and a household's first snapshot would never
-/// be uploaded at all.
+/// Both pieces of work are the SAME engine operation, and that is the point of HD-2 rather than a
+/// shortcut. `manager`'s `join_at` already derives which one is owed from the prefix itself:
 ///
-/// Story 36.9 is what returns `Some`: it wires the household `SyncHost` (its own AC is "sync starts
-/// for the household dataset"), and that host is the only thing that holds the brokered session,
-/// the household prefix and the scoped engine a transfer needs.
-pub fn production_transfer(_app: &tauri::AppHandle) -> Option<Box<dyn HouseholdTransfer>> {
-    None
+/// * an empty household prefix reads as `BootstrapPlan::FirstEnable`, which claims the `owner`
+///   object (`household:<hid>`) and publishes this dataset as the household's first snapshot;
+/// * a prefix that already holds `snap/LATEST` and an empty local dataset reads as
+///   `BootstrapPlan::Restore`, which downloads it and replays the tail after it.
+///
+/// So `Work` is the OCCASION, not the instruction: the service's answer says a household was
+/// formed or joined, and the store's own state says which transfer that implies. A `Work` that
+/// disagreed with the prefix (a create whose household somehow already holds a snapshot) therefore
+/// does the right thing anyway instead of uploading over it.
+pub fn production_transfer(app: &tauri::AppHandle) -> Option<Box<dyn HouseholdTransfer>> {
+    Some(Box::new(EngineTransfer { app: app.clone() }))
+}
+
+/// The engine behind both transfers.
+struct EngineTransfer {
+    app: tauri::AppHandle,
+}
+
+impl EngineTransfer {
+    /// Asks the household actor for `dataset` to join its mailbox, once.
+    ///
+    /// Two paths, and the first one is what keeps "one actor per dataset file" true: when the
+    /// dataset is already the ACTIVE one — an accepted invite is selected right after the join —
+    /// the running actor is asked, so a second one cannot restore the same snapshot underneath it.
+    /// Otherwise a standalone actor is spawned for this dataset alone, asked, and stopped: a
+    /// create leaves the member in their personal profile and FR-10's discovery never switches, so
+    /// there is no supervised actor for the household dataset to borrow.
+    async fn join(&self, dataset: &Dataset) -> Result<(), AppError> {
+        if let Some(running) = crate::commands::sync::actor_for(&self.app, &dataset.id) {
+            return settled(running.enable(None).await?);
+        }
+
+        let host = crate::sync::household_host::HouseholdDatasetHost::for_dataset(
+            &self.app,
+            &dataset.id,
+            false,
+        )?
+        .ok_or_else(|| AppError::Household {
+            code: "not_member".to_string(),
+            message: "This computer holds no household dataset to transfer.".to_string(),
+            recoverable: false,
+        })?;
+
+        let (handle, _events) =
+            crate::sync::manager::spawn(host, Default::default()).map_err(|error| {
+                AppError::File {
+                    message: format!("the household sync actor could not be started: {error}"),
+                }
+            })?;
+
+        let outcome = handle.enable(None).await;
+        // Stopped either way: this actor exists for one transfer. The dataset's continuing sync is
+        // the supervisor's, and it starts when the member activates the dataset.
+        handle.stop();
+
+        settled(outcome?)
+    }
+}
+
+/// Whether the engine's answer means the transfer really happened.
+///
+/// Only `Enabled` does. `Waiting` and `LinkChoiceRequired` are reported as a failure so the claim
+/// is RELEASED and the next occasion retries, rather than recorded as done: `Waiting` is the engine
+/// asking for another cycle, and `LinkChoiceRequired` is CAP-5's question, which has no honest
+/// answer for a shared ledger — replacing would upload one member's dataset over the household's,
+/// and adopting would discard a budget the creator asked to bring. Neither is guessed here.
+fn settled(outcome: SyncEnableOutcome) -> Result<(), AppError> {
+    match outcome {
+        SyncEnableOutcome::Enabled { .. } => Ok(()),
+        other => Err(AppError::Sync {
+            code: "household_transfer_incomplete".to_string(),
+            message: "The household transfer did not complete and will be retried.".to_string(),
+            recoverable: true,
+        })
+        .inspect_err(|_| {
+            warn!("the household engine answered {other:?} rather than enabling");
+        }),
+    }
+}
+
+impl HouseholdTransfer for EngineTransfer {
+    fn upload_first_snapshot<'a>(
+        &'a self,
+        dataset: &'a Dataset,
+        _db_path: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
+        Box::pin(self.join(dataset))
+    }
+
+    fn bootstrap<'a>(
+        &'a self,
+        dataset: &'a Dataset,
+        _db_path: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
+        Box::pin(self.join(dataset))
+    }
 }
 
 #[cfg(test)]
@@ -246,14 +350,26 @@ mod tests {
     }
 
     impl HouseholdTransfer for FakeTransfer {
-        fn upload_first_snapshot(&self, _: &Dataset, _: &Path) -> Result<(), AppError> {
+        fn upload_first_snapshot<'a>(
+            &'a self,
+            _: &'a Dataset,
+            _: &'a Path,
+        ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
             self.snapshots.fetch_add(1, Ordering::SeqCst);
-            self.answer()
+            let answer = self.answer();
+
+            Box::pin(async move { answer })
         }
 
-        fn bootstrap(&self, _: &Dataset, _: &Path) -> Result<(), AppError> {
+        fn bootstrap<'a>(
+            &'a self,
+            _: &'a Dataset,
+            _: &'a Path,
+        ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'a>> {
             self.bootstraps.fetch_add(1, Ordering::SeqCst);
-            self.answer()
+            let answer = self.answer();
+
+            Box::pin(async move { answer })
         }
     }
 
@@ -297,8 +413,8 @@ mod tests {
 
     /// AC: the first snapshot of a household the caller formed uploads in the background, and it is
     /// the FIRST one — a second scheduling of the same work does not re-upload it.
-    #[test]
-    fn the_first_snapshot_runs_once_per_dataset() {
+    #[tokio::test]
+    async fn the_first_snapshot_runs_once_per_dataset() {
         let transfer = FakeTransfer::default();
         let ledger = Ledger::default();
         let dataset = dataset();
@@ -310,7 +426,8 @@ mod tests {
                 &dataset,
                 Path::new("/tmp/none.db"),
                 Work::FirstSnapshot
-            ),
+            )
+            .await,
             Outcome::Done(Work::FirstSnapshot)
         );
         assert_eq!(
@@ -320,7 +437,8 @@ mod tests {
                 &dataset,
                 Path::new("/tmp/none.db"),
                 Work::FirstSnapshot
-            ),
+            )
+            .await,
             Outcome::AlreadyHandled
         );
         assert_eq!(transfer.snapshots.load(Ordering::SeqCst), 1);
@@ -328,8 +446,8 @@ mod tests {
 
     /// AC: an accepted invite bootstraps the dataset. The claim is per (dataset, work), so the two
     /// kinds of work never shadow each other.
-    #[test]
-    fn a_bootstrap_and_a_first_snapshot_are_separate_claims() {
+    #[tokio::test]
+    async fn a_bootstrap_and_a_first_snapshot_are_separate_claims() {
         let transfer = FakeTransfer::default();
         let ledger = Ledger::default();
         let dataset = dataset();
@@ -340,14 +458,16 @@ mod tests {
             &dataset,
             Path::new("/tmp/none.db"),
             Work::Bootstrap,
-        );
+        )
+        .await;
         run(
             &transfer,
             &ledger,
             &dataset,
             Path::new("/tmp/none.db"),
             Work::FirstSnapshot,
-        );
+        )
+        .await;
 
         assert_eq!(transfer.bootstraps.load(Ordering::SeqCst), 1);
         assert_eq!(transfer.snapshots.load(Ordering::SeqCst), 1);
@@ -355,8 +475,8 @@ mod tests {
 
     /// NFR-8: a service or store outage is an outcome, never an error the caller has to handle —
     /// and the claim is RELEASED, so the next occasion retries instead of recording it as done.
-    #[test]
-    fn a_failure_is_reported_as_an_outcome_and_retried_rather_than_recorded_as_done() {
+    #[tokio::test]
+    async fn a_failure_is_reported_as_an_outcome_and_retried_rather_than_recorded_as_done() {
         let transfer = FakeTransfer {
             fail: true,
             ..FakeTransfer::default()
@@ -371,7 +491,8 @@ mod tests {
                 &dataset,
                 Path::new("/tmp/none.db"),
                 Work::Bootstrap
-            ),
+            )
+            .await,
             Outcome::Failed {
                 work: Work::Bootstrap,
                 code: "file"
@@ -383,7 +504,8 @@ mod tests {
             &dataset,
             Path::new("/tmp/none.db"),
             Work::Bootstrap,
-        );
+        )
+        .await;
         assert_eq!(
             transfer.bootstraps.load(Ordering::SeqCst),
             2,

@@ -454,6 +454,21 @@ pub(in crate::sync) struct ScopedCredentials {
     pub(in crate::sync) read_only: bool,
 }
 
+impl ScopedCredentials {
+    /// The contract's own spelling of this session's access level (`client::ACCESS_LEVELS`), which
+    /// is what `household::state` records and what HD-9's dataset mode is derived from.
+    ///
+    /// Derived from the boolean rather than carried as a string, so there is exactly one place the
+    /// level can be spelled and a session can never report a level it was not minted with.
+    pub(in crate::sync) fn access_level(&self) -> &'static str {
+        if self.read_only {
+            crate::household::state::ACCESS_READ_ONLY
+        } else {
+            crate::household::state::ACCESS_READ_WRITE
+        }
+    }
+}
+
 impl fmt::Debug for ScopedCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScopedCredentials")
