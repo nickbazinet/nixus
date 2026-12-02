@@ -680,16 +680,82 @@ pub(crate) fn copy_household_to_local_dataset_at(
         created_at: Utc::now().to_rfc3339(),
         household_copy: true,
     };
+    let copy_id = dataset.id.clone();
+    let copy_id_for_rollback = dataset.id.clone();
 
     provision_dataset(root, entries, dataset, |dir| {
         let copied = dir.join(DB_FILE_NAME);
-        std::fs::copy(source_db, &copied).map_err(|e| AppError::File {
-            message: format!("Failed to copy the household database: {}", e),
-        })?;
+        copy_db_through_sqlite(source_db, &copied)?;
         remint_copied_dataset(&copied)?;
-        unlink_copied_dataset(&copied)
+        unlink_copied_dataset(&copied)?;
+        // The member's own AI key travels with their data, exactly as a profile copy carries it
+        // (`migrate_to_cloud_dataset_at`): the departure DELETES the household dataset and with it
+        // `clear_credentials(<household dataset>)`, so without this the key would be destroyed
+        // rather than kept. Keyed per dataset id, so the copy gets its own entry.
+        crate::credentials::copy_ai_credentials(household_dataset_id, &copy_id).map(|_| ())
     })
+    .inspect_err(|_| crate::credentials::clear_credentials(&copy_id_for_rollback))
 }
+
+/// Copies a dataset's database through SQLite's **online backup API**, not through the filesystem.
+///
+/// This is what makes the copy correct with no file-swap guard at all, and it is the reason the
+/// conversion does not need one: the backup API reads a transactionally consistent snapshot of the
+/// committed state THROUGH SQLite, so pages still living in `-wal` are included and a concurrent
+/// writer cannot tear the result. `std::fs::copy` of `nixus.db` alone can do neither — a
+/// checkpoint that reported contention, or any commit landing after it, leaves committed rows in a
+/// sidecar the copy never reads, and this copy is about to become the ONLY copy.
+///
+/// One `step(-1)` under a read lock rather than `sync/snapshot.rs`'s paged loop: that loop exists
+/// to keep the UI writable during a 100 MB snapshot, while this runs once, with the dataset already
+/// read-only, and must not be restarted by a concurrent write. `Busy`/`Locked` is retried inside a
+/// bounded budget and then reported — a failure here leaves the original untouched.
+fn copy_db_through_sqlite(source_db: &Path, destination_db: &Path) -> Result<(), AppError> {
+    let source = rusqlite::Connection::open(source_db)?;
+    source.busy_timeout(COPY_BUSY_PAUSE * 4)?;
+    let mut destination = rusqlite::Connection::open(destination_db)?;
+    destination.busy_timeout(COPY_BUSY_PAUSE * 4)?;
+
+    let backup = rusqlite::backup::Backup::new(&source, &mut destination)?;
+    let deadline = std::time::Instant::now() + COPY_BUSY_BUDGET;
+
+    loop {
+        match backup.step(-1) {
+            Ok(rusqlite::backup::StepResult::Done) => break,
+            Ok(
+                rusqlite::backup::StepResult::Busy
+                | rusqlite::backup::StepResult::Locked
+                | rusqlite::backup::StepResult::More,
+            ) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(AppError::File {
+                        message: "The profile was too busy to be copied. Try again.".to_string(),
+                    });
+                }
+                std::thread::sleep(COPY_BUSY_PAUSE);
+            }
+            // `StepResult` is `#[non_exhaustive]`: a future variant must fail rather than loop.
+            Err(error) => return Err(AppError::from(error)),
+            Ok(_) => {
+                return Err(AppError::File {
+                    message: "The profile could not be copied.".to_string(),
+                })
+            }
+        }
+    }
+
+    drop(backup);
+    // Checkpointed and closed before anything else opens it, so the copy's own `-wal` holds
+    // nothing the next opener has to replay.
+    let _ = destination.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+    drop(destination);
+    drop(source);
+
+    Ok(())
+}
+
+const COPY_BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+const COPY_BUSY_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Clears the copy's sync tables, which is AD-15's unlink expressed on a file (HD-10).
 ///
@@ -3488,5 +3554,46 @@ mod tests {
             Some("local-2")
         );
         assert_eq!(household_copy_entry_for(&reread, "another-dataset"), None);
+    }
+
+    /// REVIEW FIX 4: the conversion DELETES the household dataset, and `delete_household_dataset_at`
+    /// clears that dataset's keyring entry — so a copy that did not carry the AI key over would
+    /// destroy it. Carried in the seed, exactly as `migrate_to_cloud_dataset_at` does.
+    #[test]
+    fn a_household_copy_carries_the_members_ai_credentials_and_the_departure_clears_the_originals()
+    {
+        let _guard = crate::credentials::test_keyring_guard();
+        let (root, household) = household_root();
+        crate::credentials::store_openai_key(&household.id, "sk-household").expect("stored");
+
+        let copy = copy_household_to_local_dataset_at(
+            root.path(),
+            &household.id,
+            "Our place — copy, 2026-12-02",
+            &dataset_db_path(root.path(), &household.id),
+        )
+        .expect("the copy is made");
+
+        assert_eq!(
+            crate::credentials::load_openai_key(&copy.id),
+            Some("sk-household".to_string()),
+            "the member's own AI key travels with their data"
+        );
+
+        delete_household_dataset_at(root.path(), &household.id, Some(&copy.id))
+            .expect("the household dataset is deleted");
+
+        assert_eq!(
+            crate::credentials::load_openai_key(&household.id),
+            None,
+            "the departed household's own entry is cleared"
+        );
+        assert_eq!(
+            crate::credentials::load_openai_key(&copy.id),
+            Some("sk-household".to_string()),
+            "and the copy keeps its own"
+        );
+
+        crate::credentials::clear_credentials(&copy.id);
     }
 }

@@ -535,9 +535,20 @@ async fn depart(
     // the middle of it cannot capture an edit into a log that can never publish.
     household_state::record_removed(root, &known.member_sub, &known.household_id)?;
 
-    let was_active = datasets::active_dataset_id(&app.state::<DbState>())
-        .map(|active| active == dataset_id)
-        .unwrap_or(false);
+    // And before the marker, so there is no window in which the dataset is known to be departing
+    // and still accepting writes: a write landing after the copy is taken would be lost with the
+    // original. HD-9's own dataset mode, so `ActiveDataset::write` is the one refusal point.
+    let was_active = match datasets::active_dataset_id(&app.state::<DbState>()) {
+        Ok(active) => active == dataset_id,
+        Err(AppError::NotConfigured) => false,
+        // Never guessed as `false`: that would skip the activation AND tell the deletion step
+        // that nothing is open, which is how a live dataset's directory gets removed.
+        Err(error) => return Err(error),
+    };
+    if was_active {
+        crate::commands::datasets::set_household_read_only(app, ReadOnly::Household);
+    }
+
     let departure = lifecycle::record_departure(root, known, &dataset_id, was_active)?;
 
     resume(app, root, &departure).await
@@ -582,41 +593,51 @@ struct AppDepartureHost<'a> {
 }
 
 impl lifecycle::DepartureHost for AppDepartureHost<'_> {
-    /// Flushes the household database's WAL into its main file, so the copy of that one file is
-    /// complete (AD-9) — the same guard `export_backup` takes, and for the same reason.
+    /// Stops every writer this process has for the household dataset, before it is copied and
+    /// deleted.
     ///
-    /// Two cases, and the difference is which connection holds the file: the OPEN dataset is
-    /// checkpointed under `DbState`'s guard (so a switch between the flush and the copy cannot
-    /// point them at different datasets), and a household this member was not looking at is
-    /// opened, checkpointed and closed again — its last session's WAL may still hold committed
-    /// pages that the copy would otherwise lose.
-    fn close_for_copy(&mut self, dataset_id: &str) -> Result<(), AppError> {
+    /// Three of them, and each is a distinct way the member's last edits could be lost:
+    ///
+    /// 1. the OPEN dataset's own connection — flipped to `ReadOnly::Household`, HD-9's existing
+    ///    dataset mode, so `ActiveDataset::write` refuses at one place rather than forty;
+    /// 2. the SUPERVISED sync actor — already stopped by `resume`'s awaited `shutdown`, because
+    ///    only an async caller can wait for AD-11's apply connection to go;
+    /// 3. a STANDALONE transfer actor (`lifecycle::EngineTransfer::join` spawns one for a dataset
+    ///    that is not the open one) — sealed off through the shared claim ledger, so none can be
+    ///    started for this dataset again.
+    ///
+    /// The copy itself needs no file-level guard: it is taken through SQLite's online backup API,
+    /// which reads a consistent snapshot of the committed state including the `-wal` pages.
+    fn stop_writers(&mut self, dataset_id: &str) -> Result<(), AppError> {
+        if let Some(ledger) = self.app.try_state::<std::sync::Arc<lifecycle::Ledger>>() {
+            ledger.seal(dataset_id);
+        }
+
         let state = self.app.state::<DbState>();
-        let active = state.0.lock().map_err(|e| AppError::Database {
+        let mut active = state.0.lock().map_err(|e| AppError::Database {
             message: e.to_string(),
         })?;
 
         if active.id.as_deref() == Some(dataset_id) {
-            let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
-
-            return crate::commands::backup::checkpoint_for_export(conn);
+            active.read_only = ReadOnly::Household;
         }
-        drop(active);
 
-        let root = datasets::global_root(self.app)?;
-        let conn = crate::db::open_configured(&lifecycle::db_path(&root, dataset_id))?;
-        let checkpointed = crate::commands::backup::checkpoint_for_export(&conn);
-        drop(conn);
-
-        checkpointed
+        Ok(())
     }
 
     fn activate(&mut self, dataset_id: &str) -> Result<(), AppError> {
         crate::commands::datasets::select_dataset_now(self.app, dataset_id)
     }
 
-    fn active_dataset_id(&self) -> Option<String> {
-        datasets::active_dataset_id(&self.app.state::<DbState>()).ok()
+    /// The open dataset, with a lock or configuration failure reported rather than answered as
+    /// "none": the conversion's deletion step trusts this answer, and `NotConfigured` — a run with
+    /// nothing selected — is the only honest `None`.
+    fn active_dataset_id(&self) -> Result<Option<String>, AppError> {
+        match datasets::active_dataset_id(&self.app.state::<DbState>()) {
+            Ok(id) => Ok(Some(id)),
+            Err(AppError::NotConfigured) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

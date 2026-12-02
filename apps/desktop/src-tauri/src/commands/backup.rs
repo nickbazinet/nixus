@@ -42,12 +42,27 @@ fn is_restorable_source(
 
 /// Flushes the WAL into the main database file so a copy of that one file is complete.
 ///
+/// `query_row` and not `execute_batch`, and that is the whole point: `PRAGMA
+/// wal_checkpoint(TRUNCATE)` does NOT fail on contention — it answers one row, `(busy, log,
+/// checkpointed)`, with `busy = 1` when a reader or writer stopped it from completing. Discarding
+/// that row reads a blocked checkpoint as a success, and the caller then copies `nixus.db` alone
+/// while committed pages are still in `-wal`: a backup (or, before story 37.2 moved the household
+/// copy to the SQLite backup API, the private copy that was about to become the only copy) silently
+/// missing the newest rows.
+///
 /// Extracted from `export_backup` purely so the export path is reachable from `cargo test`:
 /// that command is `async` and blocks on a native dialog, so nothing can drive it. It stays
 /// called from inside the guard block below, which is what preserves the one-guard
 /// invariant documented there.
 pub(crate) fn checkpoint_for_export(conn: &Connection) -> Result<(), AppError> {
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+
+    if busy != 0 {
+        return Err(AppError::Database {
+            message: "The database was busy and could not be flushed before it was copied."
+                .to_string(),
+        });
+    }
 
     Ok(())
 }
@@ -607,5 +622,44 @@ mod tests {
             crate::avatar_store::avatars_db_path(&profiles).is_file(),
             "an export must leave the avatar store untouched"
         );
+    }
+
+    /// REVIEW FIX (story 37.2): `PRAGMA wal_checkpoint(TRUNCATE)` reports contention in the row it
+    /// RETURNS, never as an error, so `execute_batch` read a blocked checkpoint as a success and
+    /// the caller then copied `nixus.db` while committed pages were still in `-wal`.
+    #[test]
+    fn a_checkpoint_blocked_by_another_reader_is_a_failure_and_not_a_silent_success() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = dir.path().join("nixus.db");
+
+        let writer = Connection::open(&db).expect("open");
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE t (id INTEGER PRIMARY KEY);
+                 INSERT INTO t (id) VALUES (1);",
+            )
+            .expect("a committed row in the WAL");
+
+        // An uncontended checkpoint succeeds and empties the log.
+        checkpoint_for_export(&writer).expect("an uncontended checkpoint succeeds");
+
+        // A second connection holding a read transaction blocks the truncation.
+        writer
+            .execute_batch("INSERT INTO t (id) VALUES (2);")
+            .expect("another committed row");
+        let reader = Connection::open(&db).expect("open");
+        reader
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM t;")
+            .expect("a read transaction is open");
+
+        let blocked = checkpoint_for_export(&writer)
+            .expect_err("a checkpoint another connection blocks must not read as success");
+        assert!(matches!(blocked, AppError::Database { .. }), "{blocked:?}");
+
+        reader
+            .execute_batch("COMMIT;")
+            .expect("the reader releases");
+        checkpoint_for_export(&writer).expect("and then it succeeds again");
     }
 }

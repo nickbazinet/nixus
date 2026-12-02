@@ -130,6 +130,20 @@ impl Ledger {
 
         handled.retain(|(id, held)| !(id == dataset_id && *held == work));
     }
+
+    /// Claims EVERY piece of work for a dataset that is being converted into a private copy, so
+    /// no standalone transfer actor can be started for it again (HD-10).
+    ///
+    /// The supervised actor is stopped by `commands::sync::shutdown`, but `EngineTransfer::join`
+    /// spawns its OWN actor for a dataset that is not the open one, and that actor writes remote
+    /// rows into the file the conversion is about to copy and delete. The claim is what stops a
+    /// new one: `run` refuses work that is already claimed, and a claim is never released except
+    /// by a failure of the work itself — which cannot happen for work that is never started.
+    pub fn seal(&self, dataset_id: &str) {
+        for work in [Work::FirstSnapshot, Work::Bootstrap] {
+            self.claim(dataset_id, work);
+        }
+    }
 }
 
 /// Runs one piece of work for one dataset, once.
@@ -411,15 +425,24 @@ const DEPARTURE_FILE: &str = "household-departure.json";
 /// crash point are testable with no Tauri app and no object store — the same seam
 /// [`HouseholdTransfer`] is for the transfers.
 pub trait DepartureHost {
-    /// Flushes `dataset_id`'s WAL into its main database file and leaves no connection of this
-    /// process open to it, because the next thing that happens is a copy of that one file (AD-9).
-    fn close_for_copy(&mut self, dataset_id: &str) -> Result<(), AppError>;
+    /// Stops everything in this process that could still WRITE to `dataset_id`, before it is
+    /// copied and deleted (AD-9's intent, expressed as writers rather than as a file lock).
+    ///
+    /// The copy itself is taken through SQLite's online backup API, so it does not need the file
+    /// held still — but a write that lands AFTER the copy and BEFORE the deletion is lost with the
+    /// original, which is the same data loss by another route. So the open dataset is flipped
+    /// read-only and every sync writer for it is sealed off.
+    fn stop_writers(&mut self, dataset_id: &str) -> Result<(), AppError>;
 
     /// Makes `dataset_id` the open profile.
     fn activate(&mut self, dataset_id: &str) -> Result<(), AppError>;
 
     /// Which dataset is open, if any.
-    fn active_dataset_id(&self) -> Option<String>;
+    ///
+    /// `Result`, not `Option`: "the lock was poisoned" and "nothing is open" are different
+    /// answers, and collapsing them would let the deletion below believe the household dataset is
+    /// closed when nobody actually knows.
+    fn active_dataset_id(&self) -> Result<Option<String>, AppError>;
 }
 
 fn departure_path(root: &Path) -> PathBuf {
@@ -575,10 +598,14 @@ pub fn convert_up_to(
     // Step::Activate, before the removal and not after it: the household dataset cannot be
     // deleted while it is the open one (`delete_household_dataset_at` refuses it), and a member
     // who was looking at the household must land on the copy rather than on nothing.
-    let household_is_open =
-        host.active_dataset_id().as_deref() == Some(&departure.household_dataset_id);
-    if (departure.was_active || household_is_open)
-        && host.active_dataset_id().as_deref() != Some(copy.id.as_str())
+    //
+    // Every read of the open dataset is a `?`: a lock or configuration failure answered as "none
+    // is open" would both skip the activation and hand the deletion below `None` for the one
+    // safety check it has, which is exactly how a live household dataset gets its directory
+    // removed from under an open connection.
+    let open = host.active_dataset_id()?;
+    if (departure.was_active || open.as_deref() == Some(&departure.household_dataset_id))
+        && open.as_deref() != Some(copy.id.as_str())
     {
         host.activate(&copy.id)?;
     }
@@ -590,7 +617,7 @@ pub fn convert_up_to(
     crate::datasets::delete_household_dataset_at(
         root,
         &departure.household_dataset_id,
-        host.active_dataset_id().as_deref(),
+        host.active_dataset_id()?.as_deref(),
     )?;
     if last == Step::Remove {
         return Ok(departure);
@@ -637,9 +664,9 @@ fn ensure_copy(
         });
     }
 
-    // AD-9's guard, on this process's own handle: the copy is of one file, so every committed page
-    // has to be in that file and nothing may hold it open while it is read.
-    host.close_for_copy(&departure.household_dataset_id)?;
+    // Before the copy, and the copy is only half of what it protects: it stops a write from
+    // landing after the snapshot and being lost with the original a moment later.
+    host.stop_writers(&departure.household_dataset_id)?;
 
     crate::datasets::copy_household_to_local_dataset_at(
         root,
@@ -883,11 +910,13 @@ mod tests {
         calls: Vec<String>,
         active: Option<String>,
         closed: bool,
+        /// Simulates a poisoned `DbState` lock: "which dataset is open" has no answer.
+        unreadable_active: bool,
     }
 
     impl DepartureHost for FakeHost {
-        fn close_for_copy(&mut self, dataset_id: &str) -> Result<(), AppError> {
-            self.calls.push(format!("close:{dataset_id}"));
+        fn stop_writers(&mut self, dataset_id: &str) -> Result<(), AppError> {
+            self.calls.push(format!("stop_writers:{dataset_id}"));
             self.closed = true;
             Ok(())
         }
@@ -898,13 +927,22 @@ mod tests {
             Ok(())
         }
 
-        fn active_dataset_id(&self) -> Option<String> {
-            self.active.clone()
+        fn active_dataset_id(&self) -> Result<Option<String>, AppError> {
+            if self.unreadable_active {
+                return Err(AppError::Database {
+                    message: "the dataset lock was poisoned".to_string(),
+                });
+            }
+
+            Ok(self.active.clone())
         }
     }
 
     /// A household dataset on a fresh root, with a budget group of the shared ledger and a row in
     /// every sync table, so the copy can be shown to carry the data and none of the link.
+    /// The conversion copies the member's AI credentials (review fix 4), so every test that runs
+    /// one needs the mock keyring store — and the guard serializes them, like `datasets.rs`'s own
+    /// credential tests.
     fn household_at(root: &Path) -> Dataset {
         datasets::bootstrap_registry_at(root).expect("the registry bootstraps");
 
@@ -971,6 +1009,7 @@ mod tests {
     /// its sync tables (AD-15), registers it, and deletes the household dataset's directory.
     #[test]
     fn leaving_copies_the_household_into_an_unlinked_local_profile_and_deletes_the_original() {
+        let _keyring = crate::credentials::test_keyring_guard();
         let dir = TempDir::new().expect("temp dir");
         let household = household_at(dir.path());
         let mut host = FakeHost::default();
@@ -998,8 +1037,8 @@ mod tests {
 
         assert_eq!(
             host.calls.first().map(String::as_str),
-            Some(format!("close:{}", household.id).as_str()),
-            "the file is closed BEFORE it is copied (AD-9)"
+            Some(format!("stop_writers:{}", household.id).as_str()),
+            "every writer is stopped BEFORE the copy is taken"
         );
 
         let conn = crate::db::open_configured(&db_path(dir.path(), &copy.id)).expect("open");
@@ -1038,6 +1077,7 @@ mod tests {
     /// copy and the household it was taken from.
     #[test]
     fn a_household_that_was_open_hands_the_member_the_copy_and_a_notice() {
+        let _keyring = crate::credentials::test_keyring_guard();
         let dir = TempDir::new().expect("temp dir");
         let household = household_at(dir.path());
         let mut host = FakeHost {
@@ -1075,6 +1115,7 @@ mod tests {
     /// a discovery or a `/credentials` refusal must not move somebody out of their own ledger.
     #[test]
     fn a_household_that_was_not_open_leaves_the_active_profile_alone() {
+        let _keyring = crate::credentials::test_keyring_guard();
         let dir = TempDir::new().expect("temp dir");
         let household = household_at(dir.path());
         let mut host = FakeHost {
@@ -1097,6 +1138,7 @@ mod tests {
     /// before the original stops being one).
     #[test]
     fn a_crash_at_every_step_is_completed_by_the_next_run_with_exactly_one_copy() {
+        let _keyring = crate::credentials::test_keyring_guard();
         for crash_after in [
             Step::Marker,
             Step::Copy,
@@ -1161,6 +1203,7 @@ mod tests {
     /// nothing and touches no file.
     #[test]
     fn a_completed_conversion_is_not_run_again() {
+        let _keyring = crate::credentials::test_keyring_guard();
         let dir = TempDir::new().expect("temp dir");
         let household = household_at(dir.path());
         let mut host = FakeHost::default();
@@ -1181,6 +1224,7 @@ mod tests {
     /// conversion already under way instead of starting a differently-named one.
     #[test]
     fn a_second_trigger_reuses_the_recorded_departure() {
+        let _keyring = crate::credentials::test_keyring_guard();
         let dir = TempDir::new().expect("temp dir");
         let household = household_at(dir.path());
 
@@ -1257,5 +1301,125 @@ mod tests {
         std::fs::write(dir.path().join(DEPARTURE_FILE), "{ not json").expect("written");
 
         assert_eq!(load_departure(dir.path()), None);
+    }
+
+    /// REVIEW FIX 3: "which dataset is open" having no answer must ABORT the conversion. Answered
+    /// as `None` it would skip the activation and hand the deletion step the one input its safety
+    /// check reads, removing a live household dataset's directory from under an open connection.
+    #[test]
+    fn a_dataset_lock_that_cannot_be_read_aborts_the_conversion_with_nothing_deleted() {
+        let _keyring = crate::credentials::test_keyring_guard();
+        let dir = TempDir::new().expect("temp dir");
+        let household = household_at(dir.path());
+        let mut host = FakeHost {
+            unreadable_active: true,
+            ..FakeHost::default()
+        };
+
+        let departure = record_departure(dir.path(), &known("Our place"), &household.id, true)
+            .expect("the marker is recorded");
+        let error = convert_to_private_copy(dir.path(), &mut host, &departure)
+            .expect_err("an unreadable active dataset aborts");
+
+        assert!(matches!(error, AppError::Database { .. }), "{error:?}");
+        assert_eq!(
+            households(dir.path()).len(),
+            1,
+            "the household dataset is untouched"
+        );
+        assert!(
+            datasets::dataset_dir_from_root(dir.path(), &household.id).exists(),
+            "nothing was deleted"
+        );
+        assert!(
+            !load_departure(dir.path())
+                .expect("the marker is kept")
+                .completed,
+            "the next run retries it"
+        );
+    }
+
+    /// REVIEW FIX 2: a standalone transfer actor writes into the very file the conversion is about
+    /// to copy and delete, and `shutdown` only reaches the SUPERVISED one. The shared claim ledger
+    /// is what seals it off: after `seal`, no further work can be claimed for that dataset.
+    #[tokio::test]
+    async fn sealing_the_ledger_stops_a_standalone_transfer_from_starting_again() {
+        let transfer = FakeTransfer::default();
+        let ledger = Ledger::default();
+        let dataset = dataset();
+
+        ledger.seal(&dataset.id);
+
+        for work in [Work::FirstSnapshot, Work::Bootstrap] {
+            assert_eq!(
+                run(
+                    &transfer,
+                    &ledger,
+                    &dataset,
+                    Path::new("/tmp/none.db"),
+                    work
+                )
+                .await,
+                Outcome::AlreadyHandled,
+                "{work:?} must not start while the dataset is being converted"
+            );
+        }
+        assert_eq!(transfer.snapshots.load(Ordering::SeqCst), 0);
+        assert_eq!(transfer.bootstraps.load(Ordering::SeqCst), 0);
+
+        // Another dataset is unaffected: sealing is per dataset, not a global stop.
+        let other = Dataset {
+            id: "another-household".to_string(),
+            ..dataset.clone()
+        };
+        assert_eq!(
+            run(
+                &transfer,
+                &ledger,
+                &other,
+                Path::new("/tmp/none.db"),
+                Work::Bootstrap
+            )
+            .await,
+            Outcome::Done(Work::Bootstrap)
+        );
+    }
+
+    /// REVIEW FIX 1: the copy goes through SQLite, so rows that are still only in `-wal` are in it.
+    /// Proven with a SECOND connection left open on the source holding committed WAL pages and no
+    /// checkpoint anywhere — the exact state a `fs::copy` of `nixus.db` alone would silently lose,
+    /// and this copy is about to become the only copy.
+    #[test]
+    fn the_copy_carries_rows_that_are_still_only_in_the_write_ahead_log() {
+        let _keyring = crate::credentials::test_keyring_guard();
+        let dir = TempDir::new().expect("temp dir");
+        let household = household_at(dir.path());
+
+        // Committed through a connection that is deliberately NOT closed and never checkpointed.
+        let live = crate::db::open_configured(&db_path(dir.path(), &household.id)).expect("open");
+        live.execute_batch("INSERT INTO budget_groups (id, name) VALUES (2, 'Only in the WAL');")
+            .expect("the row commits");
+        assert!(
+            db_path(dir.path(), &household.id)
+                .with_extension("db-wal")
+                .metadata()
+                .map(|meta| meta.len() > 0)
+                .unwrap_or(false),
+            "the fixture needs an unchecked WAL to be meaningful"
+        );
+
+        let mut host = FakeHost::default();
+        let departure = record_departure(dir.path(), &known("Our place"), &household.id, false)
+            .expect("the marker is recorded");
+        convert_to_private_copy(dir.path(), &mut host, &departure).expect("the conversion");
+        drop(live);
+
+        let copy = copies(dir.path()).pop().expect("the copy exists");
+        let conn = crate::db::open_configured(&db_path(dir.path(), &copy.id)).expect("open");
+        assert_eq!(
+            count(&conn, "budget_groups"),
+            2,
+            "a row still living in the source's -wal must be in the copy"
+        );
     }
 }
