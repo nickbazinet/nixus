@@ -45,3 +45,11 @@ GATES: each command -> pass/fail (+ counts)
 DECISIONS: one line each (also appended to the ledger)
 BLOCKERS/OPEN: exact reason, exact failing command/output line
 ```
+
+## 5. SPEED POLICY (owner directive, SUPERSEDES any per-story gate in the prompt §6 / §2 above)
+
+Do NOT over-test per story. Full regression happens ONCE, in the final gate after the whole feature is implemented.
+- Write focused tests for the story's acceptance criteria (behaviour, not exhaustive matrices), run ONLY those new/touched tests plus the tests of modules you directly changed (`cargo test <module>::`, `vitest <files>`, `playwright <the one or two specs you wrote/touched>`).
+- NO full `cargo test`, NO full vitest, NO full Playwright suite, NO `pnpm desktop:build`, NO simulator beyond its default seeds inside targeted runs. Exception: sync-engine stories (36.6, 36.7) must run the existing sync module tests + simulator once (personal sync must not regress); story 36.9 must still update every spec's Tauri mock (mechanical; run a handful of specs, not all).
+- Static gates stay cheap and mandatory: `cargo clippy --all-targets -- -D warnings` (when Rust changed), `tsc --noEmit` (when TS changed), package lint/typecheck/sam:validate for api packages.
+- If an unrelated pre-existing test fails, record it in KNOWN ISSUES and move on.
