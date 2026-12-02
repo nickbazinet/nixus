@@ -188,8 +188,13 @@ describe("protected default-branch deployment", () => {
     );
     expect(TRIGGERS.pull_request.paths).toContain("infra/sync/template.yaml");
 
+    // Neither TEMPLATE path is in the push trigger. `infra/household/**` - the
+    // live isolation matrix - deliberately IS: a change to the release gate must
+    // re-run the gate, and the deploy it re-runs first is a no-op change set
+    // when nothing else moved.
     for (const path of TRIGGERS.push.paths as string[]) {
-      expect(path, `${path} must not reach into infra/`).not.toMatch(/^infra\b/);
+      if (!path.startsWith("infra")) continue;
+      expect(path, `${path} must not deploy on merge`).toBe("infra/household/**");
     }
     expect(WORKFLOW_TEXT).toContain("Deliberately NOT symmetric");
     expect(WORKFLOW_TEXT).toContain("failing closed on authorization");
@@ -458,6 +463,7 @@ describe("post-deploy gates", () => {
   const ROUTING_GATE =
     "profile, billing and hosted-AI routes still reach their own stacks";
   const SMOKE_GATE = "refuses an unauthenticated call";
+  const MATRIX_GATE = "Live household isolation matrix";
 
   it("runs every gate after the deploy", () => {
     const deployIndex = stepIndex(DEPLOY, "Deploy stack");
@@ -468,9 +474,98 @@ describe("post-deploy gates", () => {
       "household table is still PITR-enabled",
       "reserved concurrency is in force",
       SMOKE_GATE,
+      MATRIX_GATE,
     ]) {
       expect(stepIndex(DEPLOY, fragment), fragment).toBeGreaterThan(deployIndex);
     }
+  });
+
+  /* HD-13's release gate (Story 36.5). The authenticated proofs this pipeline
+   * CAN make: the credentials are minted by the deployed broker from a real
+   * user's access token, so nothing long-lived is held anywhere. */
+  describe("the live isolation matrix", () => {
+    const MATRIX = step(DEPLOY, MATRIX_GATE);
+    const script = MATRIX.run as string;
+
+    it("is the LAST step of the deploy job, after every other gate", () => {
+      expect(DEPLOY.steps[DEPLOY.steps.length - 1]?.name).toBe(MATRIX.name);
+    });
+
+    it("runs the committed script and nothing else", () => {
+      expect(script).toContain("infra/household/live-isolation-test.py");
+      expect(existsSync(
+        new URL("../../../infra/household/live-isolation-test.py", import.meta.url),
+      )).toBe(true);
+      expect(script.trimStart().startsWith("set -euo pipefail")).toBe(true);
+    });
+
+    /* A violation must FAIL the run. `continue-on-error` here would turn a
+     * release gate into a notification. */
+    it("cannot be soft-failed", () => {
+      expect(MATRIX["continue-on-error"]).toBeUndefined();
+      expect(MATRIX.if).toBeUndefined();
+      expect(script).not.toContain("|| true");
+      expect(script).not.toContain("exit 0");
+    });
+
+    /* The test users are secrets, never repository variables: a variable is
+     * readable by anyone who can read the repository settings, and these are
+     * real credentials for real accounts in the production pool. */
+    it("takes every test credential from secrets", () => {
+      const env = JSON.stringify(MATRIX.env);
+
+      for (const name of [
+        "NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID",
+        "NIXUS_HOUSEHOLD_TEST_USER_A_USERNAME",
+        "NIXUS_HOUSEHOLD_TEST_USER_A_PASSWORD",
+        "NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME",
+        "NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME",
+        "NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME",
+      ]) {
+        expect(env, `${name} is not wired`).toContain(name);
+        expect(env, `${name} must come from secrets`).toContain(
+          `secrets.${name}`,
+        );
+      }
+      expect(env).not.toContain("vars.NIXUS_HOUSEHOLD_TEST");
+    });
+
+    /* It must never be runnable from a workstation: local AWS calls are
+     * prohibited, and the credentials it uses do not exist there. */
+    it("is reachable from no package script", () => {
+      const packageJson = readRepoFile("apps/api-household/package.json");
+      expect(packageJson).not.toContain("live-isolation");
+    });
+
+    /* The matrix proves ISOLATION; it must not be able to change membership.
+     * No route that writes membership may appear in it, and nothing deletes. */
+    it("mutates no membership and deletes nothing it did not write", () => {
+      const matrix = readRepoFile("infra/household/live-isolation-test.py");
+
+      for (const forbidden of [
+        '"/invites"',
+        "handleCreate",
+        "delete_bucket",
+        "put_bucket_policy",
+        "dynamodb",
+      ]) {
+        expect(matrix, `the matrix uses ${forbidden}`).not.toContain(forbidden);
+      }
+      // Structured so Epic 37 adds the removed-member and grace-member cases
+      // rather than rewriting it (the story's own acceptance criterion).
+      expect(matrix).toContain("EPIC_37_PLACEHOLDERS");
+      expect(matrix).toContain("removed_member_denied_after_900s");
+      expect(matrix).toContain("grace_member_is_read_only");
+    });
+
+    /* The runbook is where an operator decides whether a release may ship. */
+    it("is marked release-blocking in the runbook", () => {
+      const runbook = readRepoFile("docs/runbooks/household-operations.md");
+
+      expect(runbook).toContain("infra/household/live-isolation-test.py");
+      expect(runbook).toContain("release-blocking");
+      expect(script).toContain("python3");
+    });
   });
 
   /* Adding a mapping under a domain THREE other stacks already share is the one

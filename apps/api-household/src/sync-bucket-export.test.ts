@@ -6,10 +6,9 @@ import { loadTemplate, readRepoFile } from "./lib/testing/cfn.ts";
  * HD-3's "same bucket as personal sync (one bucket, one budget, one lifecycle
  * policy). `nixus-sync` exports the bucket ARN; `nixus-household` imports it."
  *
- * Story 36.3 adds the EXPORT and the pipeline assertion that it exists; the
- * `Fn::ImportValue` lands with `HouseholdMemberRole` in Story 36.5, because an
- * imported value no resource consumes is an unreferenced import rather than a
- * placeholder.
+ * Story 36.3 added the EXPORT and the pipeline assertion that it exists; Story
+ * 36.5 added the `Fn::ImportValue` that consumes it, in `HouseholdMemberRole`'s
+ * own policy and in the Lambda's environment.
  *
  * This file is the offline half of that contract and it asserts the coupling in
  * both directions: an export whose NAME drifted, or a pipeline asserting a name
@@ -92,5 +91,21 @@ describe("the personal identity-pool role never reaches household objects", () =
     expect(
       JSON.stringify(SYNC.resources.SyncBucketPolicy.Properties.PolicyDocument),
     ).not.toContain("hh/");
+  });
+
+  /* Story 36.5's acceptance criterion, with both halves in one place: the two
+   * roles share ONE bucket and must not share a single prefix. The reverse
+   * direction is asserted statement by statement in src/iam-isolation.test.ts. */
+  it("and the household member role never names acct/", () => {
+    const household = loadTemplate("apps/api-household/template.yaml");
+    const policies = household.resources.HouseholdMemberRole.Properties
+      .Policies as { PolicyDocument: { Statement: unknown[] } }[];
+    const statements = JSON.stringify(
+      policies.flatMap((policy) => policy.PolicyDocument.Statement),
+    );
+
+    expect(statements).toContain("hh/");
+    expect(statements).not.toContain("acct/");
+    expect(statements).not.toContain("cognito");
   });
 });

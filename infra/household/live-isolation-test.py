@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Live household isolation matrix (real logins, real brokered credentials, real S3).
+
+HD-13's release gate, and the end-to-end form of HD-3: household access is
+brokered, the data path is direct, and no credential this service mints can
+reach anything but one household's prefix. It is the counterpart of
+infra/sync/live-two-account-test.py and follows its shape deliberately: one
+`record()` per claim, a non-zero exit if any claim fails, and a loud SKIP (exit
+0) while the test accounts do not exist, because no story may create Cognito
+users or change the user pool.
+
+It runs from CI after a deploy and NEVER from a workstation: a workstation has
+no credentials for it by design, and the only credentials used here are minted
+by the deployed broker itself from a real user's access token.
+
+Required environment (all of them, or the run skips):
+  NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID    app client allowing USER_PASSWORD_AUTH
+                                         with the nixus-api/household scope
+  NIXUS_HOUSEHOLD_TEST_USER_A_USERNAME   / ..._A_PASSWORD   member of H1
+  NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME   / ..._B_PASSWORD   member of H1
+  NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME   / ..._C_PASSWORD   member of H2
+  NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME   / ..._D_PASSWORD   member of no household
+
+The three users and two households are PRE-EXISTING fixtures: this script forms
+no household and sends no invite, so a run cannot change membership. It writes
+only under a run-tagged key inside each household's own prefix and deletes
+nothing it did not write.
+
+Epic 37 extends the matrix rather than rewriting it: `CASES` below is a list of
+(claim, callable) pairs built from `Principal`s, so the removed-member case
+(FR-42: denied after credential expiry, <= 900 s) and the grace-member case
+(read-only) are new entries plus one more test user each - see
+`EPIC_37_PLACEHOLDERS` at the bottom for exactly where they go.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+
+import boto3
+from botocore.exceptions import ClientError
+
+REGION = "us-east-1"
+HOUSEHOLD_STACK = "nixus-household"
+SYNC_STACK = "nixus-sync"
+API_BASE = os.environ.get(
+    "NIXUS_HOUSEHOLD_API_BASE", "https://api.nixusapp.com/v1/household"
+)
+USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "")
+
+# Every label this matrix signs in. A label with no household is still required:
+# "a non-member is denied" is the claim that cannot be proven by any member.
+LABELS = ("A", "B", "C", "D")
+
+REQUIRED = ("NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID",) + tuple(
+    f"NIXUS_HOUSEHOLD_TEST_USER_{label}_{field}"
+    for label in LABELS
+    for field in ("USERNAME", "PASSWORD")
+)
+
+failures: list[str] = []
+
+
+def record(ok: bool, claim: str, detail: str) -> None:
+    print(f"{'PASS' if ok else 'FAIL'} {claim} ({detail})")
+    if not ok:
+        failures.append(f"{claim}: {detail}")
+
+
+def denied(error: ClientError) -> bool:
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    code = error.response.get("Error", {}).get("Code")
+    return status in (403, 404) or code in ("AccessDenied", "AccessDeniedException")
+
+
+def sign_in(client_id: str, username: str, password: str) -> str:
+    """The ACCESS token: the household API authorizes on its scope, not on identity."""
+    idp = boto3.client("cognito-idp", region_name=REGION)
+    response = idp.initiate_auth(
+        ClientId=client_id,
+        AuthFlow="USER_PASSWORD_AUTH",
+        AuthParameters={"USERNAME": username, "PASSWORD": password},
+    )
+    return response["AuthenticationResult"]["AccessToken"]
+
+
+def call_api(path: str, token: str, method: str = "POST") -> tuple[int, dict]:
+    request = urllib.request.Request(
+        f"{API_BASE}{path}",
+        method=method,
+        data=b"{}" if method == "POST" else None,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        body = error.read() or b"{}"
+        try:
+            return error.code, json.loads(body)
+        except json.JSONDecodeError:
+            return error.code, {}
+
+
+@dataclass
+class Principal:
+    """One signed-in test user, and the brokered session they were given (if any)."""
+
+    label: str
+    token: str
+    status: int
+    body: dict
+
+    @property
+    def refused_code(self) -> str | None:
+        return (self.body.get("error") or {}).get("code")
+
+    @property
+    def household_prefix(self) -> str | None:
+        return self.body.get("prefix")
+
+    @property
+    def access(self) -> str | None:
+        return self.body.get("access")
+
+    def s3(self) -> "boto3.client":
+        session = boto3.Session(
+            aws_access_key_id=self.body["access_key_id"],
+            aws_secret_access_key=self.body["secret_access_key"],
+            aws_session_token=self.body["session_token"],
+            region_name=self.body.get("region", REGION),
+        )
+        return session.client("s3")
+
+
+def expect_denied(claim: str, call) -> None:
+    """A denial is the ASSERTION here: a call that succeeds is the finding."""
+    try:
+        call()
+    except ClientError as error:
+        record(denied(error), claim, error.response.get("Error", {}).get("Code", "?"))
+    else:
+        record(False, claim, "the call SUCCEEDED")
+
+
+def main() -> int:
+    missing = [name for name in REQUIRED if not os.environ.get(name)]
+    if missing:
+        print("SKIP live household isolation matrix: " + ", ".join(missing) + " not set.")
+        print(
+            "No household test accounts exist yet, and no story may create Cognito "
+            "users or change the user pool or app client. The same claims are proven "
+            "offline and structurally by apps/api-household's template and "
+            "IAM-isolation tests (the role's trust policy, its PrincipalTag "
+            "conditions, and the session policy builder) and by "
+            "src/handlers/credentials.test.ts. Configure the variables above and "
+            "this becomes a real end-to-end gate with no code change."
+        )
+        print("RELEASE-BLOCKING: see docs/runbooks/household-operations.md section 4.")
+        return 0
+
+    cfn = boto3.client("cloudformation", region_name=REGION)
+    sync_outputs = {
+        o["OutputKey"]: o["OutputValue"]
+        for o in cfn.describe_stacks(StackName=SYNC_STACK)["Stacks"][0].get("Outputs", [])
+    }
+    household_outputs = {
+        o["OutputKey"]: o["OutputValue"]
+        for o in cfn.describe_stacks(StackName=HOUSEHOLD_STACK)["Stacks"][0].get(
+            "Outputs", []
+        )
+    }
+    bucket = sync_outputs["BucketName"]
+    identity_pool = sync_outputs["IdentityPoolId"]
+    print(f"bucket={bucket} member_role={household_outputs.get('HouseholdMemberRoleArn')}")
+
+    client_id = os.environ["NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID"]
+    run_tag = f"live-test-{os.environ.get('GITHUB_RUN_ID', 'local')}-{int(time.time())}"
+    body = json.dumps({"test": run_tag}).encode("utf-8")
+
+    principals: dict[str, Principal] = {}
+    for label in LABELS:
+        token = sign_in(
+            client_id,
+            os.environ[f"NIXUS_HOUSEHOLD_TEST_USER_{label}_USERNAME"],
+            os.environ[f"NIXUS_HOUSEHOLD_TEST_USER_{label}_PASSWORD"],
+        )
+        status, payload = call_api("/credentials", token)
+        principals[label] = Principal(label, token, status, payload)
+        print(
+            f"  {label}: credentials -> {status} "
+            f"access={payload.get('access')} prefix={payload.get('prefix')}"
+        )
+
+    a, b, c, d = (principals[label] for label in LABELS)
+
+    # ---------------------------------------------------------------- the broker
+    # 1. A non-member is refused by the BROKER, with no credential at all. This is
+    #    the first line of HD-3: isolation starts before S3 is involved.
+    record(d.status == 403, "a non-member is refused credentials", f"HTTP {d.status}")
+    record(
+        d.refused_code == "not_member",
+        "and the refusal is not_member, which HD-10 turns into a local copy",
+        str(d.refused_code),
+    )
+    record(
+        "access_key_id" not in d.body and "session_token" not in d.body,
+        "a refusal carries no credential material",
+        ",".join(sorted(d.body.keys())) or "empty",
+    )
+
+    for member in (a, b, c):
+        record(
+            member.status == 200 and member.access == "read_write",
+            f"{member.label} is brokered a read-write session",
+            f"HTTP {member.status} access={member.access}",
+        )
+
+    record(
+        a.household_prefix == b.household_prefix,
+        "A and B are brokered into the SAME household",
+        f"{a.household_prefix} vs {b.household_prefix}",
+    )
+    record(
+        a.household_prefix != c.household_prefix,
+        "A and C are brokered into DIFFERENT households",
+        f"{a.household_prefix} vs {c.household_prefix}",
+    )
+    for member in (a, b, c):
+        record(
+            (member.household_prefix or "").startswith("hh/"),
+            f"{member.label}'s prefix is a household prefix, never an account one",
+            str(member.household_prefix),
+        )
+
+    s3_a, s3_c = a.s3(), c.s3()
+    h1, h2 = a.household_prefix, c.household_prefix
+    a_sub = own_sub(a)
+    b_sub = own_sub(b)
+
+    # ------------------------------------------------- the household's own prefix
+    own_key = f"{h1}log/{run_tag}"
+    s3_a.put_object(Bucket=bucket, Key=own_key, Body=body)
+    record(True, "A can write its own household's shared log prefix", own_key)
+    record(
+        s3_a.get_object(Bucket=bucket, Key=own_key)["Body"].read() == body,
+        "A can read back its own household's object",
+        own_key,
+    )
+    listed = s3_a.list_objects_v2(Bucket=bucket, Prefix=h1)
+    record(
+        listed.get("KeyCount", 0) >= 1,
+        "A can list its own household's prefix",
+        f"KeyCount={listed.get('KeyCount')}",
+    )
+    record(
+        s3_a.get_object(Bucket=bucket, Key=own_key) is not None
+        and b.household_prefix == h1,
+        "B shares that prefix, so a household IS shared storage",
+        h1,
+    )
+    own_projection = f"{h1}members/{a_sub}/{run_tag}"
+    s3_a.put_object(Bucket=bucket, Key=own_projection, Body=body)
+    record(True, "A can write its OWN projection", own_projection)
+
+    # -------------------------------------------------------------- the denials
+    cases = [
+        # The other household, in every direction. H2's prefix is a UUID A was
+        # never told, which is itself part of the isolation - but guessing it must
+        # buy nothing, which is what these three prove.
+        (
+            "an H1 member cannot read H2's objects",
+            lambda: s3_a.get_object(Bucket=bucket, Key=f"{h2}owner"),
+        ),
+        (
+            "an H1 member cannot write into H2",
+            lambda: s3_a.put_object(Bucket=bucket, Key=f"{h2}log/{run_tag}", Body=body),
+        ),
+        (
+            "an H1 member cannot list H2",
+            lambda: s3_a.list_objects_v2(Bucket=bucket, Prefix=h2),
+        ),
+        (
+            "an H2 member cannot read H1's objects",
+            lambda: s3_c.get_object(Bucket=bucket, Key=own_key),
+        ),
+        # HD-8's single-writer rule: the projection and the inbox of a member are
+        # theirs alone, enforced by the member_sub session tag.
+        (
+            "member A cannot write member B's projection",
+            lambda: s3_a.put_object(
+                Bucket=bucket, Key=f"{h1}members/{b_sub}/{run_tag}", Body=body
+            ),
+        ),
+        (
+            "member A cannot write member B's inbox",
+            lambda: s3_a.put_object(
+                Bucket=bucket, Key=f"{h1}inbox/{b_sub}/{run_tag}", Body=body
+            ),
+        ),
+        (
+            "member A cannot delete member B's projection",
+            lambda: s3_a.delete_object(Bucket=bucket, Key=f"{h1}members/{b_sub}/x"),
+        ),
+        # The broker writes the owner pin once, create-only; a device must not be
+        # able to repoint the object the sync engine's pin check reads.
+        (
+            "a member cannot overwrite the household's owner pin",
+            lambda: s3_a.put_object(Bucket=bucket, Key=f"{h1}owner", Body=body),
+        ),
+        # The personal side of the bucket, and the bucket itself.
+        (
+            "a household session cannot read the account prefix",
+            lambda: s3_a.get_object(Bucket=bucket, Key="acct/any/owner"),
+        ),
+        (
+            "a household session cannot list acct/",
+            lambda: s3_a.list_objects_v2(Bucket=bucket, Prefix="acct/"),
+        ),
+        (
+            "a household session cannot list hh/",
+            lambda: s3_a.list_objects_v2(Bucket=bucket, Prefix="hh/"),
+        ),
+        (
+            "a household session cannot list the bucket root",
+            lambda: s3_a.list_objects_v2(Bucket=bucket),
+        ),
+    ]
+    for claim, call in cases:
+        expect_denied(claim, call)
+
+    # ----------------------------------- the personal identity-pool role vs hh/
+    # HD-3's other half, from the opposite direction: a PERSONAL credential - the
+    # identity-pool role, which is what every signed-in user already holds - must
+    # not reach household objects at all. The role is `nixus-sync`'s and this
+    # story does not touch it; the claim has to hold anyway.
+    identity_s3 = personal_session(identity_pool, a)
+    if identity_s3 is None:
+        record(
+            False,
+            "the identity-pool role is reachable for the hh/ denial test",
+            "no ID token could be vended (an app client without openid?)",
+        )
+    else:
+        for claim, call in (
+            (
+                "the identity-pool role cannot read hh/",
+                lambda: identity_s3.get_object(Bucket=bucket, Key=own_key),
+            ),
+            (
+                "the identity-pool role cannot write hh/",
+                lambda: identity_s3.put_object(
+                    Bucket=bucket, Key=f"{h1}log/{run_tag}-personal", Body=body
+                ),
+            ),
+            (
+                "the identity-pool role cannot list hh/",
+                lambda: identity_s3.list_objects_v2(Bucket=bucket, Prefix=h1),
+            ),
+        ):
+            expect_denied(claim, call)
+
+    if failures:
+        print(f"live household isolation matrix FAILED with {len(failures)} violation(s)")
+        print("RELEASE-BLOCKING: do not ship a desktop build on this stack.")
+        return 1
+    print(f"live household isolation matrix PASSED ({run_tag})")
+    return 0
+
+
+def own_sub(principal: Principal) -> str:
+    """The member's own sub, read from the service rather than from the token.
+
+    `GET /me` answers `member_sub`, which is the value the broker put on the
+    session tag - so the keys this script attacks are composed from the same
+    string IAM compares against, and a passing denial cannot be an accident of a
+    mistyped sub.
+    """
+    status, payload = call_api("/me", principal.token, method="GET")
+    membership = (payload or {}).get("membership") or {}
+    sub = membership.get("member_sub")
+    if status != 200 or not sub:
+        raise SystemExit(
+            f"GET /me for {principal.label} answered {status} with no member_sub; "
+            "the matrix cannot compose per-member keys without it."
+        )
+    return str(sub)
+
+
+def personal_session(identity_pool: str, principal: Principal):
+    """The identity-pool credentials a signed-in user already holds (sync AD-7).
+
+    Returns None when no ID token can be obtained, which is reported as a failed
+    claim rather than silently skipped: "the personal role cannot reach hh/" is
+    one of the matrix's required proofs.
+    """
+    if not USER_POOL_ID:
+        return None
+    idp = boto3.client("cognito-idp", region_name=REGION)
+    try:
+        response = idp.initiate_auth(
+            ClientId=os.environ["NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID"],
+            AuthFlow="USER_PASSWORD_AUTH",
+            AuthParameters={
+                "USERNAME": os.environ[
+                    f"NIXUS_HOUSEHOLD_TEST_USER_{principal.label}_USERNAME"
+                ],
+                "PASSWORD": os.environ[
+                    f"NIXUS_HOUSEHOLD_TEST_USER_{principal.label}_PASSWORD"
+                ],
+            },
+        )
+        id_token = response["AuthenticationResult"].get("IdToken")
+        if not id_token:
+            return None
+        cognito = boto3.client("cognito-identity", region_name=REGION)
+        logins = {f"cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}": id_token}
+        identity_id = cognito.get_id(IdentityPoolId=identity_pool, Logins=logins)[
+            "IdentityId"
+        ]
+        vended = cognito.get_credentials_for_identity(
+            IdentityId=identity_id, Logins=logins
+        )["Credentials"]
+        return boto3.Session(
+            aws_access_key_id=vended["AccessKeyId"],
+            aws_secret_access_key=vended["SecretKey"],
+            aws_session_token=vended["SessionToken"],
+            region_name=REGION,
+        ).client("s3")
+    except (ClientError, KeyError):
+        return None
+
+
+# Epic 37 adds these two cases HERE, as entries in `cases` built from two more
+# pre-existing test users, with no change to anything above:
+#
+#   E: a member whose status is `grace`
+#      - `credentials` answers 200 with access == "read_only";
+#      - its session can Get and List inside hh/<hid>/ but every PutObject and
+#        DeleteObject under that prefix is denied (FR-41).
+#   F: a member who was REMOVED
+#      - `credentials` answers 403 `not_member`; and
+#      - a session minted for F BEFORE removal stops working within
+#        HOUSEHOLD_CREDENTIALS_DURATION_SECONDS (900 s), which is FR-42's bound.
+#        That case needs the only wait in this script: mint, remove, sleep past
+#        the expiry, then assert the denial - so it belongs in its own CI step
+#        with its own timeout, not inside the loop above.
+EPIC_37_PLACEHOLDERS = ("grace_member_is_read_only", "removed_member_denied_after_900s")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

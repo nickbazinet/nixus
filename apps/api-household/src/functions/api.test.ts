@@ -117,6 +117,7 @@ describe("every route needs an identity", () => {
       "POST /",
       "PATCH /",
       "GET /me",
+      "POST /credentials",
       "POST /invites",
       "DELETE /invites/{invite_id}",
       "POST /invites/{invite_id}/accept",

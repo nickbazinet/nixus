@@ -19,11 +19,13 @@ name: Household CI
 # invite-email HMAC key is what keeps a stolen table dump from being matched
 # against an email list, and only the Lambda's execution role may read it.
 #
-# There is deliberately NO authenticated smoke test. No user token exists in CI,
-# and minting one would mean exactly the long-lived credential this workflow is
-# built to avoid; `GET /v1/household/me` is therefore smoke-tested for its
-# unauthenticated refusal only. The live isolation matrix (HD-13) arrives with
-# Story 36.5, which is what adds the brokered credentials it exercises.
+# There is deliberately NO authenticated smoke test built from a CI-held token:
+# minting one would mean exactly the long-lived credential this workflow avoids,
+# so `GET /v1/household/me` is smoke-tested for its unauthenticated refusal only.
+# The authenticated proofs live in the LIVE ISOLATION MATRIX (HD-13, the last
+# step of the deploy job): it signs in as dedicated test users, has the deployed
+# broker mint their credentials, and proves no session can leave its own
+# household. It is release-blocking, and it skips loudly until those users exist.
 
 on:
   pull_request:
@@ -36,6 +38,9 @@ on:
       # bucket), so an edit removing or renaming it must fail on the pull request
       # that makes it rather than on a later household deploy.
       - "infra/sync/template.yaml"
+      # The live isolation matrix (HD-13). On a PR it is only syntax-checked;
+      # it cannot run without the deployed stack.
+      - "infra/household/**"
       - ".github/workflows/household-ci.yml"
       - "docs/runbooks/household-operations.md"
       - "pnpm-lock.yaml"
@@ -53,6 +58,10 @@ on:
     paths:
       - "apps/api-household/**"
       - "packages/shared/**"
+      # IN the push trigger, unlike the two template paths above: a change to
+      # the release gate must re-run the gate, and the deploy it re-runs first
+      # is a no-op change set when nothing else moved.
+      - "infra/household/**"
       - ".github/workflows/household-ci.yml"
       - "docs/runbooks/household-operations.md"
       - "pnpm-lock.yaml"
@@ -580,8 +589,7 @@ jobs:
         env:
           AWS_DEFAULT_REGION: us-east-1
 
-      # The only smoke test this pipeline can make. EVERY household route requires
-      # the nixus-api/household scope, so an unauthenticated call is the whole of
+      # The only smoke test this pipeline can make. EVERY household route requires      # the nixus-api/household scope, so an unauthenticated call is the whole of
       # what CI can exercise - and it proves the two things that matter: the
       # mapping routes /v1/household/me to this stack at all, and the gateway
       # response carries NO error envelope, because the closed union cannot name
@@ -635,3 +643,39 @@ jobs:
           done
         env:
           AWS_DEFAULT_REGION: us-east-1
+
+      # HD-13's RELEASE GATE, and the last step of every deploy: the live
+      # isolation matrix. Everything above proves configuration; this proves
+      # behaviour, with real logins, real brokered credentials and real S3 -
+      # which is the only way to know that a session this stack mints cannot
+      # reach another household, another member's projection or the personal
+      # `acct/` side of the bucket (HD-3, FR-42).
+      #
+      # It runs HERE and never on a workstation: the credentials it uses are
+      # minted by the deployed broker from a real user's access token, and a
+      # workstation has none of that by design (and local AWS calls are
+      # prohibited outright).
+      #
+      # The script SKIPS with exit 0, loudly, while the test users do not exist -
+      # no story may create Cognito users or change the pool - so merging this
+      # does not turn the pipeline red. Wiring the five secrets turns it into a
+      # real gate with no code change. `continue-on-error` is deliberately NOT
+      # set: once the accounts exist, a violation must fail the run.
+      - name: Live household isolation matrix (release-blocking)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet "boto3==1.42.*"
+          python3 infra/household/live-isolation-test.py
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          NIXUS_HOUSEHOLD_API_BASE: https://${{ vars.API_DOMAIN_NAME }}/v1/household
+          COGNITO_USER_POOL_ID: ${{ secrets.COGNITO_USER_POOL_ID }}
+          NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID: ${{ secrets.NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID }}
+          NIXUS_HOUSEHOLD_TEST_USER_A_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_A_USERNAME }}
+          NIXUS_HOUSEHOLD_TEST_USER_A_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_A_PASSWORD }}
+          NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME }}
+          NIXUS_HOUSEHOLD_TEST_USER_B_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_B_PASSWORD }}
+          NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME }}
+          NIXUS_HOUSEHOLD_TEST_USER_C_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_C_PASSWORD }}
+          NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME }}
+          NIXUS_HOUSEHOLD_TEST_USER_D_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_D_PASSWORD }}

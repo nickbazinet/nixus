@@ -135,23 +135,33 @@ describe("template conventions", () => {
   });
 
   /* HD-3: the object bucket belongs to nixus-sync and is consumed through that
-   * stack's export - never declared, policied or deleted here. The import exists
-   * for exactly ONE grant and ONE environment variable: the owner pin of a new
-   * household, which is the single exception the spine makes to "this stack is
-   * never in the data path". src/sync-bucket-export.test.ts pins the export name
-   * against the pipeline's pre-deploy assertion. */
+   * stack's export - never declared, policied or deleted here. Every import is
+   * THAT export and nothing else, and the only prefixes this stack may name are
+   * the owner pin (its single exception to "never in the data path") and the
+   * household prefix the member role is conditioned on.
+   * src/sync-bucket-export.test.ts pins the export name against the pipeline's
+   * pre-deploy assertion. */
   it("declares no S3 resource and imports only the sync bucket ARN", () => {
     expect(resourcesOfType(TEMPLATE, "AWS::S3::Bucket")).toEqual([]);
     expect(resourcesOfType(TEMPLATE, "AWS::S3::BucketPolicy")).toEqual([]);
 
     const imports = [...DECLARED.matchAll(/Fn::ImportValue/g)];
-    expect(imports).toHaveLength(2);
-    expect(DECLARED).toContain("${SyncStackName}-bucket-arn");
+    expect(imports.length).toBeGreaterThan(1);
+    const exportNames = new Set(
+      [...DECLARED.matchAll(/"Fn::ImportValue":\{"__cfn":"Sub","value":"([^"]+)"/g)]
+        .map((match) => match[1]),
+    );
+    expect([...exportNames]).toEqual(["${SyncStackName}-bucket-arn"]);
 
-    // The one object key this stack may name, and it names it only inside that
-    // grant.
-    expect([...DECLARED.matchAll(/hh\//g)]).toHaveLength(1);
+    // The one object key the BROKER may name, and only inside its own grant.
     expect(DECLARED).toContain("/hh/*/owner");
+    expect([...DECLARED.matchAll(/hh\/\*/g)]).toHaveLength(1);
+    // Every other `hh/` mention is a member-role resource conditioned on the
+    // household session tag: no household is ever named literally.
+    for (const [, path] of DECLARED.matchAll(/"\/hh\/([^"]*)"/g)) {
+      const named = path ?? "";
+      expect(named === "*/owner" || named.startsWith("$"), named).toBe(true);
+    }
   });
 
   /* An export would make this stack's lifecycle mutually blocking with any stack
@@ -503,7 +513,9 @@ describe("the Lambda", () => {
       "BILLING_TABLE_NAME",
       "COGNITO_USER_POOL_ID",
       "DEPLOYMENT_REVISION",
+      "HOUSEHOLD_MEMBER_ROLE_ARN",
       "HOUSEHOLD_OBJECT_BUCKET",
+      "HOUSEHOLD_OBJECT_BUCKET_ARN",
       "HOUSEHOLD_TABLE_NAME",
       "INVITE_EMAIL_HMAC_KEY_PARAMETER_NAME",
     ]);
@@ -536,6 +548,19 @@ describe("the Lambda", () => {
         },
       ],
     });
+
+    /* The SAME import, unsliced: the session policy and the member role's own
+     * policy are written against the ARN while the device is handed the NAME, so
+     * taking both from one import is what makes it impossible to grant one
+     * bucket and address another (HD-3). */
+    expect(env.HOUSEHOLD_OBJECT_BUCKET_ARN).toEqual({
+      "Fn::ImportValue": { __cfn: "Sub", value: "${SyncStackName}-bucket-arn" },
+    });
+    // The EXACT role ARN, not a pattern: the identity-based grant matches it by
+    // pattern only because a GetAtt in both directions would be a cycle.
+    expect(env.HOUSEHOLD_MEMBER_ROLE_ARN).toEqual(
+      getAtt("HouseholdMemberRole.Arn"),
+    );
   });
 
   /* The stack creates neither a secret store nor a parameter of its own: the
@@ -626,6 +651,7 @@ describe("outputs and committed config", () => {
       "CognitoUserPoolIdEcho",
       "FunctionName",
       "HouseholdApiId",
+      "HouseholdMemberRoleArn",
       "HouseholdTableArn",
       "HouseholdTableName",
     ]);

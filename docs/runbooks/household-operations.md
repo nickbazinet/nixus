@@ -355,14 +355,87 @@ A signed-in check needs a real access token carrying `nixus-api/household`, whic
 means the desktop app — not this runbook. `GET /me` for a user in no household
 returns `{"membership":null,"pending_invites":[]}` with HTTP 200.
 
-## 4. The isolation matrix — **TO BE WRITTEN (Stories 36.5 and 40.5)**
+## 4. The isolation matrix — the release gate (Story 36.5)
 
-HD-13's release gate: non-member denied; a member of H1 denied H2; a grace member
-denied writes; a removed member denied after 900 s; the personal identity-pool
-role denied `hh/*`; member A denied writes to `members/B/*` and `inbox/B/*`. Run
-from CI after deploy, scripted in the style of
-`infra/sync/live-two-account-test.py` — **never from a workstation**, which has no
-credentials for it by design.
+`infra/household/live-isolation-test.py` is **release-blocking**: if it fails, or
+if it has never run green against the current `nixus-household` stack, **do not
+ship a desktop build that can reach a household**. It is the last step of every
+deploy (`household-ci.yml` → job `deploy` → "Live household isolation matrix"),
+and it never runs from a workstation — the credentials it uses are minted by the
+deployed broker from a real user's access token, and no workstation has that.
+
+What it proves, with real logins and real S3:
+
+| Claim | Why it is the one that matters |
+|---|---|
+| a non-member is refused `credentials` (403 `not_member`), with no credential material in the body | isolation starts at the broker, before S3 is involved (HD-3) |
+| a member of H1 cannot read, write or list H2 | guessing another household's UUID must buy nothing |
+| member A cannot write or delete `members/B/*` or `inbox/B/*` | HD-8's single-writer rule, enforced by the `member_sub` session tag |
+| no household session can read `acct/`, list `hh/`, or list the bucket root | the personal side of the one shared bucket stays personal |
+| the personal identity-pool role cannot touch `hh/` | HD-3's other direction; that role is `nixus-sync`'s and must never gain `hh/*` |
+| a member cannot overwrite `hh/<hid>/owner` | the sync engine's pin check reads it; only the broker writes it, create-only |
+
+Two bounds make each denial hold independently, and the matrix is what proves
+the pair is really in force:
+
+1. the **session policy** the broker passes to `sts:AssumeRole`
+   (`apps/api-household/src/lib/sts.ts`), which names `hh/<hid>/` literally and
+   drops its write statement for a `grace` member; and
+2. `HouseholdMemberRole`'s **own permission policy**, which names no household at
+   all — every statement is conditioned on `${aws:PrincipalTag/household_id}`,
+   and the per-member namespaces additionally on
+   `${aws:PrincipalTag/member_sub}`.
+
+Effective permissions are the intersection, so a bug in one cannot widen access.
+Sessions last **900 seconds** (STS's minimum), which is the upper bound on how
+long a removed member keeps reading.
+
+### While the test accounts do not exist
+
+The script **skips with exit 0 and a loud reason**, so the pipeline is green and
+the gate is visibly not met. Nothing in this repository may create Cognito users
+or change the user pool, so wiring it is an owner action. Set these as
+**secrets** on the `production` environment (never variables — they are real
+credentials in the production pool):
+
+| Secret | What it is |
+|---|---|
+| `NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID` | app client allowing `USER_PASSWORD_AUTH` and the `nixus-api/household` scope |
+| `NIXUS_HOUSEHOLD_TEST_USER_A_USERNAME` / `..._A_PASSWORD` | member of household H1 |
+| `NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME` / `..._B_PASSWORD` | the other member of H1 |
+| `NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME` / `..._C_PASSWORD` | member of a different household, H2 |
+| `NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME` / `..._D_PASSWORD` | in no household at all |
+
+The two households and the three memberships are **pre-existing fixtures**: the
+script forms no household and sends no invite, so a run cannot change
+membership. It writes only run-tagged keys inside each household's own prefix.
+
+Epic 37 extends the same script with the `grace` (read-only) and removed-member
+(denied within 900 s, FR-42) cases; `EPIC_37_PLACEHOLDERS` at its foot says
+exactly where they go.
+
+### Reading a failure
+
+```bash
+set -euo pipefail
+
+# Which role a session was minted from, and the broker's own grant.
+aws cloudformation describe-stacks --stack-name nixus-household \
+  --region us-east-1 \
+  --query "Stacks[0].Outputs[?OutputKey=='HouseholdMemberRoleArn'].OutputValue" \
+  --output text
+```
+
+- **Every claim fails with `AccessDenied`, including the ones that should pass.**
+  The broker's identity-based grant and the member role's real name have drifted
+  apart: the grant matches `nixus-household-HouseholdMemberRole-*` by pattern,
+  because naming the role by `GetAtt` in both directions would be a dependency
+  cycle. Compare the output above with that pattern.
+- **A denial claim SUCCEEDED.** Treat it as a confirmed isolation defect: hold
+  the release, and read `HouseholdMemberRole`'s deployed policy against
+  `apps/api-household/src/iam-isolation.test.ts`, which asserts the same shape
+  offline.
+- **The skip message.** The accounts are not wired; the gate is not met.
 
 ## 5. Lapse, grace and removal — **TO BE WRITTEN (Story 37.5)**
 

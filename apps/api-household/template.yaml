@@ -499,10 +499,197 @@ Resources:
                   - ''
                   - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
                     - '/hh/*/owner'
+        - PolicyName: household-broker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # HD-3's broker. The ONLY sts: grant in this stack, on the ONE
+              # role below, and the Lambda holds no S3 data action of its own -
+              # so every household object a device ever reads or writes is
+              # reached with a 900-second session this statement vends, never
+              # with the Lambda's own identity.
+              #
+              # The resource is a DERIVED name pattern rather than
+              # `!GetAtt HouseholdMemberRole.Arn`, and that is load-bearing:
+              # HouseholdMemberRole's trust policy names THIS role's ARN, so a
+              # GetAtt here would make the two resources mutually dependent and
+              # the stack would not create at all. CloudFormation derives a role
+              # name as `<stack>-<logical id>-<suffix>`, the bootstrap grants
+              # iam:CreateRole only on `nixus-household-Household*`, and
+              # src/iam-isolation.test.ts pins the logical id this pattern is
+              # written against - so nothing else in this account can occupy it.
+              #
+              # TagSession is granted with AssumeRole because the session tags
+              # are not optional decoration: `household_id` and `member_sub` are
+              # what the role's own policy conditions every statement on, so a
+              # session that could not be tagged would be a session with no
+              # household.
+              - Sid: AssumeTheHouseholdMemberRoleOnly
+                Effect: Allow
+                Action:
+                  - sts:AssumeRole
+                  - sts:TagSession
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AWS::StackName}-HouseholdMemberRole-*'
 
   # ---------------------------------------------------------------------------
-  # One Lambda, one entry point, every household route. Story 36.5 adds
-  # `/credentials` with its own event; nothing else is planned.
+  # HD-3 - the role a DEVICE acts as, for 900 seconds, inside one household.
+  #
+  # Two independent bounds apply to every brokered session, and the whole point
+  # of this role is to be the outer one:
+  #
+  #   1. the session policy the Lambda passes to AssumeRole (src/lib/sts.ts),
+  #      which names `hh/<hid>/` literally and drops the write statement for a
+  #      `grace` member; and
+  #   2. this permission policy, which never names a household at all - it
+  #      conditions every statement on `${aws:PrincipalTag/household_id}`, which
+  #      only the broker can set, because only the broker may TagSession.
+  #
+  # Effective permissions are the INTERSECTION, so a broker bug in the session
+  # policy alone cannot widen access past this document - and a device that
+  # somehow obtained a session for its own household still cannot write its
+  # partner's projection or inbox, because those two statements are conditioned
+  # on `${aws:PrincipalTag/member_sub}` as well (HD-8's single-writer rule).
+  #
+  # Every Resource is built with !Join, never !Sub: `${aws:PrincipalTag/...}` is
+  # an IAM policy variable resolved at REQUEST time, and Fn::Sub would try to
+  # resolve it at deploy time and fail the template.
+  #
+  # MaxSessionDuration is the floor AWS allows (3600 is its own minimum), while
+  # the sessions this role actually issues are 900 s - STS's minimum
+  # DurationSeconds, and therefore the longest a removed member keeps reading
+  # (HD-3). The live isolation matrix tests exactly that bound.
+  # ---------------------------------------------------------------------------
+  HouseholdMemberRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: >-
+        Assumed by the household broker Lambda on behalf of one member of one
+        household, for 900 seconds, with a session policy scoped to that
+        household's hh/<hid>/ prefix (household HD-3).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # THE trust boundary. The principal is the broker Lambda's execution
+          # role and NOTHING else: no service principal, no account root, no
+          # federated identity, no Cognito. A device can therefore never assume
+          # this role itself - it has no credentials that could - which is what
+          # makes membership, member status and the entitlement an unavoidable
+          # gate on household data rather than a client-side courtesy.
+          - Sid: OnlyTheHouseholdBrokerMayAssumeThisRole
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt HouseholdApiFunctionRole.Arn
+            Action:
+              - sts:AssumeRole
+              - sts:TagSession
+      Policies:
+        - PolicyName: household-member-objects
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Read anything in the tagged household. A household is shared by
+              # construction: both members read each other's projections and
+              # inboxes, and the merge engine reads the whole log.
+              - Sid: ReadTheTaggedHouseholdOnly
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Join
+                  - ''
+                  - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                    - '/hh/${aws:PrincipalTag/household_id}/*'
+              # ListBucket takes the BUCKET as its resource - there is no object
+              # to scope it to - so the bound is the s3:prefix condition. Two
+              # patterns: the bare household root, and everything below it
+              # (which includes the full-key probe the S3 adapter uses to tell a
+              # missing object from a forbidden one). A listing of the bucket
+              # root, or of `acct/`, carries no matching prefix and is denied -
+              # and StringLike rather than StringLikeIfExists, because the
+              # IfExists form would let a prefix-less whole-bucket listing
+              # through (the sync stack's ListOwnPrefixOnly records the same).
+              - Sid: ListTheTaggedHouseholdPrefixOnly
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource:
+                  Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                Condition:
+                  StringLike:
+                    's3:prefix':
+                      - 'hh/${aws:PrincipalTag/household_id}/'
+                      - 'hh/${aws:PrincipalTag/household_id}/*'
+              # The SHARED areas of a household, writable by any member: the
+              # sync protocol's own objects (head pointers, roster, blobs, log
+              # segments, snapshots) and the acks, which are written by the
+              # member who INGESTED another member's inbox message and therefore
+              # live under the publisher's sub, not the writer's (HD-8).
+              #
+              # Enumerated rather than granted as `hh/<hid>/*`: the broad form
+              # would also allow writing a partner's projection and inbox, and
+              # IAM has no condition key for an object key, so "everything
+              # except members/<other>/" cannot be expressed as a Deny. A new
+              # shared prefix in the engine therefore needs a line here - which
+              # is the trade this story takes deliberately, because the failure
+              # mode is a denied write that the live isolation matrix and the
+              # engine's own errors surface loudly, while the alternative's
+              # failure mode is silent cross-member writes.
+              #
+              # `owner` is deliberately absent: the broker writes the pin once,
+              # at create time, and no device may overwrite it.
+              - Sid: WriteTheSharedAreasOfTheTaggedHousehold
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/head/*'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/roster'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/blob/*'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/log/*'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/snap/*'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/acks/*'
+              # HD-8's single-writer rule, as IAM rather than as convention: a
+              # member's published projection and their inbox are writable by
+              # that member alone, and `<x>` is compared against the session tag
+              # the broker set from the VERIFIED `sub` of the access token. This
+              # is the statement the live isolation matrix proves by having
+              # member A attempt a write under members/B/ and inbox/B/.
+              - Sid: WriteOnlyThisMembersProjectionAndInbox
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/members/${aws:PrincipalTag/member_sub}/*'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/${aws:PrincipalTag/household_id}/inbox/${aws:PrincipalTag/member_sub}/*'
+
+  # ---------------------------------------------------------------------------
+  # One Lambda, one entry point, every household route.
   # ---------------------------------------------------------------------------
   HouseholdFunction:
     Type: AWS::Serverless::Function
@@ -537,6 +724,18 @@ Resources:
             - !Split
               - ':'
               - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+          # The SAME import, unsliced. The session policy's resources and the
+          # role's own permission policy are written against the ARN, while the
+          # device is handed the bucket NAME - taking both from one import is
+          # what makes it impossible to grant one bucket and address another.
+          HOUSEHOLD_OBJECT_BUCKET_ARN:
+            Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+          # The role the broker assumes, by EXACT ARN (HD-3). The identity-based
+          # grant above matches it by pattern because a GetAtt in both
+          # directions would be a dependency cycle; here there is no cycle, so
+          # the exact value is used and a drift between the two shows up as an
+          # AccessDenied the live isolation matrix reports.
+          HOUSEHOLD_MEMBER_ROLE_ARN: !GetAtt HouseholdMemberRole.Arn
           DEPLOYMENT_REVISION: !Ref DeploymentRevision
       Events:
         # Every route of this build, from the one Lambda. The mapping strips
@@ -559,6 +758,15 @@ Resources:
             RestApiId: !Ref HouseholdApi
             Path: /me
             Method: get
+        # HD-3's broker. POST rather than GET because the call MINTS something:
+        # a GET would be cacheable by anything between the device and the Lambda,
+        # and what it returns is a secret.
+        Credentials:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /credentials
+            Method: post
         CreateInvite:
           Type: Api
           Properties:
@@ -756,6 +964,14 @@ Outputs:
   FunctionName:
     Description: Sole household Lambda.
     Value: !Ref HouseholdFunction
+  HouseholdMemberRoleArn:
+    Description: >-
+      The role brokered sessions are minted from (HD-3). Read by the live
+      isolation matrix, which assumes it with deliberately WRONG session tags to
+      prove the role's own conditions hold independently of the broker's session
+      policy. Deliberately NOT exported: nothing outside this stack may build a
+      dependency on a role whose trust policy is this stack's to change.
+    Value: !GetAtt HouseholdMemberRole.Arn
   AlertTopicArn:
     Description: SNS topic backing the four CloudWatch alarms.
     Value: !Ref HouseholdAlertTopic

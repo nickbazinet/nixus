@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { dispatch } from "./functions/api.ts";
 import type { FakeCognito } from "./lib/testing/fake-aws.ts";
+import { TEST_SESSION_CREDENTIALS } from "./lib/testing/fake-aws.ts";
 import type { FakeDynamo } from "./lib/testing/fake-dynamo.ts";
 import {
   installHousehold,
@@ -155,6 +156,36 @@ describe("a successful membership read logs nothing readable", () => {
     const line = captured[0] as string;
     expect(line).not.toContain(DISTINCTIVE.householdName);
     expect(line).not.toContain(HOUSEHOLD_ID);
+  });
+});
+
+/* Story 36.5. The credential response is the ONLY shape in this contract that
+ * carries a secret (HD-3, NFR-5), so the one thing that must be true of it is
+ * that nothing on the way out writes it anywhere. Driven through the real
+ * dispatcher, against the real serializer. */
+describe("a brokered credential never reaches a log line", () => {
+  it("logs the request and not one byte of the session", async () => {
+    seedSoloHousehold();
+
+    const body = await run({ route: "/credentials", method: "POST", sub: SUB_A });
+
+    // The response legitimately carries them - that is the point of the route.
+    expect(body).toContain(TEST_SESSION_CREDENTIALS.SecretAccessKey);
+    expect(body).toContain(TEST_SESSION_CREDENTIALS.SessionToken);
+
+    const haystack = captured.join("\n");
+    for (const [name, value] of Object.entries(TEST_SESSION_CREDENTIALS)) {
+      expect(haystack, `${name} leaked into a log line`).not.toContain(value);
+    }
+    // Nor the prefix, the bucket, or the household the session was minted for.
+    expect(haystack).not.toContain("hh/");
+    expect(haystack).not.toContain(HOUSEHOLD_ID);
+    assertNothingReadableLeaked();
+
+    expect(captured).toHaveLength(1);
+    const line = JSON.parse(captured[0] as string) as Record<string, unknown>;
+    expect(line.route).toBe("/credentials");
+    expect(line.status).toBe(200);
   });
 });
 

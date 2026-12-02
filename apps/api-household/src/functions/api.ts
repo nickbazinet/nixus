@@ -1,6 +1,7 @@
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { HOUSEHOLD_BODY_MAX_BYTES } from "@nixus/shared";
 
+import { handleCredentials } from "../handlers/credentials.ts";
 import { handleMe } from "../handlers/me.ts";
 import {
   handleCreateHousehold,
@@ -31,8 +32,8 @@ import { isUuidShaped } from "../lib/table.ts";
  * per route.
  *
  * The custom domain's API mapping strips the `v1/household` base path, so the
- * REST resources are `/`, `/me`, `/invites` and `/invites/{invite_id}/...` - and
- * `/credentials` when Story 36.5 adds it.
+ * REST resources are `/`, `/me`, `/credentials`, `/invites` and
+ * `/invites/{invite_id}/...`.
  *
  * EVERY route requires an identity. Unlike billing, this service publishes no
  * unauthenticated route at all and has no list of exceptions to keep in step with
@@ -45,6 +46,7 @@ const JSON_CONTENT_TYPE = "application/json";
 
 export const ROOT_ROUTE = "/";
 export const ME_ROUTE = "/me";
+export const CREDENTIALS_ROUTE = "/credentials";
 export const INVITES_ROUTE = "/invites";
 export const INVITE_ROUTE = `/invites/{${INVITE_ID_PATH_PARAMETER}}`;
 export const INVITE_ACCEPT_ROUTE = `${INVITE_ROUTE}/accept`;
@@ -60,6 +62,7 @@ export const ROUTE_KEYS: readonly string[] = [
   `POST ${ROOT_ROUTE}`,
   `PATCH ${ROOT_ROUTE}`,
   `GET ${ME_ROUTE}`,
+  `POST ${CREDENTIALS_ROUTE}`,
   `POST ${INVITES_ROUTE}`,
   `DELETE ${INVITE_ROUTE}`,
   `POST ${INVITE_ACCEPT_ROUTE}`,
@@ -141,6 +144,8 @@ async function runRoute(args: {
       return ok(await handleCreateHousehold({ sub, requestId, body }));
     case `PATCH ${ROOT_ROUTE}`:
       return ok(await handleRenameHousehold({ sub, requestId, body }));
+    case `POST ${CREDENTIALS_ROUTE}`:
+      return ok(await handleCredentials({ sub, requestId }));
     case `POST ${INVITES_ROUTE}`:
       return ok(await handleCreateInvite({ sub, requestId, body }));
     case `DELETE ${INVITE_ROUTE}`:

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   actionsOf,
+  getAtt,
   loadTemplate,
   ref,
   resourcesOfType,
@@ -31,6 +32,7 @@ import {
 const TEMPLATE = loadTemplate("apps/api-household/template.yaml");
 
 const FUNCTION_ROLE = "HouseholdApiFunctionRole";
+const MEMBER_ROLE = "HouseholdMemberRole";
 const HOUSEHOLD_TABLE = "HouseholdTable";
 
 const SRC_ROOT = fileURLToPath(new URL("./", import.meta.url));
@@ -73,16 +75,22 @@ describe("the function role reaches nothing but what it has a caller for", () =>
    * with GetItem only (billing AD-4). The profile, session and hosted-AI tables
    * must not appear in any form. */
   it("names its own table, billing's by parameter, and no other storage", () => {
-    const statements = JSON.stringify(statementsOf(TEMPLATE, FUNCTION_ROLE));
+    const all = JSON.stringify(statementsOf(TEMPLATE, FUNCTION_ROLE));
+    // The STORAGE statements only: `sts:TagSession` is a broker action, not a
+    // session table, and scanning the whole role for /Session/i would match it.
+    const statements = JSON.stringify(
+      statementsOf(TEMPLATE, FUNCTION_ROLE).filter((statement) =>
+        JSON.stringify(statement.Action).includes("dynamodb:"),
+      ),
+    );
 
     expect(statements).toContain(`${HOUSEHOLD_TABLE}.Arn`);
     expect(statements).toContain("BillingTableName");
+    expect(all).not.toContain("BillingTableArn");
     expect(statements).not.toMatch(/Profile/i);
     expect(statements).not.toMatch(/Session/i);
     expect(statements).not.toMatch(/HostedAi/i);
-    // The billing table is reached by NAME, never by that stack's own ARN output
-    // or a CloudFormation import of it (billing AD-17).
-    expect(statements).not.toContain("BillingTableArn");
+
   });
 
   it("declares exactly one table, which is that one", () => {
@@ -91,10 +99,10 @@ describe("the function role reaches nothing but what it has a caller for", () =>
     ).toEqual([HOUSEHOLD_TABLE]);
   });
 
-  /* HD-3: the data path is device -> S3 with brokered credentials, and 36.5's
+  /* HD-3: the data path is device -> S3 with brokered credentials, and the
    * broker is a SEPARATE role with a session policy. The S3 grant here is the ONE
-   * exception the spine names - the owner pin - and `sts:` is still absent, so
-   * this role cannot vend anything. */
+   * exception the spine names - the owner pin - and the only `sts:` grant is onto
+   * `HouseholdMemberRole`, so this role can vend nothing else. */
   it("holds permissions on exactly the services it has a caller for", () => {
     const services = actionsOf(TEMPLATE, FUNCTION_ROLE).map(
       (action) => action.split(":")[0],
@@ -107,6 +115,7 @@ describe("the function role reaches nothing but what it has a caller for", () =>
       "logs",
       "s3",
       "ssm",
+      "sts",
     ]);
   });
 
@@ -197,15 +206,33 @@ describe("the function role reaches nothing but what it has a caller for", () =>
     expect(JSON.stringify(s3[0]?.Resource)).toContain("bucket-arn");
 
     const actions = actionsOf(TEMPLATE, FUNCTION_ROLE);
-    for (const forbidden of [
-      "s3:GetObject",
-      "s3:DeleteObject",
-      "s3:ListBucket",
-      "sts:AssumeRole",
-      "sts:TagSession",
-    ]) {
+    for (const forbidden of ["s3:GetObject", "s3:DeleteObject", "s3:ListBucket"]) {
       expect(actions, `must not grant ${forbidden}`).not.toContain(forbidden);
     }
+  });
+
+  /* HD-3's broker, and the ONLY sts: grant in the stack. It names the member
+   * role and nothing else, and it carries TagSession because the session tags
+   * are what the member role's own policy conditions every statement on - a
+   * session that could not be tagged would be a session with no household. */
+  it("may assume the member role, and no other role", () => {
+    const sts = statementsOf(TEMPLATE, FUNCTION_ROLE).filter((statement) =>
+      JSON.stringify(statement.Action).includes("sts:"),
+    );
+
+    expect(sts).toHaveLength(1);
+    expect(sts[0]?.Action).toEqual(["sts:AssumeRole", "sts:TagSession"]);
+    expect(sts[0]?.Sid).toBe("AssumeTheHouseholdMemberRoleOnly");
+    // A DERIVED name pattern, because `!GetAtt HouseholdMemberRole.Arn` here and
+    // this role's ARN in that role's trust policy would be a dependency cycle.
+    // The pattern must still name THIS stack and THAT logical id, so a renamed
+    // role fails here rather than as an AccessDenied after a deploy.
+    expect(sts[0]?.Resource).toEqual({
+      __cfn: "Sub",
+      value:
+        "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AWS::StackName}-HouseholdMemberRole-*",
+    });
+    expect(TEMPLATE.resources).toHaveProperty(MEMBER_ROLE);
   });
 
   /* dynamodb:LeadingKeys bounds the PARTITION key on every statement against this
@@ -284,24 +311,192 @@ describe("no role in the stack falls outside the bootstrap's grant", () => {
     }
   });
 
-  /* 36.5's assumable HouseholdMemberRole is not here yet, and nothing in this
-   * build assumes anything: a role this stack could assume today would be a
-   * credential path with no caller. The one `sts:AssumeRole` in the template is
-   * the Lambda service's own trust statement, which is not a grant to anyone. */
-  it("declares no assumable member role and no sts grant yet", () => {
-    expect(
-      resourcesOfType(TEMPLATE, "AWS::IAM::Role").map(([name]) => name),
-    ).toEqual([FUNCTION_ROLE]);
-    expect(actionsOf(TEMPLATE, FUNCTION_ROLE)).not.toContain("sts:AssumeRole");
-    expect(actionsOf(TEMPLATE, FUNCTION_ROLE)).not.toContain("sts:TagSession");
-    expect(TEMPLATE.text).not.toContain("sts:TagSession");
-
+  /* The execution role is assumed by the Lambda service and by nothing else. */
+  it("lets only the Lambda service assume the execution role", () => {
     const trust =
       TEMPLATE.resources[FUNCTION_ROLE].Properties.AssumeRolePolicyDocument
         .Statement;
+
     expect(trust).toHaveLength(1);
     expect(trust[0].Principal).toEqual({ Service: "lambda.amazonaws.com" });
     expect(trust[0].Action).toBe("sts:AssumeRole");
+  });
+
+  /* HD-3's outer bound. The role never names a household: every statement is
+   * conditioned on `${aws:PrincipalTag/household_id}`, which only the broker can
+   * set, so a session policy bug alone cannot widen access past this document. */
+  it("declares exactly the broker's role beside the function role", () => {
+    expect(
+      resourcesOfType(TEMPLATE, "AWS::IAM::Role")
+        .map(([name]) => name)
+        .sort(),
+    ).toEqual([FUNCTION_ROLE, MEMBER_ROLE]);
+  });
+});
+
+describe("the member role is the outer bound on household objects (HD-3)", () => {
+  const statements = statementsOf(TEMPLATE, MEMBER_ROLE);
+  const text = JSON.stringify(statements);
+
+  /* THE trust boundary: the broker Lambda's execution role and nothing else. No
+   * service principal, no account root, no federated identity, no Cognito - a
+   * device has no credential that could assume this role, which is what makes
+   * membership and the entitlement an unavoidable gate rather than a courtesy. */
+  it("trusts the broker Lambda's role alone, with TagSession", () => {
+    const trust =
+      TEMPLATE.resources[MEMBER_ROLE].Properties.AssumeRolePolicyDocument
+        .Statement;
+
+    expect(trust).toHaveLength(1);
+    expect(trust[0].Principal).toEqual({
+      AWS: getAtt(`${FUNCTION_ROLE}.Arn`),
+    });
+    expect(trust[0].Action).toEqual(["sts:AssumeRole", "sts:TagSession"]);
+    expect(trust[0].Effect).toBe("Allow");
+    // Nothing else may ever be a principal here.
+    expect(JSON.stringify(trust)).not.toContain("Service");
+    expect(JSON.stringify(trust)).not.toContain("Federated");
+    expect(JSON.stringify(trust)).not.toContain("cognito");
+    expect(JSON.stringify(trust)).not.toContain("root");
+    expect(trust[0].Condition).toBeUndefined();
+  });
+
+  /* The story's acceptance criterion, in the direction that matters most: the
+   * household role must never name `acct/` - the personal prefix is the identity
+   * pool's and is unreachable from a household session by construction. */
+  it("never names the personal acct/ prefix, in any statement", () => {
+    expect(text).not.toContain("acct/");
+    expect(text).not.toContain("cognito-identity");
+  });
+
+  /* Every statement is conditioned on the household tag - as a resource path,
+   * which is how an S3 object action is bounded, since IAM has no condition key
+   * for an object key. */
+  it("conditions every statement on the household_id session tag", () => {
+    expect(statements.length).toBeGreaterThan(3);
+    for (const statement of statements) {
+      expect(
+        JSON.stringify(statement),
+        `${statement.Sid} does not name the household tag`,
+      ).toContain("${aws:PrincipalTag/household_id}");
+      expect(statement.Effect, statement.Sid).toBe("Allow");
+      for (const action of Array.isArray(statement.Action)
+        ? statement.Action
+        : [statement.Action]) {
+        expect(action, `grants ${action}`).not.toMatch(/\*/);
+      }
+    }
+  });
+
+  /* HD-8's single-writer rule as IAM: the projection and the inbox of a member
+   * are writable by that member alone, compared against the session tag the
+   * broker set from the VERIFIED sub. */
+  it("restricts members/ and inbox/ writes to the tagged member", () => {
+    const writes = statements.filter((statement) =>
+      JSON.stringify(statement.Action).includes("s3:PutObject"),
+    );
+    const own = writes.find(
+      (statement) => statement.Sid === "WriteOnlyThisMembersProjectionAndInbox",
+    );
+
+    expect(JSON.stringify(own?.Resource)).toContain(
+      "/hh/${aws:PrincipalTag/household_id}/members/${aws:PrincipalTag/member_sub}/*",
+    );
+    expect(JSON.stringify(own?.Resource)).toContain(
+      "/hh/${aws:PrincipalTag/household_id}/inbox/${aws:PrincipalTag/member_sub}/*",
+    );
+
+    // NO write statement may reach another member's two namespaces. Any
+    // `members/` or `inbox/` resource must carry the member tag.
+    for (const statement of writes) {
+      for (const resource of JSON.stringify(statement.Resource).split('"')) {
+        if (!resource.includes("/members/") && !resource.includes("/inbox/")) {
+          continue;
+        }
+        expect(resource, statement.Sid).toContain(
+          "${aws:PrincipalTag/member_sub}",
+        );
+      }
+    }
+  });
+
+  /* ListBucket takes the bucket, so the bound is the s3:prefix condition -
+   * StringLike, never StringLikeIfExists, because the IfExists form would let a
+   * prefix-less whole-bucket listing through. */
+  it("lists only the tagged household's prefix", () => {
+    const list = statements.find((statement) =>
+      JSON.stringify(statement.Action).includes("s3:ListBucket"),
+    );
+
+    expect(list?.Action).toEqual(["s3:ListBucket"]);
+    expect(list?.Condition?.StringLike?.["s3:prefix"]).toEqual([
+      "hh/${aws:PrincipalTag/household_id}/",
+      "hh/${aws:PrincipalTag/household_id}/*",
+    ]);
+    expect(JSON.stringify(list?.Condition)).not.toContain("IfExists");
+  });
+
+  /* The owner pin is the broker's single write (HD-3). A device must not be able
+   * to overwrite the object the sync engine's pin check reads. */
+  it("grants no write on the owner pin and no action beyond S3", () => {
+    const services = actionsOf(TEMPLATE, MEMBER_ROLE).map(
+      (action) => action.split(":")[0],
+    );
+    expect([...new Set(services)]).toEqual(["s3"]);
+
+    for (const statement of statements) {
+      if (!JSON.stringify(statement.Action).includes("s3:PutObject")) continue;
+      expect(JSON.stringify(statement.Resource), statement.Sid).not.toContain(
+        "/owner",
+      );
+    }
+    for (const forbidden of [
+      "s3:PutBucketPolicy",
+      "s3:GetObjectVersion",
+      "s3:DeleteBucket",
+      "sts:AssumeRole",
+    ]) {
+      expect(
+        actionsOf(TEMPLATE, MEMBER_ROLE),
+        `must not grant ${forbidden}`,
+      ).not.toContain(forbidden);
+    }
+    expect(
+      TEMPLATE.resources[MEMBER_ROLE].Properties.ManagedPolicyArns,
+    ).toBeUndefined();
+  });
+
+  /* `${aws:PrincipalTag/...}` is an IAM policy variable resolved at REQUEST
+   * time. Inside an `Fn::Sub` CloudFormation would try to resolve it at deploy
+   * time and fail the template, so every resource here is built with Fn::Join. */
+  it("never puts a policy variable inside an Fn::Sub", () => {
+    for (const statement of statements) {
+      // Every `{"__cfn":"Sub","value":"..."}` in the statement, including the
+      // one inside Fn::ImportValue (which is legitimate: it resolves the export
+      // NAME). None of them may carry an IAM policy variable, because Fn::Sub
+      // would try to resolve it at deploy time and fail the template.
+      const subs = JSON.stringify(statement).matchAll(
+        /"__cfn":"Sub","value":"((?:[^"\\]|\\.)*)"/g,
+      );
+      for (const [, value] of subs) {
+        expect(value, statement.Sid).not.toContain("aws:PrincipalTag");
+      }
+      // A resource carrying a policy variable is therefore built with Fn::Join.
+      // The ListBucket statement's resource is the bare import, which needs
+      // neither.
+      const resource = JSON.stringify(statement.Resource);
+      if (resource.includes("aws:PrincipalTag")) {
+        expect(resource, statement.Sid).toContain('"Join"');
+      }
+    }
+  });
+
+  /* The bucket is nixus-sync's, reached through the one export (HD-3: one
+   * bucket, one lifecycle policy, one budget). */
+  it("reaches only the imported sync bucket", () => {
+    expect(text).toContain("bucket-arn");
+    expect(text).not.toContain("AWS::S3::Bucket");
+    expect(resourcesOfType(TEMPLATE, "AWS::S3::Bucket")).toEqual([]);
   });
 });
 
@@ -357,12 +552,19 @@ describe("the HD-5 keys are composed in the storage boundary alone", () => {
     AVATAR: [],
     "SESSION#": [],
     stripe: [],
-    // HD-3's single declared exception: the owner pin of a new household.
+    // HD-3's single declared exception: the owner pin of a new household - and,
+    // from Story 36.5, the prefix root a brokered session is scoped to. ONE
+    // module spells `hh/`, so the IAM grant, the session policy and the `prefix`
+    // the desktop builds keys under cannot drift apart.
     "hh/": ["lib/objects.ts"],
-    "s3:": [],
-    secret_access_key: ["lib/logging.ts"],
-    session_token: ["lib/logging.ts"],
-    AssumeRole: [],
+    // HD-3's broker: the session policy is the one place an S3 action is named,
+    // and it is a pure builder with no client of its own.
+    "s3:": ["lib/sts.ts"],
+    AssumeRole: ["lib/sts.ts"],
+    // The contract members that carry the secret. `lib/logging.ts` NAMES them to
+    // make them unloggable; the handler is the one place they reach a response.
+    secret_access_key: ["lib/logging.ts", "handlers/credentials.ts"],
+    session_token: ["lib/logging.ts", "handlers/credentials.ts"],
   };
 
   it("lets only the declared boundary name each forbidden literal", () => {

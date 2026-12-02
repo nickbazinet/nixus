@@ -38,6 +38,10 @@ export const TEST_TABLE_NAME = "nixus-household-household";
 export const TEST_BILLING_TABLE_NAME = "nixus-billing-billing";
 export const TEST_USER_POOL_ID = "us-east-1_TESTPOOL";
 export const TEST_OBJECT_BUCKET = "nixus-sync-objects-test";
+export const TEST_OBJECT_BUCKET_ARN = `arn:aws:s3:::${TEST_OBJECT_BUCKET}`;
+export const TEST_MEMBER_ROLE_ARN =
+  "arn:aws:iam::123456789012:role/nixus-household-HouseholdMemberRole-TESTONLY";
+export const TEST_REGION = "us-east-1";
 export const TEST_HMAC_PARAMETER_NAME = "/nixus-household/invite-email-hmac-key";
 
 /** The one instant every spec pins, so stored values are exact. */
@@ -84,10 +88,11 @@ export function apiEvent(args: {
 
 export function metaRecord(
   overrides: Record<string, unknown> = {},
+  householdId: string = HOUSEHOLD_ID,
 ): Record<string, unknown> {
   return {
-    ...householdMetaKey(HOUSEHOLD_ID),
-    household_id: HOUSEHOLD_ID,
+    ...householdMetaKey(householdId),
+    household_id: householdId,
     name: "The Smiths",
     status: "active",
     max_members: HOUSEHOLD_DEFAULT_MAX_MEMBERS,
@@ -222,6 +227,9 @@ export const HOUSEHOLD_ENVIRONMENT_NAMES: readonly string[] = [
   "INVITE_EMAIL_HMAC_KEY_PARAMETER_NAME",
   "COGNITO_USER_POOL_ID",
   "HOUSEHOLD_OBJECT_BUCKET",
+  "HOUSEHOLD_OBJECT_BUCKET_ARN",
+  "HOUSEHOLD_MEMBER_ROLE_ARN",
+  "AWS_REGION",
 ];
 
 export function installHouseholdEnvironment(
@@ -233,6 +241,9 @@ export function installHouseholdEnvironment(
     INVITE_EMAIL_HMAC_KEY_PARAMETER_NAME: TEST_HMAC_PARAMETER_NAME,
     COGNITO_USER_POOL_ID: TEST_USER_POOL_ID,
     HOUSEHOLD_OBJECT_BUCKET: TEST_OBJECT_BUCKET,
+    HOUSEHOLD_OBJECT_BUCKET_ARN: TEST_OBJECT_BUCKET_ARN,
+    HOUSEHOLD_MEMBER_ROLE_ARN: TEST_MEMBER_ROLE_ARN,
+    AWS_REGION: TEST_REGION,
     ...overrides,
   };
 
