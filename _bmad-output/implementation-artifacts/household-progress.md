@@ -38,7 +38,7 @@ Orchestrator: lead engineer. Builders append ONLY to "Decisions & conflicts" (`p
 | 37.5 | Grace and removal lifecycle (service) | done | |
 | 37.6 | Read-only grace experience on the desktop | todo | |
 | 37.7 | Keep sync on while in a household | todo | |
-| 38.1 | Choose which personal accounts and assets to share | done | (see commit below) |
+| 38.1 | Choose which personal accounts and assets to share | done | bc8f1d3 |
 | 38.2 | Publish my shared items to the household | todo | |
 | 38.3 | See what my partner shares, view-only | todo | |
 | 38.4 | Household net worth and history | todo | |
