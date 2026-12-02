@@ -385,8 +385,9 @@ the pair is really in force:
    drops its write statement for a `grace` member; and
 2. `HouseholdMemberRole`'s **own permission policy**, which names no household at
    all — every statement is conditioned on `${aws:PrincipalTag/household_id}`,
-   and the per-member namespaces additionally on
-   `${aws:PrincipalTag/member_sub}`.
+   the per-member namespaces additionally on `${aws:PrincipalTag/member_sub}`,
+   and both **write** statements on `${aws:PrincipalTag/access} = read_write`,
+   which the broker sets from the member's status.
 
 Effective permissions are the intersection, so a bug in one cannot widen access.
 Sessions last **900 seconds** (STS's minimum), which is the upper bound on how

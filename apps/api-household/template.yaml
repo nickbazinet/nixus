@@ -722,6 +722,14 @@ Resources:
                     - ''
                     - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
                       - '/hh/${aws:PrincipalTag/household_id}/acks/*'
+                # The SECOND bound on HD-9's read-only grace week. The broker
+                # drops its write statement from a `grace` member's session
+                # policy AND tags the session `access=read_only`; effective
+                # permissions are the intersection, so a bug in the policy
+                # builder alone cannot hand a lapsed member a write.
+                Condition:
+                  StringEquals:
+                    'aws:PrincipalTag/access': read_write
               # HD-8's single-writer rule, as IAM rather than as convention: a
               # member's published projection and their inbox are writable by
               # that member alone, and `<x>` is compared against the session tag
@@ -742,6 +750,11 @@ Resources:
                     - ''
                     - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
                       - '/hh/${aws:PrincipalTag/household_id}/inbox/${aws:PrincipalTag/member_sub}/*'
+                # The same second bound as above (HD-9): a `grace` member may not
+                # write even their OWN projection or inbox.
+                Condition:
+                  StringEquals:
+                    'aws:PrincipalTag/access': read_write
 
   # ---------------------------------------------------------------------------
   # One Lambda, one entry point, every household route.

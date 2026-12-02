@@ -471,6 +471,44 @@ describe("the member role is the outer bound on household objects (HD-3)", () =>
     }
   });
 
+  /* 36.5 review finding, and the second bound on HD-9's read-only grace week:
+   * both write statements require `access=read_write` on the session tag. The
+   * broker drops the write statement from a `grace` member's session policy AND
+   * tags the session `read_only`, so a bug in the policy builder alone cannot
+   * hand a lapsed member a write - the effective permissions are the
+   * intersection of two documents that would both have to be wrong. */
+  it("requires the read_write access tag on every write statement", () => {
+    const writes = statements.filter((statement) =>
+      JSON.stringify(statement.Action).includes("s3:PutObject"),
+    );
+
+    expect(writes).toHaveLength(2);
+    for (const statement of writes) {
+      expect(
+        statement.Condition?.StringEquals?.["aws:PrincipalTag/access"],
+        statement.Sid,
+      ).toBe("read_write");
+      // Never the IfExists form: a session with no `access` tag would then be
+      // allowed to write, which is the one case this condition exists for.
+      expect(JSON.stringify(statement.Condition), statement.Sid).not.toContain(
+        "IfExists",
+      );
+    }
+
+    // And the read side is NOT conditioned on it: a `grace` member's whole point
+    // is that they can still read (FR-41).
+    const reads = statements.filter(
+      (statement) => !JSON.stringify(statement.Action).includes("s3:PutObject"),
+    );
+    expect(reads.length).toBeGreaterThan(0);
+    for (const statement of reads) {
+      expect(
+        JSON.stringify(statement.Condition ?? {}),
+        statement.Sid,
+      ).not.toContain("PrincipalTag/access");
+    }
+  });
+
   /* ListBucket takes the bucket, so the bound is the s3:prefix condition -
    * StringLike, never StringLikeIfExists, because the IfExists form would let a
    * prefix-less whole-bucket listing through. */

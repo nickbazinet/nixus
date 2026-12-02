@@ -59,7 +59,6 @@ SYNC_STACK = "nixus-sync"
 API_BASE = os.environ.get(
     "NIXUS_HOUSEHOLD_API_BASE", "https://api.nixusapp.com/v1/household"
 )
-USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "")
 
 # Every label this matrix signs in. A label with no household is still required:
 # "a non-member is denied" is the claim that cannot be proven by any member. `E`
@@ -89,9 +88,17 @@ def record(ok: bool, claim: str, detail: str) -> None:
 
 
 def denied(error: ClientError) -> bool:
+    """A DENIAL, and nothing else that looks like one.
+
+    404 is deliberately NOT accepted (36.5 review finding). `NoSuchKey` is what
+    S3 answers for a key that merely does not exist, and a probe at a key nobody
+    ever wrote - `acct/any/owner`, say - would then pass the gate without the
+    policy having denied anything at all. The claims here are about authorization,
+    so only an authorization failure may satisfy them.
+    """
     status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     code = error.response.get("Error", {}).get("Code")
-    return status in (403, 404) or code in ("AccessDenied", "AccessDeniedException")
+    return status == 403 or code in ("AccessDenied", "AccessDeniedException")
 
 
 def sign_in(client_id: str, username: str, password: str) -> str:
@@ -157,6 +164,22 @@ class Principal:
         return session.client("s3")
 
 
+def expect_allowed(claim: str, call, detail: str) -> None:
+    """An ALLOW claim: the call must not raise, and must not answer False.
+
+    A callable rather than an expression so the ClientError is caught here. A
+    call that returns `False` (a read-back that did not match) fails the claim
+    just as a denial does; anything else truthy, including `None` from a
+    `put_object`, passes.
+    """
+    try:
+        outcome = call()
+    except ClientError as error:
+        record(False, claim, error.response.get("Error", {}).get("Code", "?"))
+        return
+    record(outcome is not False, claim, detail)
+
+
 def expect_denied(claim: str, call) -> None:
     """A denial is the ASSERTION here: a call that succeeds is the finding."""
     try:
@@ -184,10 +207,20 @@ def main() -> int:
         return 0
 
     cfn = boto3.client("cloudformation", region_name=REGION)
+    sync_stack = cfn.describe_stacks(StackName=SYNC_STACK)["Stacks"][0]
     sync_outputs = {
-        o["OutputKey"]: o["OutputValue"]
-        for o in cfn.describe_stacks(StackName=SYNC_STACK)["Stacks"][0].get("Outputs", [])
+        o["OutputKey"]: o["OutputValue"] for o in sync_stack.get("Outputs", [])
     }
+    # The pool the identity pool was actually wired against, read from the stack
+    # rather than from an environment variable (36.5 review finding): an unset
+    # `COGNITO_USER_POOL_ID` was not in REQUIRED, so it did not skip the run - it
+    # silently made the "a personal credential cannot reach hh/" claim
+    # unprovable, which is one of the matrix's required proofs.
+    sync_parameters = {
+        p["ParameterKey"]: p["ParameterValue"]
+        for p in sync_stack.get("Parameters", [])
+    }
+    user_pool_id = sync_parameters.get("UserPoolId", "")
     household_outputs = {
         o["OutputKey"]: o["OutputValue"]
         for o in cfn.describe_stacks(StackName=HOUSEHOLD_STACK)["Stacks"][0].get(
@@ -266,29 +299,40 @@ def main() -> int:
     b_sub = own_sub(b)
 
     # ------------------------------------------------- the household's own prefix
+    # Every positive-path call is wrapped (36.5 review finding): an unexpected
+    # ClientError here used to abort main() with a traceback, which meant a
+    # regression in ONE allow claim silently skipped every DENIAL claim below -
+    # the half of the matrix that is release-blocking. A failure is now a recorded
+    # failure, and the run continues.
     own_key = f"{h1}log/{run_tag}"
-    s3_a.put_object(Bucket=bucket, Key=own_key, Body=body)
-    record(True, "A can write its own household's shared log prefix", own_key)
-    record(
-        s3_a.get_object(Bucket=bucket, Key=own_key)["Body"].read() == body,
-        "A can read back its own household's object",
+    expect_allowed(
+        "A can write its own household's shared log prefix",
+        lambda: s3_a.put_object(Bucket=bucket, Key=own_key, Body=body),
         own_key,
     )
-    listed = s3_a.list_objects_v2(Bucket=bucket, Prefix=h1)
-    record(
-        listed.get("KeyCount", 0) >= 1,
-        "A can list its own household's prefix",
-        f"KeyCount={listed.get('KeyCount')}",
+    expect_allowed(
+        "A can read back its own household's object",
+        lambda: s3_a.get_object(Bucket=bucket, Key=own_key)["Body"].read() == body,
+        own_key,
     )
-    record(
-        s3_a.get_object(Bucket=bucket, Key=own_key) is not None
-        and b.household_prefix == h1,
+    expect_allowed(
+        "A can list its own household's prefix",
+        lambda: s3_a.list_objects_v2(Bucket=bucket, Prefix=h1).get("KeyCount", 0)
+        >= 1,
+        h1,
+    )
+    expect_allowed(
         "B shares that prefix, so a household IS shared storage",
+        lambda: s3_a.get_object(Bucket=bucket, Key=own_key) is not None
+        and b.household_prefix == h1,
         h1,
     )
     own_projection = f"{h1}members/{a_sub}/{run_tag}"
-    s3_a.put_object(Bucket=bucket, Key=own_projection, Body=body)
-    record(True, "A can write its OWN projection", own_projection)
+    expect_allowed(
+        "A can write its OWN projection",
+        lambda: s3_a.put_object(Bucket=bucket, Key=own_projection, Body=body),
+        own_projection,
+    )
 
     # -------------------------------------------------------------- the denials
     cases = [
@@ -361,7 +405,7 @@ def main() -> int:
     # identity-pool role, which is what every signed-in user already holds - must
     # not reach household objects at all. The role is `nixus-sync`'s and this
     # story does not touch it; the claim has to hold anyway.
-    identity_s3 = personal_session(identity_pool, a)
+    identity_s3 = personal_session(identity_pool, user_pool_id, a)
     if identity_s3 is None:
         record(
             False,
@@ -414,14 +458,14 @@ def own_sub(principal: Principal) -> str:
     return str(sub)
 
 
-def personal_session(identity_pool: str, principal: Principal):
+def personal_session(identity_pool: str, user_pool_id: str, principal: Principal):
     """The identity-pool credentials a signed-in user already holds (sync AD-7).
 
     Returns None when no ID token can be obtained, which is reported as a failed
     claim rather than silently skipped: "the personal role cannot reach hh/" is
     one of the matrix's required proofs.
     """
-    if not USER_POOL_ID:
+    if not user_pool_id:
         return None
     idp = boto3.client("cognito-idp", region_name=REGION)
     try:
@@ -441,7 +485,7 @@ def personal_session(identity_pool: str, principal: Principal):
         if not id_token:
             return None
         cognito = boto3.client("cognito-identity", region_name=REGION)
-        logins = {f"cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}": id_token}
+        logins = {f"cognito-idp.{REGION}.amazonaws.com/{user_pool_id}": id_token}
         identity_id = cognito.get_id(IdentityPoolId=identity_pool, Logins=logins)[
             "IdentityId"
         ]

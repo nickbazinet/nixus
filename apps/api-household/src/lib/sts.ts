@@ -48,9 +48,21 @@ export interface SessionPolicy {
   readonly Statement: readonly SessionPolicyStatement[];
 }
 
-/** The session tag names HD-3 fixes. The role's own policy reads both. */
+/** The session tag names HD-3 fixes. The role's own policy reads all three. */
 export const HOUSEHOLD_ID_SESSION_TAG = "household_id";
 export const MEMBER_SUB_SESSION_TAG = "member_sub";
+/**
+ * The ACCESS LEVEL, as a session tag (36.5 review finding).
+ *
+ * Without it, "a `grace` member cannot write" rested on ONE bound - the session
+ * policy below simply omitting its write statement - while every other isolation
+ * claim in this service rests on two independent ones. `HouseholdMemberRole`'s
+ * own write statements are now conditioned on `aws:PrincipalTag/access =
+ * read_write`, so a broker bug that passed the read-write document to a `grace`
+ * member still cannot write: the tag the broker set from the member's STATUS and
+ * the policy it passed would have to be wrong in the same direction at once.
+ */
+export const ACCESS_SESSION_TAG = "access";
 
 /**
  * The session policy for one member of one household.
@@ -178,6 +190,11 @@ export async function assumeHouseholdMemberRole(args: {
       Tags: [
         { Key: HOUSEHOLD_ID_SESSION_TAG, Value: args.householdId },
         { Key: MEMBER_SUB_SESSION_TAG, Value: args.memberSub },
+        // The second bound on HD-9's read-only grace week: the role's write
+        // statements are conditioned on this value, so the access level the
+        // broker DECIDED and the access level the role ENFORCES are the same
+        // string.
+        { Key: ACCESS_SESSION_TAG, Value: args.access },
       ],
     }),
   );

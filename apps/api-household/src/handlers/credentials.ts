@@ -63,8 +63,28 @@ export async function handleCredentials(args: {
   // nobody belongs to would leave it syncing against a dead prefix for ever.
   if (snapshot.household.status !== "active") fail("not_member");
 
+  // HD-9's grace window has an END, and until now nothing enforced it (36.5
+  // review finding). A `grace` member whose `grace_ends_at` has passed is a
+  // member the lifecycle should already have removed - a missed EventBridge
+  // event or a sweep that has not run yet - and keeping their read access alive
+  // in the meantime means the window is only as long as the sweep's latency.
+  // `not_member`, not `household_read_only`: the member is past the point of
+  // return, and `not_member` is the signal that makes their device keep a local
+  // copy (HD-10) instead of waiting for a week that is already over.
+  if (
+    member.status === "grace" &&
+    member.grace_ends_at !== null &&
+    Date.parse(member.grace_ends_at) <= instant.epochMs
+  ) {
+    fail("not_member");
+  }
+
+  // ACTIVE is the only status that gets write access, stated positively rather
+  // than as "not grace" (36.5 review finding): a status added to the contract
+  // later would otherwise inherit `read_write` by default, which is the wrong
+  // direction for a fail-closed boundary. `removed` never reaches here.
   const access: HouseholdAccess =
-    member.status === "grace" ? "read_only" : "read_write";
+    member.status === "active" ? "read_write" : "read_only";
 
   if (access === "read_write") {
     await requireHouseholdCapability(sub);

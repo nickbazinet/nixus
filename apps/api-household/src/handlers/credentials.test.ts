@@ -104,10 +104,13 @@ describe("an active member gets a 900-second read-write session", () => {
     );
     expect(HOUSEHOLD_CREDENTIALS_DURATION_SECONDS).toBe(900);
     // HD-3's session tags, which the role's own policy conditions every
-    // statement on. Both, or the role grants nothing at all.
+    // statement on. All three, or the role grants nothing at all: `access` is
+    // the second bound on HD-9's read-only grace week, and the role's two write
+    // statements require it to be `read_write`.
     expect(sts.assumeRoleInput.Tags).toEqual([
       { Key: "household_id", Value: HOUSEHOLD_ID },
       { Key: "member_sub", Value: SUB_A },
+      { Key: "access", Value: "read_write" },
     ]);
     // Never the display name, never an address: a session name is not a log line
     // the allow-list serializer controls.
@@ -197,6 +200,63 @@ describe("a grace member gets read-only credentials (HD-9)", () => {
     expect(JSON.stringify(policyOf())).not.toContain("s3:DeleteObject");
   });
 
+  /* 36.5 review finding: the read-only grant must rest on TWO bounds, like every
+   * other isolation claim here. The session policy drops its write statement AND
+   * the session is tagged `access=read_only`, which the member role's two write
+   * statements are conditioned on - so a bug in the builder alone cannot write. */
+  it("tags the session read_only, which the role's write statements require", async () => {
+    seedMember("grace");
+
+    await credentials();
+
+    expect(sts.assumeRoleInput.Tags).toEqual([
+      { Key: "household_id", Value: HOUSEHOLD_ID },
+      { Key: "member_sub", Value: SUB_A },
+      { Key: "access", Value: "read_only" },
+    ]);
+  });
+
+  /* 36.5 review finding: HD-9's window has an END, and nothing enforced it - a
+   * `grace` member kept reading for as long as the sweep took to notice. Past
+   * `grace_ends_at` they are refused `not_member`, which is the signal that makes
+   * their device keep a local copy (HD-10) rather than wait for a week that is
+   * already over. */
+  it("refuses a grace member whose grace_ends_at has passed", async () => {
+    dynamo
+      .seed(membershipRecord({ sub: SUB_A }))
+      .seed(metaRecord())
+      .seed(
+        memberRecord({
+          memberSub: SUB_A,
+          displayName: "Alex",
+          status: "grace",
+          graceEndsAt: new Date(TEST_NOW_MS - 1000).toISOString(),
+        }),
+      )
+      .seed(entitlementRecord({ sub: SUB_A }));
+
+    expect(await failureOf(() => credentials())).toEqual({
+      code: "not_member",
+    });
+    expect(sts.calls).toHaveLength(0);
+  });
+
+  it("still serves a grace member whose window has not closed", async () => {
+    dynamo
+      .seed(membershipRecord({ sub: SUB_A }))
+      .seed(metaRecord())
+      .seed(
+        memberRecord({
+          memberSub: SUB_A,
+          displayName: "Alex",
+          status: "grace",
+          graceEndsAt: new Date(TEST_NOW_MS + 1000).toISOString(),
+        }),
+      );
+
+    expect((await credentials()).access).toBe("read_only");
+  });
+
   /* A `grace` member has by definition LOST the capability - that is what put
    * them in grace (HD-9) - so reading the entitlement here would refuse the very
    * caller FR-41's read-only week exists to protect. */
@@ -264,6 +324,7 @@ describe("a caller with no claim on this household reaches no STS call", () => {
     expect(sts.assumeRoleInput.Tags).toEqual([
       { Key: "household_id", Value: OTHER_HOUSEHOLD_ID },
       { Key: "member_sub", Value: SUB_B },
+      { Key: "access", Value: "read_write" },
     ]);
   });
 });
