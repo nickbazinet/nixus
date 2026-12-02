@@ -39,11 +39,11 @@ use crate::db::sync_apply as apply_db;
 use crate::db::{
     snapshot_strip, sync_identity, sync_segment, sync_state, test_dataset, ActiveDataset,
 };
-use crate::models::DatasetKind;
 use crate::sync::apply;
 use crate::sync::capture::{BalanceCause, Capture};
 use crate::sync::clock::{self, machine_fingerprint, Clock, Hlc, MachineSignals, WallClock};
 use crate::sync::registry::{self, MergeKind, TableClass};
+use crate::sync::scope::ScopedRegistry;
 use crate::sync::segment::{self, SegmentBatch};
 use crate::sync::sim::engine::{ReplicaEngine, SimError};
 use crate::sync::sim::model::{self, Change, Observable, RowUuid, Table};
@@ -69,6 +69,9 @@ pub(crate) struct RealSegment {
 
 pub(crate) struct RealEngine {
     install: String,
+    /// The scope's classification (HD-7), kept so a restore or a clone re-attaches capture with
+    /// the same overlay instead of silently falling back to the personal one.
+    registry: ScopedRegistry,
     db_path: PathBuf,
     dataset: ActiveDataset,
     /// AD-11's second connection: WAL, busy timeout, foreign keys on, and no capture hook because
@@ -91,7 +94,19 @@ impl RealEngine {
     pub(crate) fn open(
         install_id: &str,
         db_path: &Path,
+        wall: WallClock,
+    ) -> Result<Self, SimError> {
+        Self::open_classified(install_id, db_path, wall, ScopedRegistry::PERSONAL)
+    }
+
+    /// The same real pipeline under a SCOPE's classification (HD-7): the household case runs the
+    /// identical engine with `ScopedRegistry::HOUSEHOLD`, which is the point — if household
+    /// convergence needed a different engine, HD-2 would be false.
+    pub(crate) fn open_classified(
+        install_id: &str,
+        db_path: &Path,
         _wall: WallClock,
+        registry: ScopedRegistry,
     ) -> Result<Self, SimError> {
         let conn = test_dataset::migrated_dataset(db_path);
         sim_tables::seed_shared_base(&conn)?;
@@ -106,9 +121,7 @@ impl RealEngine {
         .map_err(sql)?;
         bind_base_identities(&conn)?;
 
-        let capture = Capture::for_dataset(DatasetKind::CloudLinked, &conn)
-            .map_err(sql)?
-            .ok_or_else(|| SimError::Model("a cloud-linked dataset must capture".into()))?;
+        let capture = Capture::for_scope_registry(registry, &conn).map_err(sql)?;
         capture.attach(&conn).map_err(sql)?;
 
         let apply = crate::db::open_configured(db_path).map_err(sql)?;
@@ -116,8 +129,10 @@ impl RealEngine {
 
         Ok(Self {
             install: install_id.to_string(),
+            registry,
             db_path: db_path.to_path_buf(),
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some(format!("sim-{install_id}")),
                 conn: Some(conn),
                 capture: Some(capture),
@@ -139,15 +154,14 @@ impl RealEngine {
     fn attach_existing(
         db_path: &Path,
         conn: Connection,
+        registry: ScopedRegistry,
     ) -> Result<(ActiveDataset, Connection, String, Arc<Clock>), SimError> {
         let install = sync_state::load(&conn)
             .map_err(sql)?
             .ok_or_else(|| SimError::Model("an adopted dataset has no sync_state row".into()))?
             .install_id;
 
-        let capture = Capture::for_dataset(DatasetKind::CloudLinked, &conn)
-            .map_err(sql)?
-            .ok_or_else(|| SimError::Model("a cloud-linked dataset must capture".into()))?;
+        let capture = Capture::for_scope_registry(registry, &conn).map_err(sql)?;
         capture.attach(&conn).map_err(sql)?;
 
         let apply = crate::db::open_configured(db_path).map_err(sql)?;
@@ -155,6 +169,7 @@ impl RealEngine {
 
         Ok((
             ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some(format!("sim-{install}")),
                 conn: Some(conn),
                 capture: Some(capture),
@@ -691,7 +706,8 @@ impl ReplicaEngine for RealEngine {
             slot.restored.borrow_mut().take().ok_or_else(|| {
                 SimError::Model("the guarded swap published no connection".into())
             })?;
-        let (dataset, apply, install, clock) = Self::attach_existing(&self.db_path, restored)?;
+        let (dataset, apply, install, clock) =
+            Self::attach_existing(&self.db_path, restored, self.registry)?;
         self.dataset = dataset;
         self.apply = apply;
         self.install = install;
@@ -735,10 +751,11 @@ impl ReplicaEngine for RealEngine {
         .map_err(sql)?;
         apply::discard_unsent_and_refold(&conn).map_err(sql)?;
 
-        let (dataset, apply, install, clock) = Self::attach_existing(db_path, conn)?;
+        let (dataset, apply, install, clock) = Self::attach_existing(db_path, conn, self.registry)?;
 
         Ok(Some(Self {
             install,
+            registry: self.registry,
             db_path: db_path.to_path_buf(),
             dataset,
             apply,

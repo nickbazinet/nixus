@@ -192,6 +192,7 @@ pub fn run() {
             // Managed empty, then filled by the very same locked hot-swap the
             // picker will use later: startup gets no privileged path of its own.
             app.manage(DbState(Mutex::new(ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
                 id: None,
                 conn: None,
                 capture: None,

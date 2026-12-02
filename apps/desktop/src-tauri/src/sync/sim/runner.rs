@@ -13,6 +13,7 @@ use tempfile::TempDir;
 
 use crate::db::sim_tables::{SimCell, SIM_CATEGORY_IDS};
 use crate::sync::clock::{self, Hlc, WallClock};
+use crate::sync::scope::ScopedRegistry;
 use crate::sync::sim::engine::{ReplicaEngine, SimError};
 use crate::sync::sim::model::{
     fresh_row_uuid, natural_key_uuid, short, Change, Observable, RowUuid, Table,
@@ -1273,6 +1274,40 @@ pub(crate) fn run_real(config: &SimConfig) -> Result<SimOutcome, String> {
     run_with(config, |_, install, db_path, wall| {
         crate::sync::sim::real::RealEngine::open(install, db_path, wall)
     })
+}
+
+/// The household-scope run (HD-7, NFR-2): the SAME real pipeline, classified by
+/// `ScopedRegistry::HOUSEHOLD`.
+///
+/// Nothing else differs, and that is the property under test. HD-2 claims one engine serves both
+/// mailboxes, so a household scenario must be the personal scenario with a different
+/// classification value — if it needed its own ops, its own oracle or its own assertions, the
+/// household would be a second engine and would drift from the one these 64 seeds cover.
+///
+/// The `replicas` of the config are read as MEMBER COMPUTERS: `household_member_of` maps them to
+/// two members (Story 36.7's "2 members × 2 installs"), which is what the roster attribution is
+/// derived from in the tests.
+pub(crate) fn run_household(config: &SimConfig) -> Result<SimOutcome, String> {
+    run_with(config, |_, install, db_path, wall| {
+        crate::sync::sim::real::RealEngine::open_classified(
+            install,
+            db_path,
+            wall,
+            ScopedRegistry::HOUSEHOLD,
+        )
+    })
+}
+
+/// Which member owns replica `index`: alternating, so 4 replicas are 2 members with 2 installs
+/// each (HD-6). A pure function of the index for the same reason everything else here is a pure
+/// function of the seed.
+pub(crate) fn household_member_of(index: usize) -> &'static str {
+    const MEMBERS: [&str; 2] = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+    ];
+
+    MEMBERS[index % MEMBERS.len()]
 }
 
 fn report(config: &SimConfig, failure: &str, trace: &[String]) -> String {

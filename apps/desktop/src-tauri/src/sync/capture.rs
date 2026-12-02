@@ -43,6 +43,7 @@ use super::clock::{self, Clock};
 use super::identity;
 use super::reconcile;
 use super::registry::{self, MergeKind, RowIdentity, TableClass};
+use super::scope::{ConfigKeyPolicy, ScopedRegistry};
 
 /// Domain separation for the field digest, so a `content_hash` can never be confused with any
 /// other sha256 of the same bytes produced elsewhere in the app.
@@ -268,6 +269,25 @@ pub fn is_capturing() -> bool {
     ACTIVE_WRITE.with(|active| active.borrow().is_some())
 }
 
+/// Whether a `config` key travels in the scope the RUNNING captured write belongs to (HD-7).
+///
+/// The second question a write site outside `sync/` may ask, and it exists for the same reason as
+/// the first: `config` is `Natural` (AD-2), so `db::config::set` binds a derived identity at the
+/// write site — and binding one for a key the scope does not ship would write a `sync_uuid` row
+/// for a setting that can never leave the computer. Asked of CAPTURE rather than of the dataset,
+/// so `db/` still knows nothing about which dataset or which scope it is writing in.
+///
+/// `true` when nothing is capturing: the caller's own `is_capturing` check is what guards that
+/// case, and answering `false` here would make the two checks contradict each other.
+pub fn config_key_travels(key: &str) -> bool {
+    ACTIVE_WRITE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_none_or(|inner| inner.registry.config_keys().travels(key))
+    })
+}
+
 /// AD-5's absolute set: the user typed a balance, or an account was created with one.
 pub fn emit_balance_set(account_id: i64, balance_cents: i64) {
     buffer_balance(
@@ -328,6 +348,10 @@ struct TableShape {
     table: &'static str,
     class: TableClass,
     identity: RowIdentity,
+    /// Which `config` rows travel in the scope this capture was built for (HD-7). Carried on the
+    /// shape because the hook closure holds the shapes and nothing else, and the `config` row
+    /// exclusion has to be decided inside it — before any identity is resolved.
+    config_keys: ConfigKeyPolicy,
     /// `false` for a `WITHOUT ROWID` table, whose hook row id is meaningless.
     has_rowid: bool,
     columns: Vec<ColumnShape>,
@@ -421,6 +445,10 @@ struct Stamping {
 
 struct CaptureInner {
     stamping: Mutex<Stamping>,
+    /// HD-7's registry overlay for the scope this dataset syncs in, resolved to a value by
+    /// `sync::scope` so capture never asks which scope it is in. `ScopedRegistry::PERSONAL` is
+    /// the base registry with no overrides, which is what every personal dataset gets.
+    registry: ScopedRegistry,
     /// Re-resolved on every `attach` for the same reason: the swapped-in file is migrated by
     /// `open_configured` before capture sees it, and its schema may not be the one the previous
     /// shapes were read from.
@@ -593,21 +621,40 @@ impl Capture {
     pub fn for_dataset(kind: DatasetKind, conn: &Connection) -> Result<Option<Self>, AppError> {
         match kind {
             DatasetKind::Local => Ok(None),
-            DatasetKind::CloudLinked => Ok(Some(Self::new(conn)?)),
+            DatasetKind::CloudLinked => Ok(Some(Self::new(ScopedRegistry::PERSONAL, conn)?)),
         }
     }
 
-    fn new(conn: &Connection) -> Result<Self, AppError> {
+    /// The capture state for a dataset syncing in a SCOPE (HD-7): same hook, same messages, the
+    /// classification the scope supplies.
+    ///
+    /// Story 36.8 is the first production caller (there is no household dataset to open before
+    /// it); the household convergence simulator case drives it today.
+    #[allow(dead_code)] // First production caller: Story 36.8.
+    pub fn for_scope_registry(
+        registry: ScopedRegistry,
+        conn: &Connection,
+    ) -> Result<Self, AppError> {
+        Self::new(registry, conn)
+    }
+
+    fn new(registry: ScopedRegistry, conn: &Connection) -> Result<Self, AppError> {
         Self::build(
+            registry,
             conn,
             #[cfg(test)]
             None,
         )
     }
 
-    fn build(conn: &Connection, #[cfg(test)] extra: Option<ExtraShape>) -> Result<Self, AppError> {
+    fn build(
+        registry: ScopedRegistry,
+        conn: &Connection,
+        #[cfg(test)] extra: Option<ExtraShape>,
+    ) -> Result<Self, AppError> {
         let state = super::state::ensure_install_on(conn)?;
         let inner = CaptureInner {
+            registry,
             stamping: Mutex::new(Stamping {
                 clock: clock::shared(conn, &state.install_id)?,
                 install: state.install_id,
@@ -628,7 +675,7 @@ impl Capture {
     /// The shapes of this dataset, re-read from the live schema.
     fn resolve_shapes(&self, conn: &Connection) -> Result<Shapes, AppError> {
         #[cfg_attr(not(test), allow(unused_mut))]
-        let mut shapes = resolve_shapes(conn)?;
+        let mut shapes = resolve_shapes(self.inner.registry, conn)?;
 
         #[cfg(test)]
         if let Some(extra) = &self.inner.extra {
@@ -638,6 +685,7 @@ impl Capture {
                     table: extra.table,
                     class: TableClass::Synced,
                     identity: extra.identity,
+                    config_keys: self.inner.registry.config_keys(),
                     has_rowid: sync_capture::table_has_rowid(conn, extra.table)?,
                     columns: sync_capture::table_columns(conn, extra.table)?
                         .into_iter()
@@ -1199,8 +1247,9 @@ fn resolve(
     }
 }
 
-/// AD-5's per-ROW exclusion inside the otherwise-`Synced` `config` table: the three keys that
-/// describe THIS computer's credential state.
+/// The per-ROW exclusion inside the otherwise-`Synced` `config` table: AD-5's three
+/// credential-state keys in account scope, and everything outside HD-7's allow-list in household
+/// scope (default deny).
 ///
 /// Answered from the row's own values and BEFORE any identity is resolved, which is the load-bearing
 /// part: `config` is `Natural` (AD-2), so resolving an identity for a deny-listed key would either
@@ -1219,7 +1268,7 @@ fn row_is_local_only(shape: &TableShape, values: &[Value]) -> Result<bool, AppEr
         })?;
 
     match value_at(values, index, CONFIG, CONFIG_KEY)? {
-        Value::Text(key) => Ok(registry::config_key_is_local_only(key)),
+        Value::Text(key) => Ok(!shape.config_keys.travels(key)),
         // A non-text key cannot be one of the three, and the `config` schema makes it the primary
         // key, so this is unreachable rather than tolerated.
         _ => Ok(false),
@@ -1690,10 +1739,16 @@ fn upsert(deleted: BufferedChange, inserted: BufferedChange) -> BufferedChange {
 /// Built from the registry INTERSECTED with the schema, so a table the registry declares but this
 /// database does not have is simply absent rather than a failure; Story 14's classification tests
 /// are what fail on a real mismatch.
-fn resolve_shapes(conn: &Connection) -> Result<Shapes, AppError> {
+fn resolve_shapes(scoped: ScopedRegistry, conn: &Connection) -> Result<Shapes, AppError> {
     let mut shapes = Shapes::new();
 
-    for rule in registry::TABLES {
+    for base in registry::TABLES {
+        // The SCOPE's classification, not the base one: a table HD-7's overlay makes `LocalOnly`
+        // gets no shape at all, so the hook cannot build a message about it even in principle.
+        let rule = scoped.table(base.table).ok_or_else(|| AppError::Database {
+            message: format!("{} is not classified in this scope (HD-7)", base.table),
+        })?;
+
         if matches!(rule.class, TableClass::LocalOnly) {
             continue;
         }
@@ -1729,6 +1784,7 @@ fn resolve_shapes(conn: &Connection) -> Result<Shapes, AppError> {
                 table: rule.table,
                 class: rule.class,
                 identity,
+                config_keys: scoped.config_keys(),
                 has_rowid: sync_capture::table_has_rowid(conn, rule.table)?,
                 columns,
             },
@@ -1751,6 +1807,7 @@ pub(crate) fn capture_including(
     merge: MergeKind,
 ) -> Result<Capture, AppError> {
     Capture::build(
+        ScopedRegistry::PERSONAL,
         conn,
         Some(ExtraShape {
             table: extra,

@@ -59,11 +59,15 @@ pub fn delete(conn: &Connection, key: &str) -> Result<(), rusqlite::Error> {
 
 /// Binds `config(key)`'s derived identity, for the keys that travel.
 ///
-/// Skipped for a deny-listed key and when nothing is capturing, so neither a local-only profile nor
-/// a credential-state setting ever grows a `sync_uuid` row (AD-5, inherited AD-12). Capture applies
-/// the same deny list to the row itself, so the two cannot disagree about which keys travel.
+/// Skipped for a key the running scope does not ship and when nothing is capturing, so neither a
+/// local-only profile nor a credential-state setting ever grows a `sync_uuid` row (AD-5, inherited
+/// AD-12). The decision is capture's own (`capture::config_key_travels`), which is the same
+/// predicate capture applies to the row itself — so the two cannot disagree about which keys
+/// travel, in either scope.
 fn bind_identity(conn: &Connection, key: &str) -> Result<(), AppError> {
-    if !capture::is_capturing() || LOCAL_ONLY_KEYS.contains(&key) {
+    // The deny-list is this scope's, not a constant: a personal dataset excludes AD-5's
+    // credential-state keys and a household one excludes everything outside HD-7's allow-list.
+    if !capture::is_capturing() || !capture::config_key_travels(key) {
         return Ok(());
     }
 

@@ -219,6 +219,7 @@ fn swap_active(
     })?;
 
     *active = ActiveDataset {
+        read_only: crate::db::ReadOnly::No,
         id: Some(id),
         conn: Some(conn),
         capture,
@@ -581,6 +582,7 @@ mod tests {
 
     fn active_tagged(tag: &str) -> ActiveDataset {
         ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some(tag.to_string()),
             conn: Some(tagged_connection(tag)),
             capture: None,
@@ -611,6 +613,7 @@ mod tests {
     #[test]
     fn the_first_swap_of_a_run_fills_an_unselected_active_dataset() {
         let lock = Mutex::new(ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: None,
             conn: None,
             capture: None,
@@ -681,6 +684,7 @@ mod tests {
         );
 
         let unselected = Mutex::new(ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: None,
             conn: None,
             capture: None,

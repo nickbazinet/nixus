@@ -73,6 +73,7 @@ impl Computer {
         Self {
             _dir: dir,
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some("reconcile-test".to_string()),
                 conn: Some(conn),
                 capture,

@@ -732,3 +732,59 @@ pub(crate) fn count_audit_entries_of(
         |row| row.get(0),
     )?)
 }
+
+/// A conversation and one message in it — the two tables HD-7's household overlay makes
+/// `LocalOnly` (FR-16). Raw, so the test pins what capture does with the WRITE rather than what
+/// `db::chat` happens to do around it.
+pub(crate) fn insert_chat_conversation(conn: &Connection, title: &str) -> Result<i64, AppError> {
+    conn.execute(
+        "INSERT INTO chat_conversations (title, agent_id) VALUES (?1, 'budget-helper')",
+        params![title],
+    )?;
+
+    Ok(conn.last_insert_rowid())
+}
+
+pub(crate) fn insert_chat_message(
+    conn: &Connection,
+    conversation_id: i64,
+    content: &str,
+) -> Result<i64, AppError> {
+    conn.execute(
+        "INSERT INTO chat_messages (conversation_id, role, content) VALUES (?1, 'user', ?2)",
+        params![conversation_id, content],
+    )?;
+
+    Ok(conn.last_insert_rowid())
+}
+
+/// A Home Surface widget, which HD-7 keeps SYNCED in a household: the shared home is shared.
+pub(crate) fn insert_home_widget(
+    conn: &Connection,
+    widget_key: &str,
+    position: i64,
+) -> Result<i64, AppError> {
+    conn.execute(
+        "INSERT INTO home_widgets (widget_key, position, spec_json)
+         VALUES (?1, ?2, '{\"component\":\"Metric\"}')",
+        params![widget_key, position],
+    )?;
+
+    Ok(conn.last_insert_rowid())
+}
+
+/// A net-worth snapshot, whose identity is surrogate in account scope and derived from
+/// `(snapshot_date)` in household scope (HD-7, FR-23).
+pub(crate) fn insert_net_worth_snapshot(
+    conn: &Connection,
+    snapshot_date: &str,
+    total_cents: i64,
+) -> Result<i64, AppError> {
+    conn.execute(
+        "INSERT INTO net_worth_snapshots (snapshot_date, total_cents, breakdown_json)
+         VALUES (?1, ?2, '{}')",
+        params![snapshot_date, total_cents],
+    )?;
+
+    Ok(conn.last_insert_rowid())
+}

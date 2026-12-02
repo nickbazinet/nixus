@@ -235,7 +235,7 @@ where
         return Ok(0);
     }
 
-    let body = Roster::of(keep).body();
+    let body = roster.retaining(keep).body();
     match store.put_if_match(&key, &stored.meta.etag, body).await {
         Ok(_) => Ok(pruned),
         // Someone else moved the roster while this sweep was deciding. Pruning is pure maintenance,

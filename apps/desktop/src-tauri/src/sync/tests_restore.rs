@@ -50,6 +50,7 @@ impl Computer {
         Self {
             _dir: dir,
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some("restore-test".to_string()),
                 conn: Some(conn),
                 capture: Some(capture),
@@ -69,6 +70,7 @@ impl Computer {
         Self {
             _dir: dir,
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some("local-only".to_string()),
                 conn: Some(conn),
                 capture: None,

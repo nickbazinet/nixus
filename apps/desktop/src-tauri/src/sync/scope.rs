@@ -8,9 +8,10 @@
 //! 2. the **credential source** (the identity-pool vend of AD-7, or the brokered household
 //!    session of HD-3);
 //! 3. the **pin check** — the `owner` object holds the user-pool `sub` for an account, and
-//!    `household:<hid>` for a household.
-//!
-//! The registry overlay, HD-2's fourth item, is Story 36.7's and lands beside these.
+//!    `household:<hid>` for a household;
+//! 4. the **registry overlay** (HD-7) and the **roster entry shape** (HD-6), both resolved into
+//!    values: a [`ScopedRegistry`] the engine classifies tables through, and a [`RosterEntry`]
+//!    the roster object is written from.
 //!
 //! Everything else — capture, apply, segment, snapshot, retention, reconcile, the simulator —
 //! is scope-agnostic, and that is enforced rather than hoped for: `sync/tests_scope_guard.rs`
@@ -39,6 +40,8 @@ use super::auth::{
 };
 use super::gate::{CapabilitySource, DatasetLink, GateStateSource, GatedError, SyncGate};
 use super::owner::owner_sub_from_body;
+use super::registry::{self, RowIdentity, TableClass};
+use super::segment::Roster;
 
 // Story 36.6 lands the scope seam; Story 36.7 is the first caller that runs the engine through
 // it (the registry overlay and the household merge rules), and 36.8 the first command. Marked
@@ -119,6 +122,234 @@ impl SyncScope {
 
         Ok(PinOutcome::Matches)
     }
+
+    /// The classification the engine must use in this scope (HD-7), as a value.
+    ///
+    /// This is the fourth thing a scope supplies, and it is a VALUE rather than a branch for the
+    /// reason the module header gives: capture, apply, snapshot and reconcile ask the registry
+    /// what a table is, and none of them may ask which scope they are in.
+    pub fn registry(&self) -> ScopedRegistry {
+        match self {
+            Self::Account { .. } => ScopedRegistry::PERSONAL,
+            Self::Household { .. } => ScopedRegistry::HOUSEHOLD,
+        }
+    }
+
+    /// This install's own entry in the `roster` object (HD-6).
+    ///
+    /// Account scope carries no `member_sub`: every install on an account is the same person, so
+    /// recording one would be a fact about nothing — and it keeps the account roster's bytes
+    /// exactly what they have always been.
+    pub fn roster_entry(&self, install: &str, session_sub: &str) -> RosterEntry {
+        match self {
+            Self::Account { .. } => RosterEntry {
+                install: install.to_string(),
+                member_sub: None,
+            },
+            Self::Household { .. } => RosterEntry {
+                install: install.to_string(),
+                member_sub: Some(session_sub.to_string()),
+            },
+        }
+    }
+
+    /// HD-6's attribution, DISPLAY ONLY: which member's computer stamped a `sync_field_state` row.
+    ///
+    /// Never an authorization input, and the type makes that the easy reading: it answers a
+    /// `member_sub` for a cue to resolve into a display name, and nothing else. Every member can
+    /// write every roster entry of their own household, so a member could only ever misattribute
+    /// a change to someone inside the household they are already in — which is why trusting it
+    /// for a cue is fine and trusting it for a decision is not.
+    ///
+    /// `None` in account scope, and for an install the roster has no entry for: an unresolved
+    /// attribution renders as the existing "changed on another device", never as a guess.
+    pub fn attributed_member<'r>(&self, roster: &'r Roster, install: &str) -> Option<&'r str> {
+        match self {
+            Self::Account { .. } => None,
+            Self::Household { .. } => roster.member_sub(install),
+        }
+    }
+}
+
+/// One override HD-7's overlay applies on top of `registry.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // First production caller: Story 36.8 (the household dataset).
+pub struct TableOverride {
+    pub table: &'static str,
+    pub class: TableClass,
+    /// `None` exactly when the class is `LocalOnly`, the same invariant `registry::TableRule`
+    /// carries: a table that never travels has no identity to agree on.
+    pub identity: Option<RowIdentity>,
+}
+
+/// HD-7's overlay, as the table of facts the base registry is: what a household's engine must
+/// classify differently from a personal one, and nothing else.
+pub const HOUSEHOLD_TABLE_OVERRIDES: &[TableOverride] = &[
+    // FR-16. A member's AI conversations are private to the person, not to the ledger: they are
+    // written in the household dataset (the chat is where the user is) and must never leave the
+    // computer that holds them. LocalOnly is checked at the ROW level by capture, so no message
+    // about them can even be built.
+    table_override("chat_conversations", TableClass::LocalOnly, None),
+    table_override("chat_messages", TableClass::LocalOnly, None),
+    // HD-8's cache of the other member's published projection. The table does not exist yet
+    // (Story 38.3 creates it); the entry is here now so it is LocalOnly the moment it lands
+    // rather than Synced by default — a projection cache that replicated would make the partner's
+    // own published items travel a second time, and snapshot-double-count them.
+    table_override("household_contribution_cache", TableClass::LocalOnly, None),
+    // FR-23 + HD-7. Two members' computers each compute net worth for the same date, so the row
+    // needs a key both derive the same way: UUIDv5 over `(snapshot_date)`
+    // (`identity::net_worth_snapshot`). Surrogate identities would give one date two rows and
+    // double the household's net worth. Also closes the sync spine's deferred "no per-date
+    // uniqueness" risk, for this scope.
+    table_override(
+        "net_worth_snapshots",
+        TableClass::Synced,
+        Some(RowIdentity::Natural),
+    ),
+];
+
+/// The `config` keys that travel in household scope — HD-7's allow-list, default deny.
+///
+/// Deliberately short. The inverse of AD-5's personal deny-list: in a household every key is
+/// assumed to be about the person or their computer until someone states otherwise here, because
+/// the cost of a wrong guess is a setting of mine silently changing on my partner's machine.
+///
+/// `onboarding_completed` is a fact about the SHARED DATASET (this ledger has been set up), so the
+/// second member's computer must not re-run onboarding on a household that is already in use.
+pub const HOUSEHOLD_SYNCED_CONFIG_KEYS: &[&str] = &["onboarding_completed"];
+
+/// Which `config` rows travel, as a value rather than a branch (AD-5 for an account, HD-7 for a
+/// household).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigKeyPolicy {
+    /// Account scope, unchanged: everything except AD-5's deny-list of credential-state keys.
+    AllButDenied,
+
+    /// Household scope: nothing except the allow-list.
+    OnlyAllowed(&'static [&'static str]),
+}
+
+impl ConfigKeyPolicy {
+    /// Whether a `config` row with this key may be captured at all.
+    ///
+    /// The allow-list is INTERSECTED with the personal deny-list rather than replacing it: a key
+    /// describing this computer's credential state must not travel in any scope, and allow-listing
+    /// one by accident would publish a credential fact to the other member.
+    pub fn travels(&self, key: &str) -> bool {
+        if registry::config_key_is_local_only(key) {
+            return false;
+        }
+
+        match self {
+            Self::AllButDenied => true,
+            Self::OnlyAllowed(allowed) => allowed.contains(&key),
+        }
+    }
+}
+
+/// One table's classification IN A SCOPE: the base registry's fact, or the overlay's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopedTableRule {
+    /// Owned by `registry::TABLES`, never by a message: every identifier that can reach a
+    /// formatted statement has to be a `&'static str` this build declares (AD-2).
+    pub table: &'static str,
+    pub class: TableClass,
+    pub identity: Option<RowIdentity>,
+}
+
+/// HD-7's registry overlay resolved into one value: the base table of facts plus this scope's
+/// overrides and its `config` policy.
+///
+/// Every consumer (capture today, apply/snapshot/reconcile as they are migrated) holds one of
+/// these and asks it what a table is. That is what keeps "one engine, two kinds of mailbox" true:
+/// the difference is data, so it cannot grow a second opinion in a second file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopedRegistry {
+    overrides: &'static [TableOverride],
+    config_keys: ConfigKeyPolicy,
+}
+
+impl ScopedRegistry {
+    /// Personal sync, byte for byte the behaviour that shipped: no overrides, AD-5's deny-list.
+    pub const PERSONAL: ScopedRegistry = ScopedRegistry {
+        overrides: &[],
+        config_keys: ConfigKeyPolicy::AllButDenied,
+    };
+
+    /// Household scope (HD-7).
+    pub const HOUSEHOLD: ScopedRegistry = ScopedRegistry {
+        overrides: HOUSEHOLD_TABLE_OVERRIDES,
+        config_keys: ConfigKeyPolicy::OnlyAllowed(HOUSEHOLD_SYNCED_CONFIG_KEYS),
+    };
+
+    pub fn config_keys(&self) -> ConfigKeyPolicy {
+        self.config_keys
+    }
+
+    /// What this scope says one table is. `None` for a table no scope classifies, which is what
+    /// the per-scope classification tests fail on.
+    pub fn table(&self, name: &str) -> Option<ScopedTableRule> {
+        let base = registry::table(name)?;
+        let overridden = self.overrides.iter().find(|rule| rule.table == name);
+
+        Some(match overridden {
+            Some(rule) => ScopedTableRule {
+                table: base.table,
+                class: rule.class,
+                identity: rule.identity,
+            },
+            None => ScopedTableRule {
+                table: base.table,
+                class: base.class,
+                identity: base.identity,
+            },
+        })
+    }
+
+    /// Whether anything in this table leaves the computer in this scope.
+    #[allow(dead_code)] // First production caller: Story 36.8.
+    pub fn travels(&self, name: &str) -> bool {
+        self.table(name)
+            .is_some_and(|rule| !matches!(rule.class, TableClass::LocalOnly))
+    }
+
+    /// Overrides for a table the base registry does not declare — a table a later story adds.
+    ///
+    /// Reported rather than hidden: the classification tests assert this set is exactly the one
+    /// documented pending entry, so an override that stops matching anything (a rename, a dropped
+    /// table) shows up instead of silently classifying nothing.
+    #[allow(dead_code)] // Read by the per-scope classification tests only, by design.
+    pub fn pending_overrides(&self) -> Vec<&'static str> {
+        self.overrides
+            .iter()
+            .filter(|rule| registry::table(rule.table).is_none())
+            .map(|rule| rule.table)
+            .collect()
+    }
+}
+
+const fn table_override(
+    table: &'static str,
+    class: TableClass,
+    identity: Option<RowIdentity>,
+) -> TableOverride {
+    TableOverride {
+        table,
+        class,
+        identity,
+    }
+}
+
+/// HD-6: what the `roster` object records about one install.
+///
+/// In household scope an entry is `{ install, member_sub }` — the whole of HD-6's wire change, and
+/// the reason the household needed no change to the message format: attribution is a roster fact,
+/// so every segment, head and field-state row stays exactly what personal sync writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RosterEntry {
+    pub install: String,
+    /// `Some` only in household scope.
+    pub member_sub: Option<String>,
 }
 
 /// Credentials for whichever mailbox the scope names, in the single shape the object store is

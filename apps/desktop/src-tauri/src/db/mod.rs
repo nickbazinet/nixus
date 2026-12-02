@@ -87,6 +87,45 @@ pub struct ActiveDataset {
     pub id: Option<String>,
     pub conn: Option<Connection>,
     pub capture: Option<Capture>,
+    /// Whether this dataset may be written at all (HD-9).
+    ///
+    /// `ReadOnly::Household` is a `grace` membership: the household service brokers a read-only
+    /// session, so a write here could never be published. Blocking it at [`ActiveDataset::write`]
+    /// — rather than at each command — is what makes "no capture into a log that can never
+    /// publish" a property of the write path instead of a rule 40 call sites have to remember.
+    pub read_only: ReadOnly,
+}
+
+/// Why the active dataset refuses writes, or that it does not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReadOnly {
+    #[default]
+    No,
+
+    /// HD-9's grace state: the member's plan lapsed, the brokered session can only read, and the
+    /// local ledger must not accumulate changes that will never leave the computer.
+    #[allow(dead_code)]
+    // First constructor: Story 36.8 (opening a household dataset read-only).
+    Household,
+}
+
+/// The household refusal a read-only dataset answers every write with (HD-9, HD-12).
+pub const HOUSEHOLD_READ_ONLY_CODE: &str = "household_read_only";
+
+impl ReadOnly {
+    fn refusal(self) -> Option<AppError> {
+        match self {
+            Self::No => None,
+            Self::Household => Some(AppError::Household {
+                code: HOUSEHOLD_READ_ONLY_CODE.to_string(),
+                message: "Household access is read-only.".to_string(),
+                // Not recoverable by retrying: the plan has to be fixed first. The value is the
+                // contract's own (`household::client::is_recoverable` names only `rate_limited`),
+                // not a decision taken here.
+                recoverable: false,
+            }),
+        }
+    }
 }
 
 /// The transaction a captured write runs in.
@@ -161,6 +200,13 @@ impl ActiveDataset {
         &self,
         operation: impl FnOnce(&WriteTx<'_>) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
+        // Before the connection is even taken: the refusal must happen with NOTHING buffered, no
+        // transaction open and the closure never run, so there is no row and no `sync_log`
+        // message to roll back (HD-9).
+        if let Some(refusal) = self.read_only.refusal() {
+            return Err(refusal);
+        }
+
         let conn = self.conn.as_ref().ok_or(AppError::NotConfigured)?;
 
         // Held for the whole write: `begin` also makes this the ambient capture AD-5's balance
@@ -620,6 +666,7 @@ mod tests {
     #[test]
     fn an_unselected_active_dataset_guards_with_not_configured() {
         let active = ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: None,
             conn: None,
             capture: None,
@@ -634,6 +681,7 @@ mod tests {
     #[test]
     fn a_selected_active_dataset_guards_into_a_usable_connection() {
         let active = ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some("default".to_string()),
             conn: Some(Connection::open_in_memory().expect("in-memory database")),
             capture: None,

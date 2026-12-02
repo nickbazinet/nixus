@@ -90,6 +90,7 @@ impl Harness {
         Self {
             _dir: dir,
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some("capture-test".to_string()),
                 conn: Some(conn),
                 capture,
@@ -398,6 +399,7 @@ fn attached_capture(conn: Connection) -> ActiveDataset {
     capture.attach(&conn).expect("the hook is installed");
 
     ActiveDataset {
+        read_only: crate::db::ReadOnly::No,
         id: Some("capture-test".to_string()),
         conn: Some(conn),
         capture: Some(capture),
@@ -1333,6 +1335,7 @@ fn an_adopted_file_is_captured_under_its_own_install_id() {
         .expect("the hook moves to the adopted connection");
 
     let swapped = ActiveDataset {
+        read_only: crate::db::ReadOnly::No,
         id: Some("capture-test".to_string()),
         conn: Some(adopted),
         capture: Some(capture),

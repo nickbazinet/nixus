@@ -988,3 +988,74 @@ fn the_runner_accepts_an_engine_through_the_trait_alone() {
 
     runner::run_with(&config_for(0x5EA3), build).expect("the scenario converges");
 }
+
+/// Story 36.7's household-scope gate (NFR-2, HD-7): 2 members with 2 installs each, concurrent
+/// edits, duplicated and reordered segments, concurrent delete-and-edit — and every replica ends
+/// up holding the same rows, with none lost.
+///
+/// It runs the SAME real pipeline and the SAME assertions as the personal gate, with the only
+/// difference being the classification value `ScopedRegistry::HOUSEHOLD` (HD-2: one engine, two
+/// kinds of mailbox). Four replicas is not a free parameter here: it is the product's own shape
+/// — two members, two computers each — and the seeds are pinned so the shape is proven by name on
+/// every `cargo test` rather than when the random draw happens to pick 4.
+#[test]
+fn the_household_scope_converges_with_two_members_on_two_installs_each() {
+    const SEEDS: [u64; 4] = [
+        1,
+        11_361_690_501_041_322_842,
+        3_509_570_159_215_783_270,
+        6_251_799_010_395_204_023,
+    ];
+
+    let mut totals = SimOutcome::default();
+
+    for seed in SEEDS {
+        let config = SimConfig {
+            seed,
+            // 2 members × 2 installs (HD-6). `runner::household_member_of` is what splits them.
+            replicas: 4,
+            steps: 80 + ((seed >> 7) % 61) as usize,
+        };
+
+        let outcome = runner::run_household(&config).unwrap_or_else(|failure| {
+            panic!("the household scope diverged on seed {seed}: {failure}")
+        });
+
+        totals.duplicate_deliveries += outcome.duplicate_deliveries;
+        totals.reorders += outcome.reorders;
+        totals.concurrent_edit_deletes += outcome.concurrent_edit_deletes;
+        totals.deletes += outcome.deletes;
+        totals.live_rows += outcome.live_rows;
+    }
+
+    // Non-vacuity, for the same reason `the_fault_model_actually_fires` has it: a converging run
+    // that exercised none of the named faults would prove nothing about them, and a generator
+    // change could silently turn any of them into a no-op with this test still green.
+    for (what, count) in [
+        ("duplicated segments", totals.duplicate_deliveries),
+        ("reordered segments", totals.reorders),
+        (
+            "concurrent delete-and-edit pairs",
+            totals.concurrent_edit_deletes,
+        ),
+        ("deletes", totals.deletes),
+        ("surviving rows", totals.live_rows),
+    ] {
+        assert!(
+            count > 0,
+            "the household seeds produced no {what}, so the case does not cover it"
+        );
+    }
+}
+
+/// The members are two, and they own two installs each — pinned because the whole point of the
+/// case above is the household shape, and a mapping that put all four installs on one member
+/// would make it a four-computer personal run wearing a household's name.
+#[test]
+fn the_household_case_is_two_members_holding_two_installs_each() {
+    let members: Vec<&str> = (0..4).map(runner::household_member_of).collect();
+
+    assert_eq!(members[0], members[2]);
+    assert_eq!(members[1], members[3]);
+    assert_ne!(members[0], members[1]);
+}

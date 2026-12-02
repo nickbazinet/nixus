@@ -468,6 +468,7 @@ mod tests {
         // Local-only, so the fixture exercises the real `ActiveDataset::write` path without a
         // cloud link: capture is `None` for a local profile by construction (inherited AD-12).
         let active = crate::db::ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some("maintenance-command-test".to_string()),
             conn: Some(conn),
             capture: None,

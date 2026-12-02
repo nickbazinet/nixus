@@ -130,6 +130,25 @@ pub fn config_key(key: &str) -> RowUuid {
     derive("config", &[key.as_bytes()])
 }
 
+/// `net_worth_snapshots (snapshot_date)` in HOUSEHOLD scope (HD-7, FR-23).
+///
+/// Two members' computers each compute the household's net worth for the same day from the same
+/// converged ledger, so the row has to be one row: a surrogate identity would give one date two
+/// rows and a view summing them would report double the household's net worth. The date alone is
+/// the key because that is what the schema makes unique in meaning — there is one net worth per
+/// day — and nothing else about the row is agreed on in advance (`total_cents` is the value being
+/// computed).
+///
+/// Account scope keeps the surrogate identity it shipped with: one computer records the snapshot
+/// and it travels from there, and changing that would re-identify rows in every existing dataset.
+/// `sync::scope::HOUSEHOLD_TABLE_OVERRIDES` is what makes the choice per scope, and the binding
+/// happens at the insert site (AD-2's natural-key rule) in household scope only — Story 38.4
+/// owns that call site.
+#[allow(dead_code)] // First production caller: Story 38.4 (the household net-worth write site).
+pub fn net_worth_snapshot(snapshot_date: &str) -> RowUuid {
+    derive("net_worth_snapshots", &[snapshot_date.as_bytes()])
+}
+
 /// An expense row that every computer generates on its own from a recurring template at startup:
 /// `(template uuid, period)`, so the same month's row is ONE row rather than one per computer.
 pub fn recurring_expense(template: &RowUuid, period: &str) -> RowUuid {

@@ -49,6 +49,7 @@ impl Replica {
         Self {
             _dir: dir,
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some("finance-capture-test".to_string()),
                 conn: Some(conn),
                 capture: Some(capture),
@@ -63,6 +64,7 @@ impl Replica {
         Self {
             _dir: dir,
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some("local-only-test".to_string()),
                 conn: Some(conn),
                 capture: None,

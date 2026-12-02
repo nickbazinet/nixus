@@ -37,6 +37,7 @@ use super::gate::{
     CapabilitySource, DatasetLink, GateStateSource, GatedError, GatedStore, SyncGate,
 };
 use super::object::{hex_lower, ObjectHeader, ObjectHeaderError};
+use super::scope;
 use super::store::{ConditionalGet, ETag, ImmutablePut, ObjectStore, StoreError};
 
 /// AD-6's log namespace, relative to `acct/<identity-id>/`.
@@ -875,27 +876,62 @@ where
 
 /// Which installs exist on this account (AD-6). Sorted and de-duplicated, so the same membership
 /// always produces the same bytes and a merge is order-independent.
+///
+/// In household scope an entry additionally carries the `member_sub` whose computer it is (HD-6,
+/// `scope::RosterEntry`). The entry SHAPE is the scope's, not this file's: `member_subs` is empty
+/// in account scope and the bytes are then exactly what they have always been, which is what lets
+/// a household roster and a personal roster be the same object with the same CAS rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roster {
     pub installs: Vec<String>,
+    /// `install -> member_sub`, only for installs this roster also names. Display-only (HD-6).
+    member_subs: BTreeMap<String, String>,
 }
 
 impl Roster {
     /// The roster that holds exactly `installs`, sorted and de-duplicated. Used by AD-13's prune,
     /// which is the only caller that makes a roster SMALLER.
     pub fn of(installs: impl IntoIterator<Item = String>) -> Self {
-        Self::normalized(installs)
+        Self::normalized(installs, BTreeMap::new())
     }
 
-    fn normalized(installs: impl IntoIterator<Item = String>) -> Self {
+    fn normalized(
+        installs: impl IntoIterator<Item = String>,
+        member_subs: BTreeMap<String, String>,
+    ) -> Self {
         let unique: BTreeSet<String> = installs
             .into_iter()
             .filter(|id| is_install_id(id))
             .collect();
 
         Self {
+            member_subs: member_subs
+                .into_iter()
+                .filter(|(install, sub)| unique.contains(install) && is_member_sub(sub))
+                .collect(),
             installs: unique.into_iter().collect(),
         }
+    }
+
+    /// The same roster keeping only `installs` — AD-13's prune, with each kept install's
+    /// attribution kept with it. Dropping the attribution here would un-name every member's
+    /// computer on the first retention sweep.
+    pub fn retaining(&self, installs: impl IntoIterator<Item = String>) -> Self {
+        let mut kept = Self::of(installs);
+        kept.member_subs = self
+            .member_subs
+            .iter()
+            .filter(|(install, _)| kept.contains(install))
+            .map(|(install, sub)| (install.clone(), sub.clone()))
+            .collect();
+
+        kept
+    }
+
+    /// HD-6's display-only lookup, reached through `scope::SyncScope::attributed_member` so no
+    /// caller can read an attribution without stating which scope it is in.
+    pub(in crate::sync) fn member_sub(&self, install: &str) -> Option<&str> {
+        self.member_subs.get(install).map(String::as_str)
     }
 
     pub fn body(&self) -> Vec<u8> {
@@ -906,12 +942,27 @@ impl Roster {
             .collect::<Vec<_>>()
             .join(",");
 
-        format!("{{\"installs\":[{list}],\"v\":{ROSTER_VERSION}}}").into_bytes()
+        // No `members` member at all when there is no attribution: an account's roster object is
+        // then byte-identical to the one every shipped version writes and reads.
+        if self.member_subs.is_empty() {
+            return format!("{{\"installs\":[{list}],\"v\":{ROSTER_VERSION}}}").into_bytes();
+        }
+
+        let members = self
+            .member_subs
+            .iter()
+            .map(|(install, sub)| format!("\"{install}\":\"{sub}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+
+        format!("{{\"installs\":[{list}],\"members\":{{{members}}},\"v\":{ROSTER_VERSION}}}")
+            .into_bytes()
     }
 
     /// An entry that is not an install id is DROPPED rather than refused: the roster is written by
     /// every computer, and one malformed member must not make the account undiscoverable for all of
-    /// them.
+    /// them. An attribution for an install the roster does not name, or one that is not a plausible
+    /// subject, is dropped for the same reason.
     pub fn parse(bytes: &[u8]) -> Result<Self, SegmentError> {
         let document: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|_| SegmentError::Malformed)?;
@@ -929,21 +980,69 @@ impl Roster {
             .filter_map(serde_json::Value::as_str)
             .map(str::to_string);
 
-        Ok(Roster::normalized(installs))
+        let member_subs = document
+            .get("members")
+            .and_then(serde_json::Value::as_object)
+            .map(|members| {
+                members
+                    .iter()
+                    .filter_map(|(install, sub)| Some((install.clone(), sub.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(Roster::normalized(installs, member_subs))
     }
 
     pub fn contains(&self, install: &str) -> bool {
         self.installs.iter().any(|known| known == install)
     }
 
-    fn with(&self, install: &str) -> Self {
+    /// This roster plus `entry`, which is a union on the installs and a per-install overwrite on
+    /// the attribution.
+    ///
+    /// Overwrite and not merge, deliberately: an entry is written by the computer it describes,
+    /// which is the only authority on which member is signed in on it, and a member who signs out
+    /// and another who signs in on the same machine must not leave the first one attributed.
+    fn with(&self, entry: &scope::RosterEntry) -> Self {
+        let mut member_subs = self.member_subs.clone();
+        match &entry.member_sub {
+            Some(sub) => {
+                member_subs.insert(entry.install.clone(), sub.clone());
+            }
+            None => {
+                member_subs.remove(&entry.install);
+            }
+        }
+
         Roster::normalized(
             self.installs
                 .iter()
                 .cloned()
-                .chain(std::iter::once(install.to_string())),
+                .chain(std::iter::once(entry.install.clone())),
+            member_subs,
         )
     }
+
+    /// Whether this roster already records exactly `entry`, which is when a join has nothing to do.
+    fn holds(&self, entry: &scope::RosterEntry) -> bool {
+        self.contains(&entry.install)
+            && self.member_sub(&entry.install) == entry.member_sub.as_deref()
+    }
+}
+
+/// A plausible subject for an attribution: a Cognito `sub`, conservatively.
+///
+/// Validated because the value is written by another computer and ends up inside the JSON this
+/// file formats by hand — a quote or a backslash in it would corrupt the object for everyone.
+/// Length-capped and character-capped rather than parsed as a uuid: the pool's subject format is
+/// not this file's business, but "cannot break the document" is.
+fn is_member_sub(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
 /// Adds `install` to the roster of `epoch` by compare-and-swap, merging whatever it finds (AD-6).
@@ -962,6 +1061,30 @@ where
     C: CapabilitySource,
     T: GateStateSource,
 {
+    join_roster_as(
+        store,
+        &scope::RosterEntry {
+            install: install.to_string(),
+            member_sub: None,
+        },
+        epoch,
+    )
+    .await
+}
+
+/// The same join, writing whatever entry the SCOPE says this install has (HD-6): bare in account
+/// scope, `{ install, member_sub }` in household scope.
+pub async fn join_roster_as<S, L, C, T>(
+    store: &GatedStore<S, SyncGate<L, C, T>>,
+    entry: &scope::RosterEntry,
+    epoch: u64,
+) -> Result<Roster, SegmentError>
+where
+    S: ObjectStore,
+    L: DatasetLink,
+    C: CapabilitySource,
+    T: GateStateSource,
+{
     let key = roster_key(epoch);
 
     for _ in 0..ROSTER_CAS_ATTEMPTS {
@@ -972,16 +1095,16 @@ where
         };
 
         let written = match &current {
-            Some((roster, _)) if roster.contains(install) => return Ok(roster.clone()),
+            Some((roster, _)) if roster.holds(entry) => return Ok(roster.clone()),
             Some((roster, etag)) => {
-                let merged = roster.with(install);
+                let merged = roster.with(entry);
                 store
                     .put_if_match(&key, etag, merged.body())
                     .await
                     .map(|_| merged)
             }
             None => {
-                let mine = Roster::normalized([install.to_string()]);
+                let mine = Roster::default().with(entry);
                 store.put_if_absent(&key, mine.body()).await.map(|_| mine)
             }
         };
@@ -1329,6 +1452,14 @@ mod tests {
 
     const INSTALL: &str = "0123456789abcdef";
 
+    /// An account-scope roster entry: an install and no attribution (HD-6).
+    fn bare_entry(install: &str) -> scope::RosterEntry {
+        scope::RosterEntry {
+            install: install.to_string(),
+            member_sub: None,
+        }
+    }
+
     fn message(counter: u8) -> SegmentMessage {
         SegmentMessage {
             hlc: format!("{:016x}-{INSTALL}", u64::from(counter)),
@@ -1548,7 +1679,7 @@ mod tests {
 
     #[test]
     fn a_roster_is_sorted_de_duplicated_and_merges_by_union() {
-        let roster = Roster::normalized([
+        let roster = Roster::of([
             "fedcba9876543210".to_string(),
             INSTALL.to_string(),
             INSTALL.to_string(),
@@ -1568,11 +1699,11 @@ mod tests {
         );
         assert_eq!(Roster::parse(&roster.body()).expect("it parses"), roster);
 
-        let merged = roster.with("aaaaaaaaaaaaaaaa");
+        let merged = roster.with(&bare_entry("aaaaaaaaaaaaaaaa"));
         assert_eq!(merged.installs.len(), 3);
         assert!(merged.contains(INSTALL), "a merge never drops a member");
         assert_eq!(
-            merged.with(INSTALL),
+            merged.with(&bare_entry(INSTALL)),
             merged,
             "adding a member twice is a no-op"
         );

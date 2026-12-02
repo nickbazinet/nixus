@@ -179,6 +179,7 @@ fn dataset(kind: DatasetKind) -> (TempDir, ActiveDataset) {
     (
         dir,
         ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some("latency".to_string()),
             conn: Some(conn),
             capture,

@@ -57,6 +57,7 @@ impl Replica {
         Self {
             _dir: dir,
             dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
                 id: Some("emitter-test".to_string()),
                 conn: Some(conn),
                 capture: Some(capture),
@@ -654,6 +655,7 @@ fn a_local_only_profile_emits_no_balance_message_and_binds_no_identity() {
     let capture =
         Capture::for_dataset(DatasetKind::Local, &conn).expect("a local dataset asks for none");
     let dataset = ActiveDataset {
+        read_only: crate::db::ReadOnly::No,
         id: Some("local".to_string()),
         conn: Some(conn),
         capture,

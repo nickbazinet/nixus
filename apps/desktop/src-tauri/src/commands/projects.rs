@@ -1307,6 +1307,7 @@ mod tests {
         .expect("seed project");
 
         let active = ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some("project-image-test".to_string()),
             conn: Some(conn),
             capture: None,

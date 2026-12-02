@@ -1158,6 +1158,7 @@ mod tests {
     /// under test is the transaction's, not capture's.
     fn local_dataset(conn: Connection) -> crate::db::ActiveDataset {
         crate::db::ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some("chat-action-test".to_string()),
             conn: Some(conn),
             capture: None,

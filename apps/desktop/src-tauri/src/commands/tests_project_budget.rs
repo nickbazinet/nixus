@@ -41,6 +41,7 @@ fn dataset() -> (TempDir, ActiveDataset) {
     (
         dir,
         ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some("project-budget-test".to_string()),
             conn: Some(conn),
             capture: None,

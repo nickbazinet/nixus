@@ -103,6 +103,7 @@ fn state() -> (TempDir, Arc<DbState>) {
     (
         dir,
         Arc::new(DbState(Mutex::new(ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some("default".to_string()),
             conn: Some(conn),
             capture: None,

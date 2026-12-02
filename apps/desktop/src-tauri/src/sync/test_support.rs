@@ -940,6 +940,7 @@ impl ComputerProbe {
         capture.attach(&conn).expect("the hook is installed");
 
         let dataset = crate::db::ActiveDataset {
+            read_only: crate::db::ReadOnly::No,
             id: Some(self.id.clone()),
             conn: Some(conn),
             capture: Some(capture),
