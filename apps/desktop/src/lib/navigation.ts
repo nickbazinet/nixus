@@ -72,7 +72,7 @@ export const DESTINATIONS = [
 export const PERIOD_AWARE_DESTINATIONS = ["/", "/spending", "/insights"] as const;
 
 export function isDestinationActive(
-  destination: (typeof DESTINATIONS)[number],
+  destination: Destination,
   pathname: string
 ): boolean {
   if (destination.exact) return pathname === destination.to;

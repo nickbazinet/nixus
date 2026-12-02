@@ -8,11 +8,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { queryKeys } from "@/lib/constants";
 import { clearProfileScopedState } from "@/lib/datasetSwitch";
 
-/** One entry in the Rust-side registry, snake_case straight off the wire. */
+/**
+ * One entry in the Rust-side registry, snake_case straight off the wire.
+ *
+ * `kind` is a serde-tagged enum, so the household variant is an OBJECT
+ * (`{"household":{"household_id":"…"}}`) rather than a third string — the additive shape
+ * `models/mod.rs:1483` documents. Read it through `householdIdOfDataset`, never by matching here.
+ */
 export interface Dataset {
   id: string;
   label: string;
-  kind: "local" | "cloud-linked";
+  kind: "local" | "cloud-linked" | { household?: { household_id: string } };
   cognito_sub: string | null;
   linked_from: string | null;
   is_default: boolean;

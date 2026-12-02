@@ -229,6 +229,19 @@ async function setupTauriMock(page: Page, options: PickerOptions = {}) {
               ? Promise.reject(`Unknown command: ${cmd}`)
               : Promise.resolve({ needs_picker: needsPicker });
 
+          // Story 36.9: the household switcher is mounted on every screen outside the picker and
+          // asks on load, so a spec that leaves the picker renders the shell with it.
+          case "household_status":
+            return Promise.resolve({
+              household_id: null,
+              household_name: null,
+              member_status: null,
+              dataset_id: null,
+              read_only: false,
+              eligible: false,
+              sync_ready: false,
+            });
+
           case "list_datasets": {
             const settle = () =>
               registry === undefined

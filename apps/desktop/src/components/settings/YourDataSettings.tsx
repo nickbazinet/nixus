@@ -15,6 +15,7 @@ import { DangerZone } from "./DangerZone";
 import { RecentlyDeletedSettings } from "./RecentlyDeletedSettings";
 import { SyncSettings } from "./SyncSettings";
 import { SettingRow, SettingsSection } from "./SettingRow";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 
 function getErrorMessage(err: unknown): string {
   const e = err as { message?: string };
@@ -33,6 +34,7 @@ const STARTER_TEMPLATE_COPY: Record<string, { nameKey: string; bodyKey: string }
 export function YourDataSettings() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const { inHousehold } = useInHouseholdView();
   const [saving, setSaving] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -293,7 +295,10 @@ export function YourDataSettings() {
 
       <RecentlyDeletedSettings />
 
-      <DangerZone />
+      {/* FR-9/FR-12: the wipe deletes the OPEN dataset, which in household view is the other
+        * member's ledger as much as this one's — `danger_zone::delete_all_data` refuses it outright
+        * (Story 36.8), so the section is hidden rather than shown to be refused. */}
+      {!inHousehold && <DangerZone />}
     </div>
   );
 }

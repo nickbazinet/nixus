@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { House } from "lucide-react";
 import { Eyebrow, focusRing } from "@nixus/shared";
 import { cn } from "@/lib/utils";
 import { MonthNavigator } from "@/components/budget/MonthNavigator";
 import { usePeriod } from "@/hooks/usePeriod";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import { PERIOD_AWARE_DESTINATIONS, findDestination } from "@/lib/navigation";
 
 /** The shell's skip link and its route-change focus move both target this id. */
@@ -60,6 +62,8 @@ function PeriodNavigator() {
 export function PageHeader({ title, subtitle, actions, eyebrow, period }: PageHeaderProps) {
   const { t } = useTranslation();
   const derived = useDerivedHeaderContext();
+  // UX-DR2: in household view every surface says, above its own title, whose money it is showing.
+  const { inHousehold, householdName } = useInHouseholdView();
 
   const eyebrowText =
     eyebrow === undefined ? (derived.eyebrowKey ? t(derived.eyebrowKey) : null) : eyebrow;
@@ -68,7 +72,23 @@ export function PageHeader({ title, subtitle, actions, eyebrow, period }: PageHe
   return (
     <div className="mb-section-gap flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
       <div className="min-w-0">
-        {eyebrowText && <Eyebrow className="mb-2.5">{eyebrowText}</Eyebrow>}
+        {inHousehold && householdName ? (
+          // The household's name leads and the surface's own kicker follows it, as mockup
+          // `01-hh-today` draws it ("⌂ OUR HOME · TODAY"). The house glyph is reinforcement: the
+          // name is right beside it, so nothing here is carried by the icon alone.
+          <Eyebrow className="mb-2.5" data-testid="household-eyebrow">
+            <House className="size-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
+            <span className="truncate">{householdName}</span>
+            {eyebrowText ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{eyebrowText}</span>
+              </>
+            ) : null}
+          </Eyebrow>
+        ) : (
+          eyebrowText && <Eyebrow className="mb-2.5">{eyebrowText}</Eyebrow>
+        )}
         {/* tabIndex -1 makes the heading a programmatic focus target: the shell persists across
          * navigation, so without this a keyboard user who activates a nav item stays on the nav
          * and has to tab through the whole chrome to reach content. */}

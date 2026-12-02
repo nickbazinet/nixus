@@ -14,6 +14,7 @@ import { UpdateChecker } from "../components/shared/UpdateChecker";
 import { RecurringApplyListener } from "../components/shared/RecurringApplyListener";
 import { CloudSignInNavigator } from "../components/shared/CloudSignInNavigator";
 import { SessionEndedNavigator } from "../components/shared/SessionEndedNavigator";
+import { HouseholdRouteGuard } from "../components/household/HouseholdRouteGuard";
 import { ValuesVisibilityProvider } from "../contexts/ValuesVisibilityContext";
 import { SURFACE_HEADING_ID } from "../components/shared/PageHeader";
 import { normalizePeriodParam } from "../hooks/usePeriod";
@@ -196,6 +197,9 @@ function RootLayout() {
           * RecurringApplyListener genuinely renders nothing, so it stays mounted. */}
         {!isPicker && <UpdateChecker />}
         <RecurringApplyListener />
+        {/* FR-12: in household view a surface with no household meaning is not merely hidden, it
+          * is unreachable. Not mounted on the picker, where no dataset is open yet. */}
+        {!isPicker && <HouseholdRouteGuard />}
         {/* Mounted on the picker too: a Cloud sign-in started there is switched by the OAuth callback,
           * so this is what leaves that screen for the profile it landed on. */}
         <CloudSignInNavigator />

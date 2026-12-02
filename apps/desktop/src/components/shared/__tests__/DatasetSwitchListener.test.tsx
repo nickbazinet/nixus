@@ -78,6 +78,32 @@ describe("DatasetSwitchListener", () => {
     expect(localStorage.getItem("theme")).toBe("dark");
   });
 
+  it("keeps the facts about the computer, and re-reads them", async () => {
+    // Story 36.9: this listener fires for swaps the user never left a surface for — the household
+    // switcher's, and a cloud sign-in's — and the shell is mounted through all of them. A removed
+    // query ORPHANS its mounted observers (react-query destroys the query and deletes it from the
+    // cache while the observer keeps the destroyed one), so sweeping these three would freeze the
+    // rail, the header and the nav on the previous dataset's answer. They are kept and marked
+    // stale instead: they say what exists on this computer, not what is in a ledger.
+    queryClient.setQueryData(["datasets"], [{ id: "a" }]);
+    queryClient.setQueryData(["active-dataset-id"], "a");
+    queryClient.setQueryData(["household", "status"], { household_id: "hh-1" });
+    queryClient.setQueryData(["accounts"], [{ id: 1 }]);
+    await mount();
+
+    act(() => firedHandler()());
+
+    expect(queryClient.getQueryData(["accounts"])).toBeUndefined();
+    expect(queryClient.getQueryData(["datasets"])).toEqual([{ id: "a" }]);
+    expect(queryClient.getQueryData(["active-dataset-id"])).toBe("a");
+    expect(queryClient.getQueryData(["household", "status"])).toEqual({
+      household_id: "hh-1",
+    });
+    for (const key of [["datasets"], ["active-dataset-id"], ["household", "status"]]) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, key.join("/")).toBe(true);
+    }
+  });
+
   it("unlistens on unmount", async () => {
     await mount();
 

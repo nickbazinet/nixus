@@ -63,6 +63,9 @@ async function setupYearSummaryMock(page: Page, yearlyOverrides: Record<string, 
 
             case "check_picker_gate":
               return Promise.resolve({ needs_picker: false });
+            // Story 36.9: the household switcher is mounted on every screen and asks on load.
+            case "household_status":
+              return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
             case "get_yearly_summary":
               if (args?.year === 2025) return Promise.resolve(s2025);
               return Promise.resolve(s2026);

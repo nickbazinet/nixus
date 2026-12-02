@@ -63,6 +63,8 @@ async function setupUpdateAvailable(page: Page, body: string | null) {
 
           // A truthy gate redirects to /picker, where UpdateChecker is deliberately unmounted.
           case 'check_picker_gate': return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          case 'household_status': return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           case 'check_onboarding_status': return Promise.resolve({ needs_onboarding: false });
           case 'get_budget_summary': return Promise.resolve({ total_target_cents: 250000, total_spent_cents: 118350, remaining_cents: 131650, month: '2026-08' });
           case 'get_current_net_worth': return Promise.resolve({ total_cents: 50150000, cash_cents: 150000, investments_cents: 0, assets_cents: 50000000 });

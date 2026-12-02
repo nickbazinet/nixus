@@ -1082,7 +1082,7 @@
   "settings.aboutLimitsTitle": "Worth knowing",
   "settings.aboutLimitLocal": "A local profile needs no account and stays on this computer. A Nixus Cloud account is optional, and adds syncing across your computers.",
   "settings.aboutLimitNoBank": "Nixus doesn't connect to your bank. You upload statements yourself.",
-  "settings.aboutLimitSingleUser": "One person's finances per profile. There's no household sharing yet.",
+  "settings.aboutLimitSingleUser": "One person's finances per profile. Sharing with a partner happens in a separate household ledger, never inside your own profile.",
   "settings.aboutLimitNotAdvice": "A tracking tool — not tax, legal, or investment advice.",
   "settings.aboutLimitEarly": "Things change and some things break between releases.",
   "settings.aboutStorageTitle": "How the file is protected",
@@ -2237,5 +2237,9 @@
   "home.customize.removeWidget": "Remove “{{title}}”",
   "home.customize.deleteTitle": "Remove this widget?",
   "home.customize.deleteBody": "“{{title}}” will be taken off your Home dashboard. You can always ask Nixus to build it again.",
-  "home.customize.deleteFailed": "The widget wasn't removed. Nothing was changed."
+  "home.customize.deleteFailed": "The widget wasn't removed. Nothing was changed.",
+  "household.switcherLabel": "Which money you're looking at",
+  "household.switchToMe": "Me",
+  "household.searchPlaceholder": "Search the household or ask AI...",
+  "household.switchFailed": "That view couldn't be opened. You're still where you were."
 }

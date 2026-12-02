@@ -1082,7 +1082,7 @@
   "settings.aboutLimitsTitle": "Bon à savoir",
   "settings.aboutLimitLocal": "Un profil local n'exige aucun compte et reste sur cet ordinateur. Un compte Nixus Cloud est facultatif et ajoute la synchronisation entre vos ordinateurs.",
   "settings.aboutLimitNoBank": "Nixus ne se connecte pas à votre banque. Vous téléversez vos relevés vous-même.",
-  "settings.aboutLimitSingleUser": "Les finances d'une seule personne par profil. Il n'y a pas encore de partage familial.",
+  "settings.aboutLimitSingleUser": "Les finances d'une seule personne par profil. Le partage avec un conjoint se fait dans un registre de ménage distinct, jamais dans votre propre profil.",
   "settings.aboutLimitNotAdvice": "Un outil de suivi — pas un conseil fiscal, juridique ou de placement.",
   "settings.aboutLimitEarly": "Des choses changent et certaines cassent d'une version à l'autre.",
   "settings.aboutStorageTitle": "Comment le fichier est protégé",
@@ -2237,5 +2237,9 @@
   "home.customize.removeWidget": "Retirer « {{title}} »",
   "home.customize.deleteTitle": "Retirer ce widget ?",
   "home.customize.deleteBody": "« {{title}} » sera retiré de votre tableau de bord. Vous pouvez toujours demander à Nixus de le reconstruire.",
-  "home.customize.deleteFailed": "Le widget n’a pas été retiré. Rien n’a été changé."
+  "home.customize.deleteFailed": "Le widget n’a pas été retiré. Rien n’a été changé.",
+  "household.switcherLabel": "Quel argent vous consultez",
+  "household.switchToMe": "Moi",
+  "household.searchPlaceholder": "Rechercher dans le ménage ou demander à l’IA...",
+  "household.switchFailed": "Cette vue n’a pas pu être ouverte. Vous êtes toujours au même endroit."
 }

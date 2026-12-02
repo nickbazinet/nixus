@@ -14,7 +14,13 @@ export interface ProfileSourceInfo {
 
 /** The subset of `get_active_profile`'s answer the source is derived from. */
 interface ActiveDatasetFacts {
-  readonly kind: "local" | "cloud-linked";
+  /**
+   * The registry kind. A household dataset's kind is an object (`{"household":{…}}`), and it falls
+   * in with the cloud case below on purpose: it records an account, and `is_signed_in` is Rust's
+   * single statement of whether that account is the one signed in (Story 36.8), so the member's own
+   * profile document is still their own while the shared ledger is open.
+   */
+  readonly kind: "local" | "cloud-linked" | { household?: { household_id: string } };
   readonly dataset_id: string;
   readonly is_signed_in: boolean;
 }

@@ -36,6 +36,9 @@ test.describe('AI Section Navigation', () => {
           if (cmd === 'get_billing_entitlement')
             return Promise.resolve({ established: false, tier: null, capabilities: [] });
           if (cmd === 'check_picker_gate') return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          if (cmd === 'household_status')
+            return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           if (cmd === 'check_onboarding_status') return Promise.resolve({ needs_onboarding: false });
           if (cmd === 'list_agents') {
             return Promise.resolve([
@@ -84,6 +87,9 @@ test.describe('AI Section Navigation', () => {
           if (cmd === 'get_billing_entitlement')
             return Promise.resolve({ established: false, tier: null, capabilities: [] });
           if (cmd === 'check_picker_gate') return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          if (cmd === 'household_status')
+            return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           if (cmd === 'check_onboarding_status') return Promise.resolve({ needs_onboarding: false });
           if (cmd === 'list_agents') return Promise.resolve(agents);
           return Promise.resolve(null);

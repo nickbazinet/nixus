@@ -64,6 +64,9 @@ async function setupTauriMock(page: Page) {
 
           case "check_picker_gate":
             return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          case "household_status":
+            return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           // Deep-copied on read: real IPC hands back fresh JSON, and returning the cached
           // object identity would suppress the re-render React Query would normally do.
           case "get_recurring_templates":
@@ -260,6 +263,9 @@ test("recurring income form explains itself when no income source exists", async
         // The root gate runs before this route and cannot read its answer out of the blanket `[]`
         // below, so it is stated here rather than left to degrade through `__root.tsx`'s catch.
         if (cmd === "check_picker_gate") return Promise.resolve({ needs_picker: false });
+        // Story 36.9: the household switcher is mounted on every screen and asks on load.
+        if (cmd === "household_status")
+          return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
         // Always mounted: the account menu reads the capability answer on load, and the blanket
         // `[]` below is not a shape it can read (D11). The default makes no claim at all.
         if (cmd === "get_billing_entitlement")

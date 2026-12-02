@@ -57,6 +57,9 @@ async function setupTauriMock(page: Page, rejectYearTotals = false) {
 
           case "check_picker_gate":
             return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          case "household_status":
+            return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           case "get_income_sources":
             return Promise.resolve(JSON.parse(JSON.stringify(sources)));
           case "get_income_source_year_totals": {
@@ -179,6 +182,9 @@ test("the table waits for the year aggregate instead of flashing zero totals", a
 
           case "check_picker_gate":
             return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          case "household_status":
+            return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           case "get_income_sources":
             return Promise.resolve(JSON.parse(JSON.stringify(sources)));
           // Held back so the sources read resolves first — the exact ordering that used to render

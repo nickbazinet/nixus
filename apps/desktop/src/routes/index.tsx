@@ -22,6 +22,7 @@ import { NetWorthCard } from "@/components/dashboard/NetWorthCard";
 import { useBudgetSummary, useTopBudgetCategories, useSpendingBreakdown } from "@/hooks/useDashboard";
 import { useCurrentNetWorth, useRecentNetWorthSnapshots } from "@/hooks/useNetWorth";
 import { fetchOnboardingStatus, useOnboardingStatus } from "@/hooks/useOnboardingStatus";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 import { CashFlowSummaryCard } from "@/components/dashboard/CashFlowSummaryCard";
 import { FinancialHealthCard } from "@/components/dashboard/FinancialHealthCard";
@@ -59,6 +60,7 @@ function IndexPage() {
   const { t, i18n } = useTranslation();
   const { hidden } = useValuesHidden();
   const onboarding = useOnboardingStatus();
+  const { inHousehold } = useInHouseholdView();
 
   const { year: selectedYear, month: selectedMonth } = usePeriod();
 
@@ -157,8 +159,10 @@ function IndexPage() {
         />
       </div>
 
-      {/* Row 2 — the surface's one glass callout: the single thing worth doing next. */}
-      <FinancialHealthCard />
+      {/* Row 2 — the surface's one glass callout: the single thing worth doing next. Hidden in
+        * household view (FR-12): its waterfall and emergency-fund target are statements about ONE
+        * person's safety net, savings rate and surplus, none of which a shared ledger can answer. */}
+      {!inHousehold && <FinancialHealthCard />}
 
       {/* Row 3 — the longer view. Secondary figures only; never a second display figure. */}
       <div className="grid grid-cols-1 gap-grid-gap lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)] lg:items-start">

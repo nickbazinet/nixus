@@ -128,4 +128,11 @@ export const queryKeys = {
   syncDiagnostics: ["sync-diagnostics"] as const,
   recentlyDeleted: ["recently-deleted"] as const,
   syncDuplicates: ["sync-duplicates"] as const,
+  // One prefix for the whole household family, the reasoning `profile` already records: a later
+  // household surface's key joins the family instead of being a key somebody has to remember to
+  // list, and `removeQueries({ queryKey: queryKeys.household.all })` sweeps all of it at once.
+  household: {
+    all: ["household"] as const,
+    status: ["household", "status"] as const,
+  },
 };

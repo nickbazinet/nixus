@@ -22,6 +22,7 @@ import { Link } from "@tanstack/react-router";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { cn } from "@/lib/utils";
 import { usePremiumEntitlement } from "@/hooks/useAuth";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 import { SyncStatusIndicator } from "@/components/sync/SyncStatusIndicator";
 import {
@@ -60,6 +61,7 @@ function railItemClass(expanded: boolean, active: boolean, size: "module" | "uti
 export function AppSidebar() {
   // Paying cloud subscribers are not shown the donation prompt.
   const isPremium = usePremiumEntitlement();
+  const { inHousehold } = useInHouseholdView();
   const [hovered, setHovered] = useState(false);
   const [focusWithin, setFocusWithin] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsedPreference);
@@ -166,16 +168,20 @@ export function AppSidebar() {
               <span className={railLabelClass(expanded)}>{t("sidebar.finance")}</span>
             </Link>
           </li>
-          <li>
-            <Link
-              to="/car"
-              className={railItemClass(expanded, isCarSection, "module")}
-              aria-label={t("sidebar.car")}
-            >
-              <Car className="size-5 shrink-0" strokeWidth={1.75} />
-              <span className={railLabelClass(expanded)}>{t("sidebar.car")}</span>
-            </Link>
-          </li>
+          {/* FR-12: a car belongs to one person, so the module has no household meaning. Hidden
+            * rather than shown refusing, and `HouseholdRouteGuard` makes `/car` unreachable too. */}
+          {!inHousehold && (
+            <li>
+              <Link
+                to="/car"
+                className={railItemClass(expanded, isCarSection, "module")}
+                aria-label={t("sidebar.car")}
+              >
+                <Car className="size-5 shrink-0" strokeWidth={1.75} />
+                <span className={railLabelClass(expanded)}>{t("sidebar.car")}</span>
+              </Link>
+            </li>
+          )}
           <li>
             <Link
               to="/ai"

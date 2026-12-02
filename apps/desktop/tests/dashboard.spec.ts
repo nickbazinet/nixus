@@ -77,6 +77,9 @@ async function setupEmptyDashboardMock(page: Page) {
 
             case "check_picker_gate":
               return Promise.resolve({ needs_picker: false });
+            // Story 36.9: the household switcher is mounted on every screen and asks on load.
+            case "household_status":
+              return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
             case "get_budget_summary":
               return Promise.resolve({
                 total_target_cents: 0,
@@ -228,6 +231,9 @@ async function setupSeededDashboardMock(page: Page) {
 
           case "check_picker_gate":
             return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          case "household_status":
+            return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           case "get_budget_summary":
             return Promise.resolve(summary);
           case "get_top_budget_categories":
@@ -333,6 +339,9 @@ async function setupPacingDashboardMock(page: Page) {
 
           case "check_picker_gate":
             return Promise.resolve({ needs_picker: false });
+          // Story 36.9: the household switcher is mounted on every screen and asks on load.
+          case "household_status":
+            return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
           case "get_budget_summary":
             return Promise.resolve({
               total_target_cents: 225000,
@@ -478,6 +487,9 @@ test.describe("Dashboard — Story 5.1", () => {
 
             case "check_picker_gate":
               return Promise.resolve({ needs_picker: false });
+            // Story 36.9: the household switcher is mounted on every screen and asks on load.
+            case "household_status":
+              return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
             case "get_budget_summary":
               return new Promise((resolve) =>
                 setTimeout(
@@ -818,6 +830,9 @@ test.describe("Dashboard — Suggested Next Step Card", () => {
 
             case "check_picker_gate":
               return Promise.resolve({ needs_picker: false });
+            // Story 36.9: the household switcher is mounted on every screen and asks on load.
+            case "household_status":
+              return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
             case "get_financial_health_summary":
               return new Promise((resolve) =>
                 setTimeout(
@@ -1002,6 +1017,9 @@ async function setupSavingsDashboardMock(
 
             case "check_picker_gate":
               return Promise.resolve({ needs_picker: false });
+            // Story 36.9: the household switcher is mounted on every screen and asks on load.
+            case "household_status":
+              return Promise.resolve({ household_id: null, household_name: null, member_status: null, dataset_id: null, read_only: false, eligible: false, sync_ready: false });
             case "get_budget_summary":
               return Promise.resolve({
                 total_target_cents: 0,

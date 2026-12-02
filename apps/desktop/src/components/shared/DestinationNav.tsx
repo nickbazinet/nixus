@@ -4,6 +4,8 @@ import { Car, LayoutDashboard } from "lucide-react";
 import { SegmentedNav, SegmentedNavItem, focusRing } from "@nixus/shared";
 import { cn } from "@/lib/utils";
 import { DESTINATIONS, isDestinationActive } from "@/lib/navigation";
+import { householdDestinations } from "@/lib/householdScope";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useAgents } from "@/lib/agents";
 
 const carNavItems = [
@@ -26,8 +28,13 @@ function destinationClass(active: boolean) {
 function FinanceNav() {
   const { t } = useTranslation();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { inHousehold } = useInHouseholdView();
 
-  const active = DESTINATIONS.find((d) => isDestinationActive(d, pathname));
+  // FR-12: the household strip is the personal one minus what has no household meaning. Derived
+  // from the same table and the same predicate the route guard redirects on, so a hidden
+  // destination can never still be reachable through its own tab.
+  const destinations = inHousehold ? householdDestinations() : DESTINATIONS;
+  const active = destinations.find((d) => isDestinationActive(d, pathname));
   const subSurfaces = active?.children ?? [];
 
   return (
@@ -38,7 +45,7 @@ function FinanceNav() {
         // vertical overflow and paint a stray scrollbar thumb at the strip's right edge.
         className="flex items-end gap-2 overflow-x-auto overflow-y-hidden border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {DESTINATIONS.map((destination) => {
+        {destinations.map((destination) => {
           const isActive = isDestinationActive(destination, pathname);
           return (
             <Link
