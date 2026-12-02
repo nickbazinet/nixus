@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   actionsOf,
   loadTemplate,
+  ref,
   resourcesOfType,
   statementsOf,
 } from "./lib/testing/cfn.ts";
@@ -14,14 +15,15 @@ import {
  * Isolation, in both directions, as a CI guard.
  *
  * HD-5's rule is that the household table has exactly ONE writer - this stack's
- * API Lambda - and HD-3's is that this stack never sits in the data path. Neither
+ * API Lambda - and HD-3's is that this stack is never in the data path. Neither
  * is visible from a unit test, and both are a one-line template change away from
  * being wrong:
  *
- *   - the function role reaches its own table and its own log group, and nothing
- *     else: no billing table, no profile table, no session table, no bucket;
- *   - it holds only the two READS this build makes, so a `GET /me`-only service
- *     cannot write membership;
+ *   - the function role reaches its own table, billing's entitlement record
+ *     READ-ONLY, the invite HMAC parameter, `AdminGetUser` on the one pool, the
+ *     single `owner` object key, and its own log group - and nothing else;
+ *   - it writes membership only inside a transaction, and holds no primitive
+ *     that could reach another service's records;
  *   - every IAM role carries the logical-id prefix the bootstrap's grant reaches;
  *   - and the HD-5 keys are composed in src/lib/table.ts alone.
  */
@@ -62,20 +64,25 @@ const RUNTIME_SOURCES = SOURCES.filter(
   (file) => !file.path.endsWith(".test.ts") && !file.path.includes("testing/"),
 );
 
-describe("the function role reaches nothing but its own table and log group", () => {
+describe("the function role reaches nothing but what it has a caller for", () => {
   it("exists, so this guard is not vacuous", () => {
     expect(TEMPLATE.resources).toHaveProperty(FUNCTION_ROLE);
   });
 
-  it("names the household table and no other storage resource", () => {
+  /* The ONE foreign table is billing's, named by a deploy-time parameter and read
+   * with GetItem only (billing AD-4). The profile, session and hosted-AI tables
+   * must not appear in any form. */
+  it("names its own table, billing's by parameter, and no other storage", () => {
     const statements = JSON.stringify(statementsOf(TEMPLATE, FUNCTION_ROLE));
 
     expect(statements).toContain(`${HOUSEHOLD_TABLE}.Arn`);
-    // The three tables of the stacks this one shares a user pool with.
-    expect(statements).not.toMatch(/Billing/i);
+    expect(statements).toContain("BillingTableName");
     expect(statements).not.toMatch(/Profile/i);
     expect(statements).not.toMatch(/Session/i);
     expect(statements).not.toMatch(/HostedAi/i);
+    // The billing table is reached by NAME, never by that stack's own ARN output
+    // or a CloudFormation import of it (billing AD-17).
+    expect(statements).not.toContain("BillingTableArn");
   });
 
   it("declares exactly one table, which is that one", () => {
@@ -84,52 +91,141 @@ describe("the function role reaches nothing but its own table and log group", ()
     ).toEqual([HOUSEHOLD_TABLE]);
   });
 
-  /* HD-3: the data path is device -> S3. A grant on the object bucket, on STS, or
-   * on Cognito would put this stack in a path it has no business in - and 36.5's
-   * broker is a SEPARATE role with a session policy, not this one. */
-  it("holds permissions on DynamoDB and logs alone", () => {
+  /* HD-3: the data path is device -> S3 with brokered credentials, and 36.5's
+   * broker is a SEPARATE role with a session policy. The S3 grant here is the ONE
+   * exception the spine names - the owner pin - and `sts:` is still absent, so
+   * this role cannot vend anything. */
+  it("holds permissions on exactly the services it has a caller for", () => {
     const services = actionsOf(TEMPLATE, FUNCTION_ROLE).map(
       (action) => action.split(":")[0],
     );
 
-    expect([...new Set(services)].sort()).toEqual(["dynamodb", "logs"]);
+    expect([...new Set(services)].sort()).toEqual([
+      "cognito-idp",
+      "dynamodb",
+      "kms",
+      "logs",
+      "s3",
+      "ssm",
+    ]);
   });
 
-  /* The whole of what this build does: a GetItem of the membership pointer and a
-   * Query of one household partition. A write action here would make a read-only
-   * service able to change membership, which HD-5's single-writer rule allows
-   * only for the transactions Story 36.4 adds. */
-  it("holds the two reads and no write, no delete and no scan", () => {
+  /* Every write is one TransactWriteItems (HD-5). The item-level actions are
+   * present because DynamoDB authorizes a transaction against the action each
+   * ITEM performs - but Scan and DeleteTable are absent, and so is every
+   * read/write action on anything but this table and billing's one record. */
+  it("holds the transaction actions and never Scan or DeleteTable", () => {
     const dynamo = actionsOf(TEMPLATE, FUNCTION_ROLE)
       .filter((action) => action.startsWith("dynamodb:"))
       .sort();
 
-    expect(dynamo).toEqual(["dynamodb:GetItem", "dynamodb:Query"]);
+    expect(dynamo).toContain("dynamodb:TransactWriteItems");
+    expect(dynamo).toContain("dynamodb:GetItem");
+    expect(dynamo).toContain("dynamodb:Query");
     for (const forbidden of [
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
-      "dynamodb:TransactWriteItems",
       "dynamodb:Scan",
       "dynamodb:DeleteTable",
+      "dynamodb:BatchWriteItem",
+      "dynamodb:UpdateTable",
+      "dynamodb:ExportTableToPointInTime",
     ]) {
       expect(dynamo, `must not grant ${forbidden}`).not.toContain(forbidden);
     }
   });
 
-  /* dynamodb:LeadingKeys bounds the PARTITION key. `INVITEE#` is deliberately
-   * absent: this build reads no invite, so the namespace it would be looked up in
-   * is not reachable either. */
-  it("bounds the partition key to the two namespaces this build reads", () => {
-    const statement = statementsOf(TEMPLATE, FUNCTION_ROLE).find((entry) =>
-      JSON.stringify(entry.Action).includes("dynamodb:"),
+  /* The billing statement is READ-ONLY, and is the whole of what this service may
+   * do to the entitlement authority (billing AD-2's two writers are both in the
+   * billing stack). */
+  it("holds GetItem alone on the billing entitlement table", () => {
+    const billing = statementsOf(TEMPLATE, FUNCTION_ROLE).find((statement) =>
+      JSON.stringify(statement.Resource).includes("BillingTableName"),
     );
 
+    expect(billing?.Sid).toBe("ReadTheBillingEntitlementAuthority");
+    expect(billing?.Action).toEqual(["dynamodb:GetItem"]);
+  });
+
+  /* The key that makes every stored invite hash irreversible (HD-5). One
+   * parameter by exact ARN, read-only, and the KMS grant exists only because
+   * `WithDecryption` calls kms:Decrypt - bounded by ViaService, because the
+   * AWS-managed key's id is unknowable at template time. */
+  it("reads the one invite HMAC parameter and decrypts only through it", () => {
+    const ssm = statementsOf(TEMPLATE, FUNCTION_ROLE).filter((statement) =>
+      JSON.stringify(statement.Action).includes("ssm:"),
+    );
+    expect(ssm).toHaveLength(1);
+    expect(ssm[0]?.Action).toEqual(["ssm:GetParameter"]);
+    expect(JSON.stringify(ssm[0]?.Resource)).toContain(
+      "InviteEmailHmacKeyParameterName",
+    );
+    expect(JSON.stringify(ssm[0]?.Action)).not.toContain("ssm:PutParameter");
+
+    const kms = statementsOf(TEMPLATE, FUNCTION_ROLE).filter((statement) =>
+      JSON.stringify(statement.Action).includes("kms:"),
+    );
+    expect(kms).toHaveLength(1);
+    expect(kms[0]?.Action).toEqual(["kms:Decrypt"]);
     expect(
-      statement?.Condition?.["ForAllValues:StringLike"]?.[
-        "dynamodb:LeadingKeys"
-      ],
-    ).toEqual(["HOUSEHOLD#*", "USER#*"]);
+      kms[0]?.Condition?.StringEquals?.["kms:ViaService"],
+    ).toEqual({ __cfn: "Sub", value: "ssm.${AWS::Region}.amazonaws.com" });
+  });
+
+  /* HD-5: the invitee's address comes from the verified claim, never a request.
+   * ONE read-only Cognito action, on the pool this stack authorizes against. */
+  it("holds AdminGetUser alone on the one user pool", () => {
+    const cognito = statementsOf(TEMPLATE, FUNCTION_ROLE).filter((statement) =>
+      JSON.stringify(statement.Action).includes("cognito-idp:"),
+    );
+
+    expect(cognito).toHaveLength(1);
+    expect(cognito[0]?.Action).toEqual(["cognito-idp:AdminGetUser"]);
+    expect(cognito[0]?.Resource).toEqual(ref("CognitoUserPoolArn"));
+  });
+
+  /* The single declared exception to "never in the data path" (HD-3): the owner
+   * pin of a household this service just created. PutObject only, and the
+   * resource names the `owner` key itself - no projection, inbox, ack or log
+   * object is reachable, in any household. */
+  it("may write the owner pin and no other object", () => {
+    const s3 = statementsOf(TEMPLATE, FUNCTION_ROLE).filter((statement) =>
+      JSON.stringify(statement.Action).includes("s3:"),
+    );
+
+    expect(s3).toHaveLength(1);
+    expect(s3[0]?.Action).toEqual(["s3:PutObject"]);
+    expect(JSON.stringify(s3[0]?.Resource)).toContain("/hh/*/owner");
+    expect(JSON.stringify(s3[0]?.Resource)).toContain("bucket-arn");
+
+    const actions = actionsOf(TEMPLATE, FUNCTION_ROLE);
+    for (const forbidden of [
+      "s3:GetObject",
+      "s3:DeleteObject",
+      "s3:ListBucket",
+      "sts:AssumeRole",
+      "sts:TagSession",
+    ]) {
+      expect(actions, `must not grant ${forbidden}`).not.toContain(forbidden);
+    }
+  });
+
+  /* dynamodb:LeadingKeys bounds the PARTITION key on every statement against this
+   * stack's own table. `INVITEE#` is here now: the invitee lookup is Story 36.4's
+   * and reaches that namespace. */
+  it("bounds the partition key to the three namespaces this service uses", () => {
+    const bounded = statementsOf(TEMPLATE, FUNCTION_ROLE).filter(
+      (statement) =>
+        JSON.stringify(statement.Resource).includes(`${HOUSEHOLD_TABLE}.Arn`),
+    );
+
+    expect(bounded.length).toBeGreaterThan(1);
+    for (const statement of bounded) {
+      expect(
+        statement.Condition?.["ForAllValues:StringLike"]?.[
+          "dynamodb:LeadingKeys"
+        ],
+        statement.Sid,
+      ).toEqual(["HOUSEHOLD#*", "USER#*", "INVITEE#*"]);
+    }
   });
 
   /* AWSLambdaBasicExecutionRole would grant logs:* on an implicit group, which
@@ -157,6 +253,16 @@ describe("the function role reaches nothing but its own table and log group", ()
         : [statement.Action]) {
         expect(action, `grants ${action}`).not.toMatch(/\*/);
       }
+    }
+  });
+
+  /* A `Resource: '*'` is permitted ONLY where the action carries no ARN to scope
+   * to, and then only with a condition that bounds it. kms:Decrypt against the
+   * AWS-managed `aws/ssm` key is the one such action here. */
+  it("conditions every statement whose resource is unscoped", () => {
+    for (const statement of statementsOf(TEMPLATE, FUNCTION_ROLE)) {
+      if (statement.Resource !== "*") continue;
+      expect(statement.Condition, statement.Sid).toBeDefined();
     }
   });
 });
@@ -202,7 +308,11 @@ describe("no role in the stack falls outside the bootstrap's grant", () => {
 describe("the HD-5 keys are composed in the storage boundary alone", () => {
   /* Story 36.3's acceptance criterion, as a mechanism: a second composer is how
    * two readers end up disagreeing about where a record lives, and how one of
-   * them reaches a partition the IAM condition does not bound. */
+   * them reaches a partition the IAM condition does not bound.
+   *
+   * `lib/table.ts` is also the boundary onto billing's ENTITLEMENT record for the
+   * same reason (api-bedrock's precedent): the foreign key lives beside the local
+   * ones so there is still exactly one composer. */
   it("spells every partition and sort key prefix in lib/table.ts only", () => {
     for (const literal of [
       "HOUSEHOLD#",
@@ -211,6 +321,7 @@ describe("the HD-5 keys are composed in the storage boundary alone", () => {
       "MEMBER#",
       "INVITE#",
       "EVENT#",
+      "RATE#",
     ]) {
       const declaring = RUNTIME_SOURCES.filter((file) =>
         file.code.includes(literal),
@@ -222,52 +333,60 @@ describe("the HD-5 keys are composed in the storage boundary alone", () => {
     }
   });
 
-  it("spells the two fixed sort keys in lib/table.ts only", () => {
+  it("spells the three fixed sort keys in lib/table.ts only", () => {
     const declaring = RUNTIME_SOURCES.filter((file) =>
-      /"(META|MEMBERSHIP)"/.test(file.code),
+      /"(META|MEMBERSHIP|ENTITLEMENT)"/.test(file.code),
     ).map((file) => file.path);
 
     expect(declaring).toEqual(["lib/table.ts"]);
   });
 
-  /* The reverse half: the household Lambda has no notion of an entitlement
-   * record, a Stripe customer or a profile, and must not name one - it reads
-   * eligibility through the canonical billing path (HD-4), which Story 36.4
-   * adds as an HTTPS/IAM read and never as a sort key in this table. */
-  it("names no other service's records anywhere", () => {
-    for (const file of RUNTIME_SOURCES) {
-      for (const forbidden of [
-        "ENTITLEMENT",
-        "BILLING_CUSTOMER",
-        "PROFILE",
-        "AVATAR",
-        "SESSION#",
-        "stripe",
-      ]) {
-        expect(file.code, `${file.path} names ${forbidden}`).not.toContain(
-          forbidden,
-        );
-      }
+  /* The reverse half, as a NARROW allow-map rather than a relaxed scan: each
+   * forbidden literal names the file that is allowed to spell it, and every other
+   * file naming it fails. The permitted ones are the two boundaries HD-3 and HD-4
+   * declare - the entitlement read and the owner pin - plus `lib/logging.ts`,
+   * which NAMES the forbidden log members, which is what makes them unloggable.
+   *
+   * A household Lambda has no notion of a Stripe customer, a profile, an avatar
+   * or a session, and the only object key it may know is the owner pin. */
+  const ALLOWED_LITERALS: Readonly<Record<string, readonly string[]>> = {
+    // HD-4's canonical billing read, composed in the one key composer.
+    ENTITLEMENT: ["lib/table.ts"],
+    BILLING_CUSTOMER: [],
+    PROFILE: [],
+    AVATAR: [],
+    "SESSION#": [],
+    stripe: [],
+    // HD-3's single declared exception: the owner pin of a new household.
+    "hh/": ["lib/objects.ts"],
+    "s3:": [],
+    secret_access_key: ["lib/logging.ts"],
+    session_token: ["lib/logging.ts"],
+    AssumeRole: [],
+  };
+
+  it("lets only the declared boundary name each forbidden literal", () => {
+    for (const [literal, allowed] of Object.entries(ALLOWED_LITERALS)) {
+      const naming = RUNTIME_SOURCES.filter((file) =>
+        file.code.includes(literal),
+      ).map((file) => file.path);
+
+      expect(naming.sort(), `${literal} is named outside its boundary`).toEqual(
+        [...allowed].sort(),
+      );
     }
   });
 
-  /* HD-3: credentials live only in memory on the device, and this story brokers
-   * none at all. A key, a bucket or an object prefix named in the runtime code
-   * today would be a data path nobody asked for. */
-  it("names no bucket, object key or brokered credential", () => {
-    for (const file of RUNTIME_SOURCES) {
-      for (const forbidden of [
-        "hh/",
-        "s3:",
-        "secret_access_key",
-        "session_token",
-        "AssumeRole",
-      ]) {
-        // lib/logging.ts NAMES the forbidden log members, which is what makes
-        // them unloggable; that is the one legitimate mention.
-        if (file.path === "lib/logging.ts") continue;
-        expect(file.code, `${file.path} names ${forbidden}`).not.toContain(
-          forbidden,
+  /* The allow-map is only a guard if every entry in it is reachable: an entry for
+   * a file that does not exist, or for a literal nothing spells, would silently
+   * stop checking anything. */
+  it("keeps every allow-map entry honest", () => {
+    for (const [literal, allowed] of Object.entries(ALLOWED_LITERALS)) {
+      for (const path of allowed) {
+        const file = RUNTIME_SOURCES.find((entry) => entry.path === path);
+        expect(file, `${path} is not a runtime source`).toBeDefined();
+        expect(file?.code, `${path} no longer names ${literal}`).toContain(
+          literal,
         );
       }
     }

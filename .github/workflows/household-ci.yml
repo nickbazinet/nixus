@@ -200,7 +200,6 @@ jobs:
       # set that imports a missing export fails mid-change-set instead.
       SYNC_BUCKET_ARN_EXPORT_NAME: nixus-sync-bucket-arn
       HOUSEHOLD_FUNCTION_RESERVED_CONCURRENCY: "10"
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -367,12 +366,35 @@ jobs:
         env:
           AWS_DEFAULT_REGION: us-east-1
 
+      # HD-4's gate reads billing's `USER#<sub>/ENTITLEMENT`, so the Lambda has to
+      # be told that table's PHYSICAL name (billing AD-17: a deploy-time parameter,
+      # never an export/import that would couple two stacks' lifecycles, and never
+      # a committed literal that could name a stale table).
+      #
+      # Resolved from the billing stack's own output rather than from a repository
+      # variable, and resolved INSIDE this step rather than through a run output:
+      # there is then no second place for the name to be wrong and nothing written
+      # to a file a later step reads. A name that resolves to nothing fails here,
+      # rather than silently denying every household operation at runtime with "no
+      # entitlement record". Only the NAME is read; the deploy role holds no data
+      # action on that table.
       - name: Deploy stack
         working-directory: apps/api-household
         run: |
           set -euo pipefail
           test -n "${SAM_ARTIFACT_BUCKET}" || {
             echo "HOUSEHOLD_SAM_ARTIFACT_BUCKET is not set on the production environment." >&2
+            exit 1
+          }
+
+          billing_table="$(aws cloudformation describe-stacks \
+            --stack-name "${BILLING_STACK_NAME}" \
+            --query "Stacks[0].Outputs[?OutputKey=='BillingTableName'].OutputValue" \
+            --output text)"
+          echo "billing_table=${billing_table}"
+          test -n "${billing_table}" && test "${billing_table}" != "None" || {
+            echo "${BILLING_STACK_NAME} publishes no BillingTableName output." >&2
+            echo "The household entitlement gate would have nothing to read." >&2
             exit 1
           }
 
@@ -391,6 +413,9 @@ jobs:
               "CognitoUserPoolId=${COGNITO_USER_POOL_ID}" \
               "ApiDomainName=${API_DOMAIN_NAME}" \
               "AlertEmail=${ALERT_EMAIL}" \
+              "BillingTableName=${billing_table}" \
+              "InviteEmailHmacKeyParameterName=${INVITE_EMAIL_HMAC_KEY_PARAMETER_NAME}" \
+              "SyncStackName=${SYNC_STACK_NAME}" \
               "HouseholdFunctionReservedConcurrency=${HOUSEHOLD_FUNCTION_RESERVED_CONCURRENCY}" \
               "DeploymentRevision=${GITHUB_SHA}"
         env:
@@ -585,5 +610,28 @@ jobs:
             echo "The gateway response is not the contract's unstated shape." >&2
             exit 1
           }
+
+          # The routes Story 36.4 adds, proved to EXIST rather than to work: every
+          # one of them requires the scope, so 401 is the whole of what CI can
+          # see - but a 403 or a 404 here would mean the resource was never
+          # created, which is the failure a template change can actually cause.
+          for route in "POST /v1/household" "POST /v1/household/invites"; do
+            method="${route%% *}"
+            path="${route#* }"
+            code="$(curl -sS -X "${method}" -o "${work}/route.json" -w '%{http_code}' \
+              -H 'Content-Type: application/json' --data '{}' \
+              "https://${API_DOMAIN_NAME}${path}")"
+            echo "route=${method} ${path} code=${code}"
+
+            test "${code}" = "401" || {
+              echo "${method} ${path} answered ${code}, expected 401." >&2
+              echo "A 403 or 404 means the resource is not declared." >&2
+              exit 1
+            }
+            jq -e 'has("error") | not' "${work}/route.json" >/dev/null || {
+              echo "The gateway answered with an error envelope it cannot fill." >&2
+              exit 1
+            }
+          done
         env:
           AWS_DEFAULT_REGION: us-east-1

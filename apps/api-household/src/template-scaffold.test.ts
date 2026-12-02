@@ -5,6 +5,7 @@ import {
 } from "@nixus/shared";
 
 import { ME_ROUTE, ROUTE_KEYS } from "./functions/api.ts";
+import { INVITE_ID_PATH_PARAMETER } from "./handlers/invites.ts";
 import {
   getAtt,
   loadTemplate,
@@ -72,10 +73,13 @@ describe("template conventions", () => {
     const required = [
       "AlertEmail",
       "ApiDomainName",
+      "BillingTableName",
       "CognitoUserPoolArn",
       "CognitoUserPoolId",
       "DeploymentRevision",
       "HouseholdFunctionReservedConcurrency",
+      "InviteEmailHmacKeyParameterName",
+      "SyncStackName",
     ];
 
     expect(Object.keys(TEMPLATE.parameters).sort()).toEqual(required);
@@ -90,6 +94,10 @@ describe("template conventions", () => {
     // No committed address: the operator supplies it from the production
     // environment, exactly as the other three services do.
     expect(TEMPLATE.parameters.AlertEmail).not.toHaveProperty("Default");
+    // A default could only name a table this stack does not own, and a wrong one
+    // would deny every household operation while looking configured (billing
+    // AD-17).
+    expect(TEMPLATE.parameters.BillingTableName).not.toHaveProperty("Default");
   });
 
   /* A 40-hex git sha, like api-bedrock's and api-billing's, so a Lambda whose
@@ -127,15 +135,23 @@ describe("template conventions", () => {
   });
 
   /* HD-3: the object bucket belongs to nixus-sync and is consumed through that
-   * stack's export when HouseholdMemberRole lands (36.5). This build imports
-   * nothing, because nothing in it would consume the value - an unused parameter
-   * or an unreferenced import is a cfn-lint failure, not a placeholder. The
-   * pre-deploy assertion in household-ci.yml is what keeps the export honest
-   * until then, and src/sync-bucket-export.test.ts is its offline half. */
-  it("declares no S3 resource and imports nothing yet", () => {
+   * stack's export - never declared, policied or deleted here. The import exists
+   * for exactly ONE grant and ONE environment variable: the owner pin of a new
+   * household, which is the single exception the spine makes to "this stack is
+   * never in the data path". src/sync-bucket-export.test.ts pins the export name
+   * against the pipeline's pre-deploy assertion. */
+  it("declares no S3 resource and imports only the sync bucket ARN", () => {
     expect(resourcesOfType(TEMPLATE, "AWS::S3::Bucket")).toEqual([]);
-    expect(DECLARED).not.toContain("ImportValue");
-    expect(DECLARED).not.toContain("hh/");
+    expect(resourcesOfType(TEMPLATE, "AWS::S3::BucketPolicy")).toEqual([]);
+
+    const imports = [...DECLARED.matchAll(/Fn::ImportValue/g)];
+    expect(imports).toHaveLength(2);
+    expect(DECLARED).toContain("${SyncStackName}-bucket-arn");
+
+    // The one object key this stack may name, and it names it only inside that
+    // grant.
+    expect([...DECLARED.matchAll(/hh\//g)]).toHaveLength(1);
+    expect(DECLARED).toContain("/hh/*/owner");
   });
 
   /* An export would make this stack's lifecycle mutually blocking with any stack
@@ -202,8 +218,10 @@ describe("the edge and the authorizer", () => {
     expect(props("HouseholdApi").Auth).not.toHaveProperty("ApiKeyRequired");
   });
 
-  /* `GET /me` only: a route published before it has behaviour is a surface with
-   * no answer, so 36.4 and 36.5 add theirs with their own events. */
+  /* Every route of Story 36.4, from the ONE Lambda, and exactly the set the
+   * dispatcher knows: a route in the template the dispatcher cannot serve answers
+   * a 404 the client cannot explain, and a route the dispatcher knows but the
+   * template never publishes is unreachable. */
   it("serves exactly the routes the dispatcher knows, from one Lambda", () => {
     const routes = Object.values(events()).map(
       (event) =>
@@ -211,7 +229,9 @@ describe("the edge and the authorizer", () => {
     );
 
     expect(routes.sort()).toEqual([...ROUTE_KEYS].sort());
-    expect(routes).toEqual([`GET ${ME_ROUTE}`]);
+    expect(routes).toContain(`GET ${ME_ROUTE}`);
+    // `/` IS `POST /v1/household`: the mapping strips the base path.
+    expect(routes).toContain("POST /");
 
     // The mapping strips `v1/household`, so a resource that repeats it would be
     // reachable only at /v1/household/v1/household.
@@ -228,6 +248,22 @@ describe("the edge and the authorizer", () => {
     expect(resourcesOfType(TEMPLATE, "AWS::Lambda::Function")).toEqual([]);
     expect(resourcesOfType(TEMPLATE, "AWS::Lambda::Url")).toEqual([]);
     expect(resourcesOfType(TEMPLATE, "AWS::Serverless::Api")).toHaveLength(1);
+  });
+
+  /* Every path parameter the template declares has to be one the dispatcher reads
+   * by that exact name: API Gateway supplies `pathParameters` keyed by the name in
+   * the resource path, so a rename here makes the handler see `undefined` and
+   * answer "malformed request" for a perfectly good id. */
+  it("names its one path parameter the way the dispatcher reads it", () => {
+    const parameters = new Set(
+      Object.values(events()).flatMap((event) =>
+        [...event.Properties.Path.matchAll(/\{([^}]+)\}/g)].map(
+          (match) => match[1],
+        ),
+      ),
+    );
+
+    expect([...parameters]).toEqual([INVITE_ID_PATH_PARAMETER]);
   });
 
   /* Request and response bodies carry display names, household names and - from
@@ -454,21 +490,52 @@ describe("the Lambda", () => {
     });
   });
 
-  /* Exactly what this build reads, and no secret of any kind: the invite HMAC key
-   * parameter arrives with Story 36.4 and the bucket with 36.5, so granting or
-   * naming either now would be configuration for behaviour that does not exist. */
-  it("passes the table name and the revision, and nothing else", () => {
+  /* Exactly what this build reads, and NO SECRET of any kind: the invite HMAC key
+   * crosses this boundary as a parameter NAME, and the key itself is read at cold
+   * start and lives only in the container's memory (HD-5, NFR-5). */
+  it("passes every name the service reads, and never a secret value", () => {
     const env = props("HouseholdFunction").Environment.Variables as Record<
       string,
       unknown
     >;
 
     expect(Object.keys(env).sort()).toEqual([
+      "BILLING_TABLE_NAME",
+      "COGNITO_USER_POOL_ID",
       "DEPLOYMENT_REVISION",
+      "HOUSEHOLD_OBJECT_BUCKET",
       "HOUSEHOLD_TABLE_NAME",
+      "INVITE_EMAIL_HMAC_KEY_PARAMETER_NAME",
     ]);
     expect(env.HOUSEHOLD_TABLE_NAME).toEqual(ref("HouseholdTable"));
+    expect(env.BILLING_TABLE_NAME).toEqual(ref("BillingTableName"));
+    expect(env.COGNITO_USER_POOL_ID).toEqual(ref("CognitoUserPoolId"));
     expect(env.DEPLOYMENT_REVISION).toEqual(ref("DeploymentRevision"));
+    expect(env.INVITE_EMAIL_HMAC_KEY_PARAMETER_NAME).toEqual(
+      ref("InviteEmailHmacKeyParameterName"),
+    );
+    // The NAME is a path, and the path is all this carries. A variable holding
+    // the key itself would put it in every `get-function-configuration`.
+    expect(TEMPLATE.parameters.InviteEmailHmacKeyParameterName.Default).toBe(
+      "/nixus-household/invite-email-hmac-key",
+    );
+
+    /* Derived from the imported ARN, not taken as a parameter: field 5 of an S3
+     * ARN IS the bucket name, so the bucket the Lambda writes to and the bucket
+     * the IAM grant covers cannot be different values. */
+    expect(env.HOUSEHOLD_OBJECT_BUCKET).toEqual({
+      __cfn: "Select",
+      value: [
+        5,
+        {
+          __cfn: "Split",
+          value: [
+            ":",
+            { "Fn::ImportValue": { __cfn: "Sub", value: "${SyncStackName}-bucket-arn" } },
+          ],
+        },
+      ],
+    });
   });
 
   /* The stack creates neither a secret store nor a parameter of its own: the

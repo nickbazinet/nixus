@@ -176,6 +176,7 @@ describe("an anomaly is a closed name, never free text", () => {
     expect([...HOUSEHOLD_ANOMALIES]).toEqual([
       "dangling_membership",
       "malformed_record",
+      "invite_lookup_unavailable",
     ]);
   });
 

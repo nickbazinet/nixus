@@ -21,6 +21,12 @@ Description: >-
 # The Cognito user pool and its nixus-api resource server are console-managed and
 # are likewise only referenced; the nixus-api/household scope is added out-of-band
 # before this stack is deployed, and household-ci.yml asserts all four scopes exist.
+# The one Cognito ACTION this stack grants is AdminGetUser, for the invitee's
+# VERIFIED email address (HD-5) - never a write, never a list.
+#
+# The object bucket is nixus-sync's. This stack imports its ARN for exactly one
+# grant: the owner pin of a household it has just created (HD-3's single declared
+# exception to "never in the data path").
 #
 # Household storage is its OWN table, never the billing or profile table: the
 # household record set has a different writer, a different lifecycle and a
@@ -71,6 +77,46 @@ Parameters:
     Description: >-
       Git commit deployed by the GitHub OIDC workflow, used to reconcile Lambda
       configuration drift - the same mechanism api-bedrock and api-billing use.
+  BillingTableName:
+    Type: String
+    Description: >-
+      Physical name of the nixus-billing stack's retained table, whose
+      USER<sub>/ENTITLEMENT record is the sole entitlement authority (billing
+      AD-2) and this service's canonical server-side read (billing AD-4). HD-4
+      makes that read the household gate: create, invite, accept and - from Story
+      36.5 - credentials are refused without `household_net_worth`.
+
+      A DEPLOY-TIME PARAMETER, which billing AD-17 names as the mechanism: a
+      CloudFormation export/import would make the two stacks' lifecycles mutually
+      blocking, and a committed physical name is how a release lands on a stale
+      table. The pipeline reads it from the billing stack's own
+      BillingTableName output immediately before deploying.
+
+      NO DEFAULT, deliberately: a default could only name a table this stack does
+      not own, and a wrong one would answer every entitlement read with "no
+      record" - denying every household operation while looking configured.
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{2,254}$'
+  InviteEmailHmacKeyParameterName:
+    Type: String
+    Default: /nixus-household/invite-email-hmac-key
+    Description: >-
+      SSM Parameter Store path of the invite-email HMAC key, stored as a
+      SecureString created BY HAND by the owner (HD-5). Only the NAME crosses this
+      boundary; the value is read at cold start by the Lambda's execution role and
+      by nothing else - not the deploy role, not a workflow step, not this
+      template. It is what makes a stored invite hash impossible to match against
+      an email list.
+    AllowedPattern: '^/[A-Za-z0-9_.\-/]+$'
+  SyncStackName:
+    Type: String
+    Default: nixus-sync
+    Description: >-
+      The stack that owns the ONE object bucket (HD-3: same bucket as personal
+      sync, one lifecycle policy, one budget). Its exported bucket ARN,
+      `<stack>-bucket-arn`, is imported below so the owner pin this service writes
+      at create time - `hh/<hid>/owner` - lands in the bucket the device syncs
+      against. Nothing in this stack creates, policies or deletes that bucket.
+    AllowedPattern: '^[a-z][a-z0-9-]*$'
 
 Globals:
   Function:
@@ -247,6 +293,7 @@ Resources:
   #   HOUSEHOLD#<hid> / INVITE#<iid>     inviter, expiry (TTL), status
   #   HOUSEHOLD#<hid> / EVENT#<ts>#<id>  membership audit, no PII
   #   USER#<sub>      / MEMBERSHIP       household_id, attribute_not_exists guard
+  #   USER#<sub>      / RATE#INVITE#<d>  invite creations that UTC day (TTL)
   #   INVITEE#<hmac>  / INVITE#<iid>     invite lookup by HMAC of the email
   #
   # Retained and PITR-enabled because nothing reconstructs it: a lost table
@@ -324,20 +371,17 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              # Exactly the two READS this build makes: a GetItem of
-              # USER#<sub>/MEMBERSHIP and a Query of one HOUSEHOLD#<hid> partition.
-              # No PutItem, no TransactWriteItems and no DeleteItem yet - the
-              # membership transactions arrive with Story 36.4, and granting their
-              # actions now would mean a `GET /me`-only service could write
-              # membership.
+              # The two READS: a GetItem of USER#<sub>/MEMBERSHIP or one invite,
+              # and a Query of one HOUSEHOLD#<hid> or INVITEE#<hmac> partition.
               #
               # No Scan, ever: an enumeration primitive over who belongs to which
               # household has no use here.
               #
-              # dynamodb:LeadingKeys bounds the PARTITION key to the two namespaces
-              # this build reads. DynamoDB's fine-grained access control has no
-              # condition key for the SORT key, which is why the household records
-              # live in their own table rather than beside billing's.
+              # dynamodb:LeadingKeys bounds the PARTITION key to the three
+              # namespaces this service uses. DynamoDB's fine-grained access
+              # control has no condition key for the SORT key, which is why the
+              # household records live in their own table rather than beside
+              # billing's.
               - Sid: ReadMembershipRecordsOnly
                 Effect: Allow
                 Action:
@@ -349,11 +393,116 @@ Resources:
                     'dynamodb:LeadingKeys':
                       - 'HOUSEHOLD#*'
                       - 'USER#*'
+                      - 'INVITEE#*'
+              # EVERY write this service makes is one TransactWriteItems (HD-5):
+              # create, invite, accept, decline and revoke each commit entirely or
+              # not at all. The three item-level actions are here because
+              # DynamoDB authorizes a transaction against the action each ITEM
+              # performs - a PutItem grant is what lets a transaction contain a
+              # Put, and holding it does not make a standalone PutItem call exist
+              # in this service: src/lib/table.ts exposes no such wrapper.
+              #
+              # UpdateItem is included for META's version bump and the
+              # invite-rate counter; both are conditional updates inside a
+              # transaction.
+              - Sid: WriteMembershipOnlyInTransactions
+                Effect: Allow
+                Action:
+                  - dynamodb:TransactWriteItems
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                Resource: !GetAtt HouseholdTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    'dynamodb:LeadingKeys':
+                      - 'HOUSEHOLD#*'
+                      - 'USER#*'
+                      - 'INVITEE#*'
+        - PolicyName: household-billing-entitlement
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # HD-4's gate reads the entitlement authority, which lives in
+              # another stack's table, and this service is a READER of it and
+              # nothing more (billing AD-4). ONE read-only action, on one table
+              # named by a deploy-time parameter. No write action of any kind: the
+              # two writers billing AD-2 permits are its own Stripe webhook and
+              # its admin override.
+              - Sid: ReadTheBillingEntitlementAuthority
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${BillingTableName}'
+        - PolicyName: household-invite-email-key
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # The one parameter, by exact ARN, built from the parameter-name
+              # parameter. The owner creates the SecureString by hand; nothing in
+              # this stack writes it and no ssm:PutParameter is granted.
+              - Sid: ReadTheInviteEmailHmacKeyAtColdStart
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${InviteEmailHmacKeyParameterName}'
+              # WithDecryption on a SecureString calls kms:Decrypt against the
+              # AWS-MANAGED `aws/ssm` key, whose Resource for a Decrypt call is the
+              # KEY ARN - `arn:...:alias/aws/ssm` is an alias ARN and would match
+              # nothing, silently denying every cold start. The managed key's id is
+              # account-generated and unknowable at template time, so the bound here
+              # is the ViaService condition rather than the resource: this grant is
+              # unusable for anything but a Parameter Store read in this Region.
+              # (The same statement, for the same reason, as api-billing's.)
+              - Sid: DecryptOnlyThroughParameterStoreInThisRegion
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'kms:ViaService': !Sub 'ssm.${AWS::Region}.amazonaws.com'
+        - PolicyName: household-invitee-email
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # HD-5: the invitee's address is resolved SERVER-SIDE from the
+              # verified claim, never taken from a request - so an invite cannot
+              # be claimed by anyone who guesses an id. ONE read-only Cognito
+              # action on the one existing pool. No list, no update, no delete, no
+              # admin action that could change an account.
+              - Sid: ReadTheVerifiedEmailOfTheCallerOnly
+                Effect: Allow
+                Action:
+                  - cognito-idp:AdminGetUser
+                Resource: !Ref CognitoUserPoolArn
+        - PolicyName: household-owner-pin
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # The ONE object this service may write (HD-3): the owner pin of a
+              # household it has just created, which is what makes `hh/<hid>/`
+              # unusable by a personal sync actor. The resource is narrowed to the
+              # `owner` key itself, so no projection, inbox, ack or log object is
+              # reachable from this Lambda at all - the data path is device -> S3
+              # with brokered credentials, and this stack is never in it.
+              #
+              # PutObject only: no GetObject, no DeleteObject, no ListBucket. The
+              # write is create-only at the storage layer too (If-None-Match: *),
+              # so it cannot overwrite an existing household's pin.
+              - Sid: WriteTheOwnerPinOfANewHouseholdOnly
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Join
+                  - ''
+                  - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                    - '/hh/*/owner'
 
   # ---------------------------------------------------------------------------
-  # One Lambda, one entry point, every household route. `GET /me` is the only one
-  # this story declares: a route published before it has behaviour is a surface
-  # with no answer, so Stories 36.4 and 36.5 add theirs with their own events.
+  # One Lambda, one entry point, every household route. Story 36.5 adds
+  # `/credentials` with its own event; nothing else is planned.
   # ---------------------------------------------------------------------------
   HouseholdFunction:
     Type: AWS::Serverless::Function
@@ -371,14 +520,69 @@ Resources:
       Environment:
         Variables:
           HOUSEHOLD_TABLE_NAME: !Ref HouseholdTable
+          # The entitlement authority this service READS (billing AD-4, HD-4).
+          BILLING_TABLE_NAME: !Ref BillingTableName
+          # The NAME of the invite HMAC key, never the key: the value is read at
+          # cold start through ssm:GetParameter and lives only in the container's
+          # memory (HD-5, NFR-5).
+          INVITE_EMAIL_HMAC_KEY_PARAMETER_NAME: !Ref InviteEmailHmacKeyParameterName
+          # AdminGetUser's pool, for the invitee's VERIFIED address.
+          COGNITO_USER_POOL_ID: !Ref CognitoUserPoolId
+          # Derived from the imported ARN rather than taken as a parameter: an
+          # S3 ARN is `arn:aws:s3:::<bucket>`, so field 5 IS the bucket name, and
+          # a separate parameter could name a bucket the IAM grant above does not
+          # cover.
+          HOUSEHOLD_OBJECT_BUCKET: !Select
+            - 5
+            - !Split
+              - ':'
+              - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
           DEPLOYMENT_REVISION: !Ref DeploymentRevision
       Events:
+        # Every route of this build, from the one Lambda. The mapping strips
+        # `v1/household`, so `/` IS `POST /v1/household`.
+        CreateHousehold:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /
+            Method: post
+        RenameHousehold:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /
+            Method: patch
         GetMe:
           Type: Api
           Properties:
             RestApiId: !Ref HouseholdApi
             Path: /me
             Method: get
+        CreateInvite:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /invites
+            Method: post
+        RevokeInvite:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /invites/{invite_id}
+            Method: delete
+        AcceptInvite:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /invites/{invite_id}/accept
+            Method: post
+        DeclineInvite:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /invites/{invite_id}/decline
+            Method: post
 
   # ---------------------------------------------------------------------------
   # Alerting and budget. They notify; they never stop traffic.

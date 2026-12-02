@@ -130,15 +130,24 @@ export function logUnhandled(requestId: string, error: unknown): void {
  * (NFR-5). Only the name, the request id, the `sub` and the household id - all
  * already on the allow-list - are emitted.
  *
- * `dangling_membership` is the one this story can produce: `USER#<sub>/MEMBERSHIP`
- * points at a household whose `META` or whose own `MEMBER#` row is not there.
- * That is a defect in the single writer of the table (HD-5), and the read path
- * answers `unavailable` rather than claiming the caller has no household - so
- * without its own log line it would be invisible behind a 503.
+ * `dangling_membership` is `USER#<sub>/MEMBERSHIP` pointing at a household whose
+ * `META` or whose own `MEMBER#` row is not there. That is a defect in the single
+ * writer of the table (HD-5), and the read path answers `unavailable` rather than
+ * claiming the caller has no household - so without its own log line it would be
+ * invisible behind a 503.
+ *
+ * `malformed_record` is a stored record this build cannot parse, refused rather
+ * than guessed at.
+ *
+ * `invite_lookup_unavailable` is the one that is NOT a contradiction: resolving
+ * pending invites needs Cognito and Parameter Store, and a failure there answers
+ * `GET /me` with an empty invite list instead of a 503 (NFR-8) - so this line is
+ * the only trace that an invitee was briefly not shown an invitation.
  */
 export const HOUSEHOLD_ANOMALIES = [
   "dangling_membership",
   "malformed_record",
+  "invite_lookup_unavailable",
 ] as const;
 export type HouseholdAnomaly = (typeof HOUSEHOLD_ANOMALIES)[number];
 

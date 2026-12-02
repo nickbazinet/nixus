@@ -3,6 +3,8 @@ import {
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
+  TransactWriteCommand,
+  type TransactWriteCommandInput,
 } from "@aws-sdk/lib-dynamodb";
 
 import { failUnstated } from "./errors.ts";
@@ -20,15 +22,24 @@ import { failUnstated } from "./errors.ts";
  *
  *   HOUSEHOLD#<hid> / META               name, max_members, status, version
  *   HOUSEHOLD#<hid> / MEMBER#<sub>       display name, joined_at, status, grace
- *   HOUSEHOLD#<hid> / INVITE#<iid>       inviter, expiry (TTL), status   (36.4)
- *   HOUSEHOLD#<hid> / EVENT#<ts>#<id>    membership audit, no PII        (36.4)
+ *   HOUSEHOLD#<hid> / INVITE#<iid>       inviter, expiry (TTL), status
+ *   HOUSEHOLD#<hid> / EVENT#<ts>#<id>    membership audit, no PII
  *   USER#<sub>      / MEMBERSHIP         household_id; one household per user
- *   INVITEE#<hmac>  / INVITE#<iid>       invite lookup by hashed email   (36.4)
+ *   USER#<sub>      / RATE#INVITE#<day>  invite creations that day (TTL)
+ *   INVITEE#<hmac>  / INVITE#<iid>       invite lookup by hashed email
  *
  * Every record also carries `household_id`, and every member-scoped record
  * `member_sub`, as ATTRIBUTES. That is deliberate rather than redundant: a reader
  * then needs no key parsing at all, so a key prefix cannot leak out of this
  * module into a handler that re-derives it slightly differently.
+ *
+ * It is ALSO the read-only boundary onto the BILLING table's
+ * `USER#<sub>/ENTITLEMENT` record - billing AD-2's sole entitlement authority and
+ * billing AD-4's canonical server-side read, which HD-4 makes the household
+ * gate. api-bedrock's `lib/table.ts` is the precedent: the foreign key lives
+ * beside the local ones so there is still exactly ONE key composer, and
+ * `lib/entitlement.ts` makes the decision without ever naming a key. This
+ * service holds `dynamodb:GetItem` on that table and no write action of any kind.
  */
 
 export const HOUSEHOLD_PARTITION_KEY_PREFIX = "HOUSEHOLD#";
@@ -40,10 +51,33 @@ export const MEMBERSHIP_SORT_KEY = "MEMBERSHIP";
 export const MEMBER_SORT_KEY_PREFIX = "MEMBER#";
 export const INVITE_SORT_KEY_PREFIX = "INVITE#";
 export const EVENT_SORT_KEY_PREFIX = "EVENT#";
+/**
+ * The per-user, per-UTC-day invite-creation counter (FR-7's rate limit). It lives
+ * under `USER#<sub>`, which the IAM condition already bounds, and carries the
+ * table's TTL attribute so a counter cleans itself up rather than accumulating
+ * one record per user per day forever.
+ *
+ * A distinct namespace from `INVITE#` on purpose: it is not an invite, it is not
+ * in a household partition, and nothing that classifies household records should
+ * ever mistake one for the other.
+ */
+export const INVITE_RATE_SORT_KEY_PREFIX = "RATE#INVITE#";
+
+/** The billing table's entitlement sort key (billing AD-4). */
+export const BILLING_ENTITLEMENT_SORT_KEY = "ENTITLEMENT";
 
 /** `META.version`, the condition every membership transaction carries (HD-5). */
 export const VERSION_ATTRIBUTE = "version";
-/** The table's TTL attribute, carried by the INVITE# records only (HD-5). */
+/**
+ * The table's TTL attribute, carried by the `INVITE#`, `INVITEE#` and
+ * `RATE#INVITE#` records.
+ *
+ * It holds EPOCH SECONDS, never an RFC 3339 string: DynamoDB silently ignores a
+ * TTL attribute that is not a number, so a string here would mean invites that
+ * never expire from storage at all. The contract's RFC 3339 `expires_at` is
+ * DERIVED from this number when an invite is read, so the stored truth and the
+ * wire value cannot disagree.
+ */
 export const EXPIRES_AT_ATTRIBUTE = "expires_at";
 
 /**
@@ -68,6 +102,9 @@ const EMAIL_HMAC_PATTERN = /^[0-9a-f]{64}$/;
 
 /** RFC 3339 UTC to the millisecond, which is what an `EVENT#` sort key sorts on. */
 const TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/** `YYYY-MM-DD`, UTC, the window the invite-creation counter is bucketed by. */
+const UTC_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface TableKey {
   readonly pk: string;
@@ -177,10 +214,46 @@ export function inviteeInviteKey(
   };
 }
 
+/** The per-user invite-creation counter for one UTC day (FR-7's rate limit). */
+export function inviteRateKey(sub: string, utcDay: string): TableKey {
+  if (!UTC_DAY_PATTERN.test(utcDay)) {
+    failUnstated("unavailable");
+  }
+  return {
+    pk: userPartitionKey(sub),
+    sk: `${INVITE_RATE_SORT_KEY_PREFIX}${utcDay}`,
+  };
+}
+
+/**
+ * The BILLING table's entitlement record (billing AD-4). Composed here because
+ * `lib/table.ts` is the one key composer in this service; the capability decision
+ * is made in `lib/entitlement.ts`, which never names a key.
+ */
+export function billingEntitlementKey(sub: string): TableKey {
+  return {
+    pk: userPartitionKey(sub),
+    sk: BILLING_ENTITLEMENT_SORT_KEY,
+  };
+}
+
 export function tableName(): string {
   const name = process.env.HOUSEHOLD_TABLE_NAME;
   if (!name) {
     throw new Error("HOUSEHOLD_TABLE_NAME is not configured");
+  }
+  return name;
+}
+
+/**
+ * The billing stack's retained table, supplied as a DEPLOY-TIME parameter rather
+ * than a CloudFormation import (billing AD-17): an export/import would make two
+ * stacks' lifecycles mutually blocking.
+ */
+export function billingTableName(): string {
+  const name = process.env.BILLING_TABLE_NAME;
+  if (!name) {
+    throw new Error("BILLING_TABLE_NAME is not configured");
   }
   return name;
 }
@@ -217,6 +290,76 @@ export async function getItem(
     }),
   );
   return result.Item;
+}
+
+/**
+ * ONE `GetItem` against the BILLING table, strongly consistent for the same
+ * reason every read here is: an entitlement that just converged must not be read
+ * back as absent and deny a caller who has only now paid.
+ *
+ * Never cached, in any form (billing AD-4): the whole point of a canonical read
+ * is that a capability lost minutes ago is refused minutes ago, so a memo here
+ * would silently become this service's own stale copy of the authority.
+ */
+export async function getBillingEntitlementItem(
+  sub: string,
+): Promise<Record<string, unknown> | undefined> {
+  const result = await getDocumentClient().send(
+    new GetCommand({
+      TableName: billingTableName(),
+      Key: billingEntitlementKey(sub),
+      ConsistentRead: true,
+    }),
+  );
+  return result.Item;
+}
+
+/* ------------------------------------------------------------------------- *
+ * The write boundary: one TransactWriteItems, or nothing
+ * ------------------------------------------------------------------------- */
+
+export type TransactItem = NonNullable<
+  TransactWriteCommandInput["TransactItems"]
+>[number];
+
+/**
+ * EVERY membership change goes through here, as ONE `TransactWriteItems` (HD-5).
+ * There is deliberately no `PutItem`, `UpdateItem` or `DeleteItem` wrapper in
+ * this module, and the execution role is granted none of those actions: a
+ * membership change that is two writes has a moment in which the table
+ * contradicts itself, and that moment is how a user ends up in two households or
+ * a household ends up over its cap.
+ */
+export async function transactWrite(
+  items: readonly TransactItem[],
+): Promise<void> {
+  await getDocumentClient().send(
+    new TransactWriteCommand({ TransactItems: [...items] }),
+  );
+}
+
+/**
+ * Which items of a cancelled transaction failed their condition, BY POSITION.
+ *
+ * DynamoDB reports `CancellationReasons` positionally against the submitted
+ * array, which is the only way to tell "you are already in a household" from
+ * "that household filled up while you were accepting". `null` means the error
+ * was not a cancellation at all, so the caller must not interpret it as one.
+ */
+export function cancelledConditionIndexes(error: unknown): number[] | null {
+  if (!(error instanceof Error) || error.name !== "TransactionCanceledException") {
+    return null;
+  }
+  const reasons = (
+    error as unknown as {
+      CancellationReasons?: { Code?: string }[];
+    }
+  ).CancellationReasons;
+  if (!Array.isArray(reasons)) return [];
+
+  return reasons.flatMap((reason, index) =>
+    reason?.Code === "ConditionalCheckFailed" ? [index] : [],
+  );
 }
 
 /**
@@ -261,8 +404,31 @@ function classify(sortKey: unknown): HouseholdRecordKind {
 export async function readHouseholdRecords(
   householdId: string,
 ): Promise<ClassifiedRecord[]> {
-  const partition = householdPartitionKey(householdId);
-  const records: ClassifiedRecord[] = [];
+  const items = await queryPartition(householdPartitionKey(householdId));
+  return items.map((item) => ({ kind: classify(item.sk), item }));
+}
+
+/**
+ * Every invite addressed to one hashed email address (HD-5's invitee lookup).
+ *
+ * This partition is the ONLY way into an invite from the invitee's side, and it
+ * is keyed by `HMAC-SHA256(server_key, lower(trim(email)))` - so a caller can
+ * only ever reach invites written for an address they hold a VERIFIED claim to,
+ * and a stolen table dump cannot be matched against an email list.
+ *
+ * Paginated for the same reason the household read is: a page is not a bound on
+ * a correct answer.
+ */
+export async function readInviteeInviteRecords(
+  emailHmac: string,
+): Promise<Record<string, unknown>[]> {
+  return queryPartition(inviteePartitionKey(emailHmac));
+}
+
+async function queryPartition(
+  partition: string,
+): Promise<Record<string, unknown>[]> {
+  const items: Record<string, unknown>[] = [];
   let startKey: Record<string, unknown> | undefined;
 
   do {
@@ -276,11 +442,9 @@ export async function readHouseholdRecords(
       }),
     );
 
-    for (const item of page.Items ?? []) {
-      records.push({ kind: classify(item.sk), item });
-    }
+    items.push(...(page.Items ?? []));
     startKey = page.LastEvaluatedKey;
   } while (startKey !== undefined);
 
-  return records;
+  return items;
 }

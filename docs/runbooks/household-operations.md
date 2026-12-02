@@ -26,8 +26,9 @@ via GitHub OIDC. There is no long-lived AWS key for this service.
 
 | Owns | Does not own |
 |---|---|
-| The `HOUSEHOLD#`, `USER#`, `INVITE#` and `EVENT#` records in its own table (HD-5) | The Cognito user pool, its `nixus-api` resource server, or the `api.nixusapp.com` domain itself |
+| The `HOUSEHOLD#`, `USER#`, `INVITEE#`, `INVITE#` and `EVENT#` records in its own table (HD-5) | The Cognito user pool, its `nixus-api` resource server, or the `api.nixusapp.com` domain itself |
 | `HouseholdMemberRole` and the session policies minted from it (HD-3) | The object bucket, which belongs to `nixus-sync`; this stack imports its ARN and never defines it |
+| `hh/<hid>/owner`, the create-only owner pin — the ONE object this service writes (HD-3) | Every other object under `hh/<hid>/`, which only a device writes with brokered credentials |
 | The lapse state machine: `entitlement.changed` consumer + daily sweep (HD-9) | The entitlement record, which belongs to `nixus-billing`; this stack only READS it through the canonical path (billing AD-4) |
 | Deleting a removed member's published projection and inbox (HD-9) | The household log, snapshots and blobs — never deleted by this service |
 
@@ -301,6 +302,14 @@ Pre-deploy, each one failing closed:
    a missing export fails mid-change-set);
 5. `nixus-bedrock-api`, which owns the domain, exists and is steady.
 
+The deploy step itself resolves one more value: `nixus-billing`'s
+`BillingTableName` output, passed as the `BillingTableName` parameter. It is read
+from the billing stack rather than from a repository variable so there is no
+second place for the name to be wrong, and a stack that publishes no such output
+fails the deploy — rather than deploying a Lambda that answers every entitlement
+read with "no record" and refuses every household operation while looking
+configured (billing AD-17, HD-4).
+
 Post-deploy:
 
 6. the four mappings under `api.nixusapp.com` are unchanged — the Bedrock
@@ -315,7 +324,10 @@ Post-deploy:
    reservation in a template diff);
 10. `GET /v1/household/me` answers **401 with no `error` envelope** — the closed
     error union cannot name an unauthenticated call, so the gateway returns
-    `{message, request_id}` (HD-12).
+    `{message, request_id}` (HD-12);
+11. `POST /v1/household` and `POST /v1/household/invites` answer **401** too,
+    which proves the resources exist at all: a 403 or 404 there means the
+    template never created them.
 
 There is deliberately **no authenticated smoke test**: no user token exists in CI,
 and minting one would mean exactly the long-lived credential this pipeline avoids.
@@ -381,7 +393,20 @@ and **nothing else is ever emitted** (HD-12's allow-list serializer):
   An exception message can carry an email address or a composed key, so the
   message, the stack and the cause are all dropped.
 - `household_anomaly` — a closed name (`dangling_membership`,
-  `malformed_record`), the `request_id`, the `sub` and the `household_id`.
+  `malformed_record`, `invite_lookup_unavailable`), the `request_id`, the `sub`
+  and the `household_id`.
+
+The third anomaly is the one that is **not** a contradiction.
+`invite_lookup_unavailable` means `GET /v1/household/me` could not resolve the
+caller's pending invites — `cognito-idp:AdminGetUser` or the Parameter Store read
+of the invite HMAC key failed — and answered `pending_invites: []` with HTTP 200
+instead of a 503 (NFR-8: a household outage must never hide "am I in a
+household", which is the answer the desktop decides whether to make a local copy
+on). The visible symptom is an invitee who sees no invitation. Check, in order:
+the SecureString still exists and is still `SecureString` (§1.2), the Lambda's
+`ssm:GetParameter` and `kms:Decrypt` grants are intact, and the Cognito pool is
+healthy. A burst of these alongside `nixus-household-function-errors` is a
+permissions regression; a steady trickle is Cognito throttling.
 
 ```bash
 set -euo pipefail

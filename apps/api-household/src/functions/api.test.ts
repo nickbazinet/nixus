@@ -1,15 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HOUSEHOLD_BODY_MAX_BYTES } from "@nixus/shared";
 
-import { setDocumentClientForTesting } from "../lib/table.ts";
-import { FakeDynamo, throttlingError } from "../lib/testing/fake-dynamo.ts";
+import type { FakeDynamo } from "../lib/testing/fake-dynamo.ts";
+import { throttlingError } from "../lib/testing/fake-dynamo.ts";
+import {
+  installHousehold,
+  teardownHousehold,
+} from "../lib/testing/harness.ts";
 import {
   HOUSEHOLD_ID,
   SUB_A,
   SUB_B,
   apiEvent,
-  clearHouseholdEnvironment,
-  installHouseholdEnvironment,
   memberRecord,
   membershipRecord,
   metaRecord,
@@ -25,19 +27,13 @@ import { ME_ROUTE, ROUTE_KEYS, dispatch } from "./api.ts";
 let dynamo: FakeDynamo;
 
 beforeEach(() => {
-  installHouseholdEnvironment();
-  dynamo = new FakeDynamo();
-  setDocumentClientForTesting(dynamo.asDocumentClient());
   // The dispatcher logs every request; the lines themselves are asserted in
   // src/no-personal-data.test.ts and src/lib/logging.test.ts.
-  vi.spyOn(console, "log").mockImplementation(() => {});
-  vi.spyOn(console, "error").mockImplementation(() => {});
+  ({ dynamo } = installHousehold());
 });
 
 afterEach(() => {
-  setDocumentClientForTesting(undefined);
-  clearHouseholdEnvironment();
-  vi.restoreAllMocks();
+  teardownHousehold();
 });
 
 async function call(args: {
@@ -46,6 +42,7 @@ async function call(args: {
   readonly sub?: string;
   readonly body?: unknown;
   readonly rawBody?: string;
+  readonly pathParameters?: Readonly<Record<string, string>>;
 }) {
   const response = await dispatch(
     apiEvent({
@@ -54,6 +51,9 @@ async function call(args: {
       ...(args.sub === undefined ? {} : { sub: args.sub }),
       ...(args.body === undefined ? {} : { body: args.body }),
       ...(args.rawBody === undefined ? {} : { rawBody: args.rawBody }),
+      ...(args.pathParameters === undefined
+        ? {}
+        : { pathParameters: args.pathParameters }),
     }),
   );
   return {
@@ -112,8 +112,16 @@ describe("GET /me answers the acceptance criterion", () => {
 describe("every route needs an identity", () => {
   /* This service publishes NO unauthenticated route, so there is no exception
    * list to keep in step with the template. */
-  it("serves exactly one route in this build", () => {
-    expect([...ROUTE_KEYS]).toEqual(["GET /me"]);
+  it("serves the household, invite and membership routes and nothing else", () => {
+    expect([...ROUTE_KEYS]).toEqual([
+      "POST /",
+      "PATCH /",
+      "GET /me",
+      "POST /invites",
+      "DELETE /invites/{invite_id}",
+      "POST /invites/{invite_id}/accept",
+      "POST /invites/{invite_id}/decline",
+    ]);
   });
 
   /* The claim must look like a `sub` BEFORE a key is composed from it, and an
@@ -236,5 +244,85 @@ describe("the response is always JSON", () => {
 
     expect(response.status).toBe(200);
     expect(JSON.stringify(response.body)).not.toContain(HOUSEHOLD_ID);
+  });
+});
+
+describe("every declared route reaches its handler", () => {
+  /* The dispatcher's table and the template's events are asserted to agree in
+   * src/template-scaffold.test.ts; this proves each key actually calls something,
+   * so a route cannot be declared on both sides and still answer 404.
+   *
+   * Each case is driven to a REFUSAL that only its own handler can produce, which
+   * is what makes it evidence of wiring rather than of a shared error path. */
+  it.each([
+    ["POST", "/", undefined, { name: "Our home", display_name: "A" }, 403],
+    ["PATCH", "/", undefined, { name: "Our home" }, 403],
+    ["POST", "/invites", undefined, { email: "a@example.com" }, 403],
+  ] as const)(
+    "routes %s %s to a handler",
+    async (method, route, _pathParameters, body, status) => {
+      const response = await call({ route, method, sub: SUB_A, body });
+
+      expect(response.status).toBe(status);
+      expect(response.body).toHaveProperty("error");
+    },
+  );
+
+  /* The three invite-id routes share a path parameter, and the dispatcher has to
+   * read it under the NAME the template declares - otherwise the handler sees
+   * `undefined` and answers "malformed request" for a perfectly good id. */
+  it.each([
+    ["DELETE", "/invites/{invite_id}"],
+    ["POST", "/invites/{invite_id}/accept"],
+    ["POST", "/invites/{invite_id}/decline"],
+  ] as const)("reads the invite id of %s %s", async (method, route) => {
+    const valid = await call({
+      route,
+      method,
+      sub: SUB_A,
+      body: { display_name: "Sam" },
+      pathParameters: { invite_id: "2f2e2d2c-2b2a-4928-8726-252423222120" },
+    });
+    const missing = await call({
+      route,
+      method,
+      sub: SUB_A,
+      body: { display_name: "Sam" },
+    });
+
+    // A well-formed id gets past the dispatcher into the handler, which refuses
+    // for a household reason; a missing one is a malformed request.
+    expect(valid.status).not.toBe(400);
+    expect(missing.status).toBe(400);
+    expect(missing.body).not.toHaveProperty("error");
+  });
+
+  it("refuses an undeclared method on a declared path", async () => {
+    const response = await call({ route: "/invites", method: "GET", sub: SUB_A });
+
+    expect(response.status).toBe(404);
+    expect(response.body).not.toHaveProperty("error");
+  });
+
+  /* A base64 body is decoded before a handler reads it, so no handler has to know
+   * about the transport's encoding. */
+  it("decodes a base64-encoded body", async () => {
+    const response = await dispatch(
+      apiEvent({
+        route: "/",
+        method: "POST",
+        sub: SUB_A,
+        rawBody: Buffer.from(
+          JSON.stringify({ name: "Our home", display_name: "Alex" }),
+        ).toString("base64"),
+        isBase64Encoded: true,
+      }),
+    );
+
+    // Refused for the capability, which means the body parsed.
+    expect(response.statusCode).toBe(403);
+    expect(JSON.parse(response.body as string)).toMatchObject({
+      error: { code: "premium_required" },
+    });
   });
 });

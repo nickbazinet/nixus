@@ -3,14 +3,23 @@ import { describe, expect, it } from "vitest";
 import { HouseholdFailureError, isStated } from "./errors.ts";
 import {
   EXPIRES_AT_ATTRIBUTE,
+  billingEntitlementKey,
+  billingTableName,
+  cancelledConditionIndexes,
   householdEventKey,
   householdInviteKey,
   householdMemberKey,
   householdMetaKey,
   inviteeInviteKey,
+  inviteRateKey,
   isUuidShaped,
   membershipKey,
+  tableName,
 } from "./table.ts";
+import {
+  throttlingError,
+  transactionCanceledError,
+} from "./testing/fake-dynamo.ts";
 
 /*
  * HD-5's key layout, which this module is the sole composer of. The layout is
@@ -132,5 +141,84 @@ describe("a value that is not key-shaped never becomes a key", () => {
     expect(isUuidShaped("")).toBe(false);
     expect(isUuidShaped(`${SUB} `)).toBe(false);
     expect(isUuidShaped(`${SUB}/../other`)).toBe(false);
+  });
+});
+
+describe("the new keys of Story 36.4", () => {
+  /* The per-user, per-UTC-day invite counter. A DISTINCT namespace from `INVITE#`
+   * so nothing that classifies household records can mistake one for the other. */
+  it("composes the invite-rate counter under the user's own partition", () => {
+    expect(inviteRateKey(SUB, "2026-12-02")).toEqual({
+      pk: `USER#${SUB}`,
+      sk: "RATE#INVITE#2026-12-02",
+    });
+    expect(inviteRateKey(SUB, "2026-12-02").sk.startsWith("INVITE#")).toBe(
+      false,
+    );
+  });
+
+  it("refuses a day that is not YYYY-MM-DD", () => {
+    for (const day of ["2026-12", "02-12-2026", "2026-12-02T00:00:00Z", ""]) {
+      expect(JSON.stringify(failureOf(() => inviteRateKey(SUB, day)).failure)).toBe(
+        '{"reason":"unavailable"}',
+      );
+    }
+  });
+
+  /* billing AD-4's canonical read, composed HERE so there is still exactly one
+   * key composer in this service (api-bedrock's precedent). */
+  it("composes billing's entitlement key, which is not in this table", () => {
+    expect(billingEntitlementKey(SUB)).toEqual({
+      pk: `USER#${SUB}`,
+      sk: "ENTITLEMENT",
+    });
+  });
+
+  it("refuses an entitlement key for a claim that is not sub-shaped", () => {
+    expect(
+      JSON.stringify(failureOf(() => billingEntitlementKey("nope")).failure),
+    ).toBe('{"reason":"unauthorized"}');
+  });
+});
+
+describe("a cancelled transaction reports its reasons by position", () => {
+  /* The property every membership transaction depends on: DynamoDB reports
+   * `CancellationReasons` positionally against the submitted array, which is the
+   * only way to tell "already in a household" from "that household filled up". */
+  it("returns the indexes whose condition failed", () => {
+    expect(
+      cancelledConditionIndexes(
+        transactionCanceledError([
+          "None",
+          "ConditionalCheckFailed",
+          "None",
+          "ConditionalCheckFailed",
+        ]),
+      ),
+    ).toEqual([1, 3]);
+  });
+
+  it("returns an empty list for a cancellation with no reasons", () => {
+    const error = new Error("cancelled");
+    error.name = "TransactionCanceledException";
+    expect(cancelledConditionIndexes(error)).toEqual([]);
+  });
+
+  /* `null`, not `[]`, for anything that is NOT a cancellation: a caller must not
+   * read a throttle or a network failure as "your condition did not hold". */
+  it("returns null for an error that is not a cancellation", () => {
+    expect(cancelledConditionIndexes(throttlingError())).toBeNull();
+    expect(cancelledConditionIndexes(new Error("boom"))).toBeNull();
+    expect(cancelledConditionIndexes("not an error")).toBeNull();
+  });
+});
+
+describe("the table names come from the environment", () => {
+  it("refuses to compose a request with either name unset", () => {
+    delete process.env.HOUSEHOLD_TABLE_NAME;
+    delete process.env.BILLING_TABLE_NAME;
+
+    expect(() => tableName()).toThrow("HOUSEHOLD_TABLE_NAME");
+    expect(() => billingTableName()).toThrow("BILLING_TABLE_NAME");
   });
 });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   HOUSEHOLD_DEFAULT_MAX_MEMBERS,
   householdMemberFor,
@@ -6,15 +6,17 @@ import {
 } from "@nixus/shared";
 
 import { HouseholdFailureError } from "../lib/errors.ts";
-import { setDocumentClientForTesting } from "../lib/table.ts";
-import { FakeDynamo, throttlingError } from "../lib/testing/fake-dynamo.ts";
+import type { FakeDynamo } from "../lib/testing/fake-dynamo.ts";
+import { throttlingError } from "../lib/testing/fake-dynamo.ts";
+import {
+  installHousehold,
+  teardownHousehold,
+} from "../lib/testing/harness.ts";
 import {
   HOUSEHOLD_ID,
   OTHER_HOUSEHOLD_ID,
   SUB_A,
   SUB_B,
-  clearHouseholdEnvironment,
-  installHouseholdEnvironment,
   memberRecord,
   membershipRecord,
   metaRecord,
@@ -26,23 +28,21 @@ import { handleMe } from "./me.ts";
  * the cases that matter are the ones where it and the household partition
  * disagree - because that is the difference between an honest answer and a
  * membership claim built on a broken record.
+ *
+ * The pending-invite half of this route lives in
+ * src/lib/pending-invites.test.ts.
  */
 
 let dynamo: FakeDynamo;
 
 beforeEach(() => {
-  installHouseholdEnvironment();
-  dynamo = new FakeDynamo();
-  setDocumentClientForTesting(dynamo.asDocumentClient());
   // The anomaly lines this handler emits are asserted in
   // src/lib/logging.test.ts; here they are only noise.
-  vi.spyOn(console, "error").mockImplementation(() => {});
+  ({ dynamo } = installHousehold());
 });
 
 afterEach(() => {
-  setDocumentClientForTesting(undefined);
-  clearHouseholdEnvironment();
-  vi.restoreAllMocks();
+  teardownHousehold();
 });
 
 async function me(sub = SUB_A): Promise<HouseholdMe> {

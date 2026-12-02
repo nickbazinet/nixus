@@ -3,6 +3,17 @@ import { HOUSEHOLD_BODY_MAX_BYTES } from "@nixus/shared";
 
 import { handleMe } from "../handlers/me.ts";
 import {
+  handleCreateHousehold,
+  handleRenameHousehold,
+} from "../handlers/household.ts";
+import {
+  INVITE_ID_PATH_PARAMETER,
+  handleAcceptInvite,
+  handleCreateInvite,
+  handleDeclineInvite,
+  handleRevokeInvite,
+} from "../handlers/invites.ts";
+import {
   HouseholdFailureError,
   errorBodyFor,
   failUnstated,
@@ -20,8 +31,8 @@ import { isUuidShaped } from "../lib/table.ts";
  * per route.
  *
  * The custom domain's API mapping strips the `v1/household` base path, so the
- * REST resources are `/me` and - as later stories add them - `/`, `/invites`,
- * `/credentials`.
+ * REST resources are `/`, `/me`, `/invites` and `/invites/{invite_id}/...` - and
+ * `/credentials` when Story 36.5 adds it.
  *
  * EVERY route requires an identity. Unlike billing, this service publishes no
  * unauthenticated route at all and has no list of exceptions to keep in step with
@@ -32,7 +43,12 @@ import { isUuidShaped } from "../lib/table.ts";
 
 const JSON_CONTENT_TYPE = "application/json";
 
+export const ROOT_ROUTE = "/";
 export const ME_ROUTE = "/me";
+export const INVITES_ROUTE = "/invites";
+export const INVITE_ROUTE = `/invites/{${INVITE_ID_PATH_PARAMETER}}`;
+export const INVITE_ACCEPT_ROUTE = `${INVITE_ROUTE}/accept`;
+export const INVITE_DECLINE_ROUTE = `${INVITE_ROUTE}/decline`;
 
 /**
  * The CLOSED set of routes this build serves. A request for anything else is an
@@ -40,7 +56,15 @@ export const ME_ROUTE = "/me";
  * API Gateway answers an undeclared route itself, so reaching it means the
  * template and this table disagree.
  */
-export const ROUTE_KEYS: readonly string[] = [`GET ${ME_ROUTE}`];
+export const ROUTE_KEYS: readonly string[] = [
+  `POST ${ROOT_ROUTE}`,
+  `PATCH ${ROOT_ROUTE}`,
+  `GET ${ME_ROUTE}`,
+  `POST ${INVITES_ROUTE}`,
+  `DELETE ${INVITE_ROUTE}`,
+  `POST ${INVITE_ACCEPT_ROUTE}`,
+  `POST ${INVITE_DECLINE_ROUTE}`,
+];
 
 interface RouteOutcome {
   readonly status: number;
@@ -62,8 +86,7 @@ function subFromAuthorizer(event: APIGatewayProxyEvent): string | undefined {
 }
 
 /**
- * The request-body bound, as the only thing this build does with a body: no
- * household route takes one yet, and the ceiling has to hold anyway.
+ * The request-body bound.
  *
  * Checked on BYTES, not characters: a body of multi-byte characters is larger
  * than its length suggests. The closed union has no payload member, so an
@@ -82,6 +105,17 @@ function assertBodyWithinBound(event: APIGatewayProxyEvent): void {
   }
 }
 
+/**
+ * The body as the handlers read it: decoded if the gateway base64-encoded it, so
+ * no handler has to know about the transport's encoding.
+ */
+function bodyOf(event: APIGatewayProxyEvent): string | null {
+  if (event.body === null || event.body === undefined) return null;
+  return event.isBase64Encoded
+    ? Buffer.from(event.body, "base64").toString("utf8")
+    : event.body;
+}
+
 function ok(payload: unknown): RouteOutcome {
   // `undefined` would serialize to an empty body; every success body is JSON.
   return { status: 200, body: JSON.stringify(payload ?? null) };
@@ -91,14 +125,33 @@ async function runRoute(args: {
   readonly routeKey: string;
   readonly sub: string;
   readonly requestId: string;
+  readonly body: string | null;
+  readonly inviteId: string | undefined;
 }): Promise<RouteOutcome> {
-  const { routeKey, sub, requestId } = args;
+  const { routeKey, sub, requestId, body, inviteId } = args;
 
-  if (routeKey === `GET ${ME_ROUTE}`) {
-    return ok(await handleMe({ sub, requestId }));
+  // One success status for every route, deliberately. A `201` on create and a
+  // `204` on delete would give the desktop three success shapes to branch on for
+  // no information it does not already have in the body - and every route here
+  // answers `HouseholdMe` or `Invite`, never nothing.
+  switch (routeKey) {
+    case `GET ${ME_ROUTE}`:
+      return ok(await handleMe({ sub, requestId }));
+    case `POST ${ROOT_ROUTE}`:
+      return ok(await handleCreateHousehold({ sub, requestId, body }));
+    case `PATCH ${ROOT_ROUTE}`:
+      return ok(await handleRenameHousehold({ sub, requestId, body }));
+    case `POST ${INVITES_ROUTE}`:
+      return ok(await handleCreateInvite({ sub, requestId, body }));
+    case `DELETE ${INVITE_ROUTE}`:
+      return ok(await handleRevokeInvite({ sub, requestId, inviteId }));
+    case `POST ${INVITE_ACCEPT_ROUTE}`:
+      return ok(await handleAcceptInvite({ sub, requestId, inviteId, body }));
+    case `POST ${INVITE_DECLINE_ROUTE}`:
+      return ok(await handleDeclineInvite({ sub, requestId, inviteId }));
+    default:
+      failUnstated("unknown_route");
   }
-
-  failUnstated("unknown_route");
 }
 
 export async function dispatch(
@@ -122,7 +175,13 @@ export async function dispatch(
     // Checked even on a route that takes no body, so an oversize request is
     // refused before a handler runs rather than after it has read storage.
     assertBodyWithinBound(event);
-    outcome = await runRoute({ routeKey, sub, requestId });
+    outcome = await runRoute({
+      routeKey,
+      sub,
+      requestId,
+      body: bodyOf(event),
+      inviteId: event.pathParameters?.[INVITE_ID_PATH_PARAMETER] ?? undefined,
+    });
   } catch (error) {
     failure = failureFromUnknown(error);
     // Only a throw the service did NOT classify itself gets the second line. A

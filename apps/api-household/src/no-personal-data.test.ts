@@ -1,15 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { dispatch } from "./functions/api.ts";
-import { setDocumentClientForTesting } from "./lib/table.ts";
-import { FakeDynamo } from "./lib/testing/fake-dynamo.ts";
+import type { FakeCognito } from "./lib/testing/fake-aws.ts";
+import type { FakeDynamo } from "./lib/testing/fake-dynamo.ts";
+import {
+  installHousehold,
+  teardownHousehold,
+} from "./lib/testing/harness.ts";
 import {
   HOUSEHOLD_ID,
+  INVITE_ID,
   SUB_A,
   SUB_B,
+  SUB_C,
   apiEvent,
-  clearHouseholdEnvironment,
-  installHouseholdEnvironment,
+  entitlementRecord,
   memberRecord,
   membershipRecord,
   metaRecord,
@@ -31,32 +36,24 @@ const DISTINCTIVE = {
   householdName: "Zyxwvut Manor",
   displayNameA: "Qqwerpy",
   displayNameB: "Blorptash",
+  inviteeEmail: "grimbloop@zyxwvut.example",
 } as const;
 
 let dynamo: FakeDynamo;
+let cognito: FakeCognito;
 let captured: string[];
 
 beforeEach(() => {
-  installHouseholdEnvironment();
-  dynamo = new FakeDynamo();
-  setDocumentClientForTesting(dynamo.asDocumentClient());
-
-  captured = [];
-  const capture = (...args: unknown[]) => {
-    captured.push(args.map((arg) => String(arg)).join(" "));
-  };
-  vi.spyOn(console, "log").mockImplementation(capture);
-  vi.spyOn(console, "error").mockImplementation(capture);
+  ({ dynamo, cognito, logs: captured } = installHousehold());
 });
 
 afterEach(() => {
-  setDocumentClientForTesting(undefined);
-  clearHouseholdEnvironment();
-  vi.restoreAllMocks();
+  teardownHousehold();
 });
 
 function seedHousehold(): void {
   dynamo
+    .seed(entitlementRecord({ sub: SUB_A }))
     .seed(membershipRecord({ sub: SUB_A }))
     .seed(metaRecord({ name: DISTINCTIVE.householdName }))
     .seed(
@@ -71,11 +68,23 @@ function seedHousehold(): void {
     );
 }
 
+function seedSoloHousehold(): void {
+  dynamo
+    .seed(entitlementRecord({ sub: SUB_A }))
+    .seed(membershipRecord({ sub: SUB_A }))
+    .seed(metaRecord({ name: DISTINCTIVE.householdName }))
+    .seed(
+      memberRecord({ memberSub: SUB_A, displayName: DISTINCTIVE.displayNameA }),
+    );
+}
+
 async function run(args: {
   readonly route?: string;
   readonly method?: string;
   readonly sub?: string;
   readonly rawBody?: string;
+  readonly body?: unknown;
+  readonly pathParameters?: Readonly<Record<string, string>>;
 }): Promise<string> {
   const response = await dispatch(
     apiEvent({
@@ -83,6 +92,10 @@ async function run(args: {
       method: args.method ?? "GET",
       ...(args.sub === undefined ? {} : { sub: args.sub }),
       ...(args.rawBody === undefined ? {} : { rawBody: args.rawBody }),
+      ...(args.body === undefined ? {} : { body: args.body }),
+      ...(args.pathParameters === undefined
+        ? {}
+        : { pathParameters: args.pathParameters }),
     }),
   );
   return response.body as string;
@@ -99,6 +112,7 @@ function assertNothingReadableLeaked(): void {
   expect(haystack).not.toContain("MEMBER#");
   expect(haystack).not.toContain("USER#");
   expect(haystack).not.toContain("MEMBERSHIP");
+  expect(haystack).not.toContain("INVITEE#");
 }
 
 describe("a successful membership read logs nothing readable", () => {
@@ -225,5 +239,84 @@ describe("a refusal echoes nothing it was given", () => {
       "sub",
     ]);
     expect(anomaly!.anomaly).toBe("dangling_membership");
+  });
+});
+
+describe("an email address never reaches a log line or a response", () => {
+  /* The one value NFR-5 names explicitly, on the one route that is given one.
+   * Neither the submitted address, nor its normalised form, nor its HMAC may
+   * appear anywhere - and the created invite's own body carries `email: null`,
+   * because no address is stored at all. */
+  it("creates an invite without echoing or logging the address", async () => {
+    seedSoloHousehold();
+
+    const body = await run({
+      route: "/invites",
+      method: "POST",
+      sub: SUB_A,
+      body: { email: `  ${DISTINCTIVE.inviteeEmail.toUpperCase()}  ` },
+    });
+    const invite = JSON.parse(body) as Record<string, unknown>;
+
+    expect(invite.email).toBeNull();
+    expect(body.toLowerCase()).not.toContain("grimbloop");
+    assertNothingReadableLeaked();
+    expect(captured.join("\n").toLowerCase()).not.toContain("grimbloop");
+  });
+
+  /* The HMAC is as sensitive as the address for log purposes: it is a stable
+   * identifier for one person across every household they are invited to. */
+  it("never logs or returns the stored hash of the address", async () => {
+    seedSoloHousehold();
+
+    await run({
+      route: "/invites",
+      method: "POST",
+      sub: SUB_A,
+      body: { email: DISTINCTIVE.inviteeEmail },
+    });
+
+    const stored = dynamo
+      .snapshot()
+      .map((item) => item.invitee_email_hmac)
+      .find((value): value is string => typeof value === "string");
+
+    expect(stored).toMatch(/^[0-9a-f]{64}$/);
+    expect(captured.join("\n")).not.toContain(stored!);
+  });
+
+  /* An invitee's own refusal path. The invite id is on the HD-12 forbidden list
+   * for logging, so even the identifier the caller supplied stays out. */
+  it("never logs an invite id, even one the caller supplied", async () => {
+    cognito.withVerifiedEmail(SUB_C, DISTINCTIVE.inviteeEmail);
+
+    await run({
+      route: "/invites/{invite_id}/decline",
+      method: "POST",
+      sub: SUB_C,
+      pathParameters: { invite_id: INVITE_ID },
+    });
+
+    expect(captured.join("\n")).not.toContain(INVITE_ID);
+  });
+
+  /* The best-effort invite lookup (NFR-8) has to leave a trace, and the trace has
+   * to be a closed name - not the Cognito error, which can carry an address. */
+  it("records a failed invite lookup as an anomaly with no free text", async () => {
+    cognito.failWith(new Error(`no such user ${DISTINCTIVE.inviteeEmail}`));
+
+    const body = await run({ sub: SUB_C });
+
+    expect(JSON.parse(body)).toEqual({
+      membership: null,
+      pending_invites: [],
+    });
+    const anomaly = captured
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((line) => line.event === "household_anomaly");
+
+    expect(anomaly?.anomaly).toBe("invite_lookup_unavailable");
+    expect(captured.join("\n")).not.toContain("grimbloop");
+    expect(captured.join("\n")).not.toContain("no such user");
   });
 });

@@ -307,7 +307,7 @@ development_status:
   36-1-record-the-household-scope-change-and-provision: done
   36-2-household-wire-contract-and-error-envelope: done
   36-3-household-service-stack-and-who-am-i-in-a-househ: done
-  36-4-create-a-household-and-manage-invitations-servic: backlog
+  36-4-create-a-household-and-manage-invitations-servic: done
   36-5-brokered-household-storage-credentials-and-isola: backlog
   36-6-sync-scope-one-engine-two-kinds-of-mailbox: backlog
   36-7-household-scope-merge-rules-attribution-and-read: backlog
