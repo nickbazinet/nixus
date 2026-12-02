@@ -202,6 +202,57 @@ by inventing a capability name in Stripe metadata that the union does not
 already contain. A name the union does not recognise is dropped and logged;
 it never reaches an entitlement.
 
+### Verifying a capability a release depends on
+
+A capability may be **granted before any code consumes it** (§4.1 of the billing
+investigation permits exactly this, and `household_net_worth` was reserved that
+way). The consequence is that the grant has to be verified from the **live
+catalog** before the feature that reads it ships — a capability nothing consumed
+yet is a capability nobody noticed was missing from a tier.
+
+The authority is Stripe, not this repository. The committed fixture
+`apps/api-billing/scripts/stripe-sandbox-setup.ts` sets
+`nixus_capabilities` for all five Prices, and `src/lib/catalog.test.ts` proves
+the parser reads them — neither says anything about what the live Products carry
+today. Read the deployed catalog instead; `GET /plans` is public, needs no
+credential, and returns what the authority actually resolved:
+
+```bash
+set -euo pipefail
+: "${BILLING_API_ENDPOINT:?set BILLING_API_ENDPOINT, e.g. read from the stack output ApiEndpoint}"
+: "${REQUIRED_CAPABILITY:?set REQUIRED_CAPABILITY to the capability the release depends on}"
+
+curl -sS "${BILLING_API_ENDPOINT}/plans" \
+  | python3 -c '
+import json, os, sys
+required = os.environ["REQUIRED_CAPABILITY"]
+plans = json.load(sys.stdin)["plans"]
+missing = [p["lookup_key"] for p in plans if required not in p["capabilities"]]
+for p in plans:
+    print(p["tier"], p["lookup_key"], sorted(p["capabilities"]))
+print()
+print("MISSING" if missing else "OK", required, missing or "")
+sys.exit(1 if missing else 0)
+'
+```
+
+**`household_net_worth` must be listed by every paid tier — Classic and Advance,
+monthly, yearly and the Advance trial Price.** It gates the whole household
+feature, not only a net-worth view: forming a household, the co-owned ledger, the
+shared budget and the brokered storage credentials all read it, on the device and
+again server-side in the household broker. A tier missing it refuses a paying
+member with `premium_required`, which they cannot self-diagnose.
+
+If a tier is missing it, the fix is **Dashboard-only and needs no deploy**: add
+the name to that Product's `nixus_capabilities` metadata (comma-separated,
+alongside the ones already there — the field is replaced, not merged), then
+re-run the check above. Entitlements converge on the subscriber's next webhook
+event; an existing subscriber who needs it sooner is served by the admin override
+(§5).
+
+Record the date and result of the check in the household runbook's Phase 0 table:
+`docs/runbooks/household-operations.md` §1.
+
 ---
 
 ## 3b. Free trials

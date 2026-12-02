@@ -15,7 +15,7 @@ Orchestrator: lead engineer. Builders append ONLY to "Decisions & conflicts" (`p
 
 | id | title | status | commit |
 |---|---|---|---|
-| 36.1 | Record the household scope change and provision prerequisites | done | |
+| 36.1 | Record the household scope change and provision prerequisites | done | e6e73b2 (+ billing runbook) |
 | 36.2 | Household wire contract and error envelope | todo | |
 | 36.3 | Household service stack and "who am I in a household" | todo | |
 | 36.4 | Create a household and manage invitations (service) | todo | |
