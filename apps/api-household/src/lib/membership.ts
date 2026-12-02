@@ -233,13 +233,25 @@ export function occupiedSlots(
   snapshot: HouseholdSnapshot,
   options: { readonly excludingInviteId?: string } = {},
 ): number {
-  const live = snapshot.members.filter(
-    (member) => member.status !== "removed",
-  ).length;
   const pending = snapshot.pendingInvites.filter(
     (invite) => invite.inviteId !== options.excludingInviteId,
   ).length;
-  return live + pending;
+  return liveMemberCount(snapshot) + pending;
+}
+
+/**
+ * Members who hold a slot: everyone but the `removed` tombstones HD-9 keeps for
+ * audit.
+ *
+ * This - NOT `occupiedSlots` - is what an ACCEPT is refused against. A pending
+ * invite reserves a slot against the creation of ANOTHER invite (FR-8), but it
+ * cannot stand in the way of somebody accepting one: counting it would let a
+ * second outstanding invitation block the first invitee for ever, and the
+ * household would be permanently unjoinable by anyone.
+ */
+export function liveMemberCount(snapshot: HouseholdSnapshot): number {
+  return snapshot.members.filter((member) => member.status !== "removed")
+    .length;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -481,7 +493,11 @@ export async function failFromHouseholdConflict(args: {
   const snapshot = await readHouseholdSnapshot(args.context, args.instant);
 
   if (args.intent === "accept") {
-    if (callerMember(snapshot, args.context.sub) !== undefined) {
+    const caller = callerMember(snapshot, args.context.sub);
+    // A `removed` tombstone is NOT a membership: it is kept for audit (HD-9) and
+    // the rejoin path overwrites it, so reporting it as `already_in_household`
+    // would tell a returning invitee something false.
+    if (caller !== undefined && caller.status !== "removed") {
       fail("already_in_household");
     }
     const taken = occupiedSlots(snapshot, {

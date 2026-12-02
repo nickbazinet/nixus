@@ -397,6 +397,25 @@ describe("FR-7's rate limit: 10 invite creations per user per day", () => {
     expect(typeof counter?.expires_at).toBe("number");
   });
 
+  /* REVIEW FINDING (36.4). The counter's window is ONE UTC day, so it decides
+   * nothing after that day; it carried the INVITE's 7-day expiry, which kept a
+   * per-user-per-day row alive for a week after it stopped mattering. */
+  it("expires the day's counter days after its window, not with the invite", async () => {
+    seedSingleMemberHousehold();
+
+    const created = await invite();
+
+    const counter = dynamo
+      .snapshot()
+      .find((item) => String(item.sk).startsWith("RATE#INVITE#"));
+    const day = 24 * 60 * 60;
+    expect(counter?.expires_at).toBe(Math.floor(TEST_NOW_MS / 1000) + 2 * day);
+    // And strictly shorter than the invite it was charged for.
+    expect(counter?.expires_at as number).toBeLessThan(
+      Math.floor(Date.parse(created.expires_at) / 1000),
+    );
+  });
+
   /* The limit is per UTC DAY: yesterday's exhausted counter must not refuse
    * today's first invite. */
   it("is bucketed by UTC day, so a new day starts fresh", async () => {
@@ -705,6 +724,55 @@ describe("an invitee accepts", () => {
     expect(await failureOf(() => accept())).toEqual({
       code: "already_in_household",
     });
+  });
+
+  /* REVIEW FINDING (36.4). The `META` guard pins `max_members` against change -
+   * it does NOT compare the member count to it. Without an explicit check an
+   * invite that outlived its household's filling up would be accepted and the
+   * household would end up over its cap with no transaction ever cancelled. */
+  it("refuses an accept that would put the household over max_members", async () => {
+    await seedPendingInviteFor(SUB_C);
+    // Both slots are already taken by live members; the invite is a third party.
+    dynamo.seed(
+      memberRecord({
+        memberSub: SUB_B,
+        displayName: "Sam",
+        joinedAt: "2026-12-01T11:00:00.000Z",
+      }),
+    );
+
+    expect(await failureOf(() => accept({ sub: SUB_C }))).toEqual({
+      code: "household_full",
+    });
+    expect(dynamo.transactions).toHaveLength(0);
+    expect(storedMembers()).toHaveLength(2);
+  });
+
+  /* REVIEW FINDING (36.4). A `removed` tombstone must not make a household
+   * unrejoinable: `attribute_not_exists(pk)` alone cancelled on it, and the
+   * cancellation was reported as `already_in_household` - which is false,
+   * because the pointer that claim describes was deleted on removal. */
+  it("lets a removed member rejoin, overwriting their tombstone", async () => {
+    await seedPendingInviteFor(SUB_B);
+    dynamo.seed(
+      memberRecord({
+        memberSub: SUB_B,
+        displayName: "Sam",
+        status: "removed",
+        removedAt: "2026-12-01T12:00:00.000Z",
+        removalReason: "left",
+      }),
+    );
+
+    const me = await accept({ displayName: "Sam again" });
+
+    expect(me.membership!.member_sub).toBe(SUB_B);
+    const rejoined = me.membership!.members.find(
+      (member) => member.member_sub === SUB_B,
+    );
+    expect(rejoined?.status).toBe("active");
+    expect(rejoined?.display_name).toBe("Sam again");
+    expect(rejoined?.removed_at).toBeNull();
   });
 });
 

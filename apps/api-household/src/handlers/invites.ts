@@ -6,7 +6,11 @@ import {
 } from "@nixus/shared";
 
 import { parseAcceptInviteBody, parseCreateInviteBody } from "../lib/body.ts";
-import { requestInstant, type RequestInstant } from "../lib/clock.ts";
+import {
+  epochSecondsAfterDays,
+  requestInstant,
+  type RequestInstant,
+} from "../lib/clock.ts";
 import { verifiedEmailForSub } from "../lib/cognito.ts";
 import { requireHouseholdCapability } from "../lib/entitlement.ts";
 import { fail, failUnstated } from "../lib/errors.ts";
@@ -14,7 +18,7 @@ import { hashInviteEmail, inviteEmailHashesMatch } from "../lib/invite-email.ts"
 import {
   failFromHouseholdConflict,
   hasRoomForAnotherInvite,
-  inviteExpiry,
+  liveMemberCount,
   membershipWire,
   metaGuardAndBump,
   newEventRecord,
@@ -68,9 +72,22 @@ import { handleMe } from "./me.ts";
 /** `/invites/{invite_id}` - the one path parameter this service declares. */
 export const INVITE_ID_PATH_PARAMETER = "invite_id";
 
-const ACCEPT_MEMBER_ITEM_INDEX = 0;
+// POSITIONAL indexes into the accept transaction below. The `MEMBER#` item is
+// index 0 and is deliberately NOT named here: its cancellation carries no
+// meaning a caller can act on (see the catch block).
 const ACCEPT_MEMBERSHIP_ITEM_INDEX = 1;
 const INVITE_RATE_ITEM_INDEX = 2;
+
+/**
+ * How long the per-user daily invite counter survives.
+ *
+ * Deliberately NOT the invite's own 7-day expiry: the counter's window is ONE
+ * UTC day, so after that day it decides nothing. Two days rather than one gives
+ * the row a full day of slack for clock skew and for DynamoDB's "within a few
+ * days" TTL sweep, while keeping a per-user-per-day row from outliving its
+ * meaning by a week.
+ */
+const INVITE_RATE_COUNTER_TTL_DAYS = 2;
 
 /**
  * `POST /v1/household/invites`.
@@ -208,7 +225,10 @@ function inviteRateLimitItem(args: {
       ExpressionAttributeValues: {
         ":one": 1,
         ":limit": HOUSEHOLD_INVITE_CREATIONS_PER_USER_PER_DAY,
-        ":expires_at": inviteExpiry(args.instant),
+        ":expires_at": epochSecondsAfterDays(
+          args.instant,
+          INVITE_RATE_COUNTER_TTL_DAYS,
+        ),
       },
     },
   };
@@ -255,9 +275,20 @@ export async function handleAcceptInvite(args: {
   const context: RecordContext = { requestId, sub, householdId };
   const snapshot = await readHouseholdSnapshot(context, instant);
 
-  // Read BEFORE the transaction only to produce the honest refusal; the
-  // transaction's own `META` guard is what actually enforces the cap.
+  // Read BEFORE the transaction to produce an honest refusal; the transaction's
+  // own `META` guard is what makes the decision atomic, by cancelling if the
+  // household changed between this read and the write.
   if (snapshot.household.status !== "active") fail("household_read_only");
+
+  // FR-8's cap, checked against the very snapshot whose `version` the
+  // transaction below pins. The `META` guard alone does NOT enforce it: it
+  // pins `max_members` against change, not the member count against the cap -
+  // so without this an invite that outlived its household's filling up would be
+  // accepted and the household would end up over its cap with no transaction
+  // ever cancelled. LIVE MEMBERS, not `occupiedSlots`: see `liveMemberCount`.
+  if (liveMemberCount(snapshot) >= snapshot.household.max_members) {
+    fail("household_full");
+  }
 
   try {
     await transactWrite([
@@ -270,7 +301,16 @@ export async function handleAcceptInvite(args: {
             displayName,
             instant,
           }),
-          ConditionExpression: "attribute_not_exists(pk)",
+          // A `removed` tombstone is kept for audit (HD-9) and must not make a
+          // household unrejoinable: `attribute_not_exists` alone would cancel
+          // here for anyone who ever left, and the cancellation would be
+          // reported as `already_in_household` - which is false, since the
+          // pointer that statement describes was deleted on removal. Overwriting
+          // the tombstone is the rejoin.
+          ConditionExpression:
+            "attribute_not_exists(pk) OR #status = :removed",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: { ":removed": "removed" },
         },
       },
       {
@@ -318,13 +358,12 @@ export async function handleAcceptInvite(args: {
     const cancelled = cancelledConditionIndexes(error);
     if (cancelled === null) throw error;
 
-    // POSITIONAL, against the array above. A `MEMBER#` or pointer that already
-    // exists is this account already being in a household - including this one,
-    // which is what a double-submitted accept looks like.
-    if (
-      cancelled.includes(ACCEPT_MEMBER_ITEM_INDEX) ||
-      cancelled.includes(ACCEPT_MEMBERSHIP_ITEM_INDEX)
-    ) {
+    // POSITIONAL, against the array above. ONLY the `USER#<sub>/MEMBERSHIP`
+    // pointer means this account already belongs to a household: it is deleted
+    // on removal, so its presence is a live membership. The `MEMBER#` item
+    // cannot report that - its condition now admits a `removed` tombstone, so a
+    // cancellation there is a genuine race, not a membership.
+    if (cancelled.includes(ACCEPT_MEMBERSHIP_ITEM_INDEX)) {
       fail("already_in_household");
     }
     // Everything else - the invite vanishing, or the household changing under
