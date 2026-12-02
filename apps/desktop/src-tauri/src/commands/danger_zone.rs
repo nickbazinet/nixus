@@ -47,6 +47,12 @@ use crate::profile_store;
 /// confirmation copy says so (AD-16, owned by Epic G).
 #[tauri::command(rename_all = "snake_case")]
 pub async fn delete_all_data(app: AppHandle, state: State<'_, DbState>) -> Result<(), AppError> {
+    // FR-9, and FIRST — before sync is stopped and before anything is read: a wipe on a household
+    // dataset would delete the other member's ledger from under them, and this is one person
+    // pressing a button about their own data. Refused here rather than hidden in the UI, because
+    // the command is reachable whatever the UI shows.
+    crate::commands::household::refuse_on_active_household(&app, "Deleting everything")?;
+
     crate::commands::sync::disable_and_stop(&app).await;
 
     let active_dataset_id;

@@ -203,6 +203,9 @@ pub fn run() {
             // state panics. It also means the default dataset's actor is started by the
             // same path every later switch uses, with no startup-only variant.
             app.manage(commands::sync::SyncSupervisor::default());
+            // One claim ledger for the whole process, so the two commands that schedule household
+            // transfers and the sign-in discovery cannot duplicate one (FR-3, FR-5, FR-10).
+            app.manage(household::lifecycle::shared_ledger());
 
             // Depends on bootstrap_registry above: select_dataset_now reads the
             // registry via load_registry, which never creates datasets.json.
@@ -381,6 +384,12 @@ pub fn run() {
             commands::backup::export_backup,
             commands::backup::import_backup,
             commands::danger_zone::delete_all_data,
+            commands::household::household_status,
+            commands::household::household_create,
+            commands::household::household_invite,
+            commands::household::household_revoke_invite,
+            commands::household::household_accept,
+            commands::household::household_decline,
             commands::spending_trends::get_spending_trends,
             commands::spending_trends::generate_trends_insight,
             commands::yearly_summary::get_yearly_summary,

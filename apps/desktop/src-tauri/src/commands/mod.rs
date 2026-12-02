@@ -15,6 +15,7 @@ pub mod datasets;
 pub mod expense;
 pub mod financial_health;
 pub mod home;
+pub mod household;
 pub mod import;
 pub mod income;
 pub mod maintenance;

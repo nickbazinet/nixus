@@ -555,6 +555,73 @@ fn provision_dataset(
     Ok(dataset)
 }
 
+/// Story 36.8's household branch: the local dataset for `household_id`, created the first time
+/// this member's computer learns about the household and reopened on every later launch.
+///
+/// Keyed on `(household_id, cognito_sub)` and NOT on the subject alone: a household dataset
+/// belongs to one household AND to the member who opened it, so a second account signing in on
+/// the same computer never finds this entry (`authorize_selection` refuses it anyway, this keeps
+/// discovery from reusing it in the first place).
+///
+/// The whole find-or-create runs under `REGISTRY_LOCK`, so the sign-in discovery of FR-10 and an
+/// interactive `household_accept` racing on the same household cannot both conclude "none exists"
+/// and mint two datasets for one mailbox. Returns `(dataset, created)` because the caller has to
+/// know whether to bootstrap: an existing dataset already holds the shared ledger.
+#[allow(dead_code)] // First caller: Story 36.8's `commands/household.rs`.
+pub(crate) fn find_or_create_household_dataset_at(
+    root: &Path,
+    household_id: &str,
+    sub: &str,
+    label: &str,
+) -> Result<(Dataset, bool), AppError> {
+    let _guard = REGISTRY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let entries = read_registry_for_update(&registry_path(root))?;
+
+    if let Some(existing) = household_entry_for(&entries, household_id, sub) {
+        return Ok((existing.clone(), false));
+    }
+
+    let dataset = Dataset {
+        id: new_dataset_id(),
+        label: label.to_string(),
+        kind: DatasetKind::Household {
+            household_id: household_id.to_string(),
+        },
+        cognito_sub: Some(sub.to_string()),
+        linked_from: None,
+        is_default: false,
+        created_at: Utc::now().to_rfc3339(),
+    };
+
+    provision_dataset(root, entries, dataset, |_| Ok(())).map(|dataset| (dataset, true))
+}
+
+/// This member's dataset for one household, if this computer already has it.
+///
+/// Most-recently-created wins, the same deterministic tie-break `most_recent_for_sub` uses: two
+/// entries for one household can only come from a hand-edited registry, and an error there would
+/// leave the member unable to open their own ledger.
+#[allow(dead_code)] // First caller: Story 36.8's `commands/household.rs`.
+pub(crate) fn household_entry_for<'a>(
+    entries: &'a [Dataset],
+    household_id: &str,
+    sub: &str,
+) -> Option<&'a Dataset> {
+    entries
+        .iter()
+        .filter(|entry| is_valid_dataset_id(&entry.id))
+        .filter(|entry| entry.kind.household_id() == Some(household_id))
+        .filter(|entry| entry.cognito_sub.as_deref() == Some(sub))
+        .max_by_key(|entry| {
+            chrono::DateTime::parse_from_rfc3339(&entry.created_at)
+                .map(|at| at.timestamp_millis())
+                .unwrap_or(i64::MIN)
+        })
+}
+
 /// Story 35.2's Login branch: the cloud-linked dataset for `sub`, created the
 /// first time and reopened on every later sign-in.
 ///
@@ -1236,6 +1303,116 @@ mod tests {
 
         let entries = load_registry_entries(&registry_path(root.path())).expect("load succeeds");
         assert_eq!(entries[0].kind, DatasetKind::CloudLinked);
+    }
+
+    /// AC: the registry change is ADDITIVE and backward-compatible. Both halves are asserted on
+    /// the same file: a shipped version's two kinds still read exactly as they always did, and the
+    /// new one round-trips beside them under a shape no older build can produce — so a downgrade
+    /// SKIPS the household entry (the reader drops what it cannot parse) instead of mistaking it
+    /// for a personal profile it would start account sync for.
+    #[test]
+    fn a_household_kind_round_trips_beside_the_two_kinds_that_already_shipped() {
+        let dir = TempDir::new().expect("temp dir");
+        write_registry(
+            dir.path(),
+            r#"[
+  {"id":"default","label":"Default","kind":"local","cognito_sub":null,"linked_from":null,"is_default":true,"created_at":"2026-01-01T00:00:00+00:00"},
+  {"id":"cloud-1","label":"me@example.com","kind":"cloud-linked","cognito_sub":"sub-1","linked_from":null,"is_default":false,"created_at":"2026-01-02T00:00:00+00:00"},
+  {"id":"household-1","label":"Our place","kind":{"household":{"household_id":"hh-1"}},"cognito_sub":"sub-1","linked_from":null,"is_default":false,"created_at":"2026-01-03T00:00:00+00:00"}
+]"#,
+        );
+
+        let entries =
+            load_registry_entries(&registry_path(dir.path())).expect("the registry reads");
+
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].kind, DatasetKind::Local);
+        assert_eq!(entries[1].kind, DatasetKind::CloudLinked);
+        assert_eq!(entries[2].kind.household_id(), Some("hh-1"));
+        assert_eq!(entries[0].kind.household_id(), None);
+        assert_eq!(entries[1].kind.household_id(), None);
+
+        // The serialized form is the FILE FORMAT, so the exact spelling is part of the contract:
+        // a renamed variant or field must fail here rather than quietly change every registry.
+        assert_eq!(
+            serde_json::to_string(&entries[2].kind).expect("the kind serializes"),
+            r#"{"household":{"household_id":"hh-1"}}"#
+        );
+    }
+
+    /// One household is ONE dataset per member on this computer, and the entry records both the
+    /// household and the member — so a second account signing in on the same machine never finds
+    /// it (FR-10's discovery must not reuse another person's ledger).
+    #[test]
+    fn a_household_dataset_is_found_again_for_its_own_member_and_never_for_another() {
+        let root = bootstrapped_root();
+
+        let (first, created) =
+            find_or_create_household_dataset_at(root.path(), "hh-1", "sub-1", "Our place")
+                .expect("the dataset is created");
+        assert!(created);
+        assert_eq!(first.kind.household_id(), Some("hh-1"));
+        assert!(first.label == "Our place" && !first.is_default);
+
+        let (again, created_again) =
+            find_or_create_household_dataset_at(root.path(), "hh-1", "sub-1", "Our place")
+                .expect("the dataset is reopened");
+        assert_eq!(again.id, first.id);
+        assert!(!created_again, "a second call creates nothing");
+
+        let (other_member, _) =
+            find_or_create_household_dataset_at(root.path(), "hh-1", "sub-2", "Our place")
+                .expect("another account gets its own");
+        assert_ne!(other_member.id, first.id);
+
+        let (other_household, _) =
+            find_or_create_household_dataset_at(root.path(), "hh-2", "sub-1", "Cottage")
+                .expect("another household gets its own");
+        assert_ne!(other_household.id, first.id);
+
+        let recorded = recorded(root.path());
+        assert_eq!(
+            household_entry_for(&recorded, "hh-1", "sub-1").map(|entry| entry.id.clone()),
+            Some(first.id.clone())
+        );
+        assert_eq!(household_entry_for(&recorded, "hh-3", "sub-1"), None);
+    }
+
+    /// A household dataset must never be reopened as the signed-in person's PERSONAL profile: it
+    /// carries their subject, so a `most_recent_for_sub` that did not filter on kind would hand
+    /// the shared ledger to the next sign-in.
+    #[test]
+    fn a_household_dataset_is_never_matched_as_the_accounts_personal_profile() {
+        let root = bootstrapped_root();
+        find_or_create_household_dataset_at(root.path(), "hh-1", "sub-1", "Our place")
+            .expect("the household dataset is created");
+
+        let personal = find_or_create_cloud_dataset_at(root.path(), "sub-1", "me@example.com")
+            .expect("the personal dataset is created");
+
+        assert_eq!(personal.kind, DatasetKind::CloudLinked);
+        assert_eq!(
+            most_recent_for_sub(&recorded(root.path()), "sub-1").map(|entry| entry.id.clone()),
+            Some(personal.id),
+            "the household entry is not a candidate"
+        );
+    }
+
+    /// FR-9's third refusal has a structural half too: a household dataset is neither renameable
+    /// nor deletable through the local-profile paths, which only ever accept `Local`.
+    #[test]
+    fn a_household_dataset_cannot_be_renamed_or_deleted_as_a_local_profile() {
+        let root = bootstrapped_root();
+        let (dataset, _) =
+            find_or_create_household_dataset_at(root.path(), "hh-1", "sub-1", "Our place")
+                .expect("the dataset is created");
+
+        assert!(rename_dataset_at(root.path(), &dataset.id, "Renamed").is_err());
+        assert!(delete_dataset_at(root.path(), &dataset.id, None).is_err());
+        assert!(
+            household_entry_for(&recorded(root.path()), "hh-1", "sub-1").is_some(),
+            "it is still there"
+        );
     }
 
     fn bootstrapped_root() -> TempDir {

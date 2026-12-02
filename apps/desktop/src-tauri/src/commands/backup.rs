@@ -112,6 +112,12 @@ pub async fn export_backup(app_handle: AppHandle) -> Result<Option<BackupResult>
 
 #[tauri::command]
 pub async fn import_backup(app_handle: AppHandle) -> Result<bool, AppError> {
+    // FR-9, before the file dialog opens: an import REPLACES the dataset's database file, so on a
+    // household it would replace a shared history with one member's own file. Export is
+    // deliberately not guarded — reading a copy of a ledger you are a member of takes nothing from
+    // anyone, and it is what HD-10's local copy is made of.
+    crate::commands::household::refuse_on_active_household(&app_handle, "Restoring a backup")?;
+
     // Show native open dialog
     let file_path = app_handle
         .dialog()

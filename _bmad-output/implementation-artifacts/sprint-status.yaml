@@ -311,7 +311,7 @@ development_status:
   36-5-brokered-household-storage-credentials-and-isola: done
   36-6-sync-scope-one-engine-two-kinds-of-mailbox: done
   36-7-household-scope-merge-rules-attribution-and-read: done
-  36-8-create-join-and-discover-a-household-on-the-desk: backlog
+  36-8-create-join-and-discover-a-household-on-the-desk: done
   36-9-switch-between-me-and-the-household: backlog
   36-10-household-settings-eligibility-create-invite-joi: backlog
   36-11-existing-money-pages-work-as-the-joint-ledger: backlog

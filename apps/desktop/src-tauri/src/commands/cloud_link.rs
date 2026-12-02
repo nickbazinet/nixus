@@ -37,13 +37,24 @@ pub(crate) async fn resolve_intent(
         LoginIntent::Login => {
             datasets::find_or_create_cloud_dataset_at(&root, &identity.sub, &identity.email)?
         }
-        LoginIntent::Migrate { source_dataset_id } => datasets::migrate_to_cloud_dataset_at(
-            &root,
-            source_dataset_id,
-            &identity.sub,
-            &identity.email,
-            || checkpoint_active_source(app, &root, source_dataset_id),
-        )?,
+        LoginIntent::Migrate { source_dataset_id } => {
+            // FR-9: a household dataset is not one person's to copy. A copy would mint a second,
+            // unsynced source of truth for a ledger that already has one, and the other member
+            // would never see what was written into it.
+            let source = crate::commands::datasets::find_registered(
+                datasets::load_registry(app)?,
+                source_dataset_id,
+            )?;
+            crate::commands::household::refuse_on_household(&source.kind, "Copying a profile")?;
+
+            datasets::migrate_to_cloud_dataset_at(
+                &root,
+                source_dataset_id,
+                &identity.sub,
+                &identity.email,
+                || checkpoint_active_source(app, &root, source_dataset_id),
+            )?
+        }
     };
 
     activate(app, &dataset).await
@@ -101,6 +112,12 @@ async fn activate(app: &AppHandle, dataset: &Dataset) -> Result<(), AppError> {
     // the scope-upgrade case the refresh has to reach (adversary C1).
     if let Some(sub) = dataset.cognito_sub.as_deref() {
         crate::commands::profile::spawn_cloud_refresh(app, sub);
+
+        // FR-10, and the whole of "with no prompt": signing in on a SECOND computer asks the
+        // household service what this person is a member of and makes the ledger if this machine
+        // is missing it. Spawned and never awaited — NFR-8 keeps a household outage out of the
+        // sign-in path entirely.
+        crate::commands::household::spawn_discovery(app, sub);
     }
 
     info!("Cloud sign-in landed on dataset {}", dataset.id);

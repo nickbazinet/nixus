@@ -322,19 +322,80 @@ fn base_url() -> String {
     PRODUCTION_BASE_URL.to_string()
 }
 
-/// The routes this build knows. Only `/credentials` ships in Story 36.6; 36.8 adds the rest as
-/// its commands need them, so an unused route never exists as an untested code path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The routes this build knows. Every one has a caller: 36.6 added `/credentials`, and 36.8 the
+/// six its commands need — an unused route would be an untested code path.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Credentials,
+    /// `GET /v1/household/me`: who the caller is in a household, and the invites addressed to them.
+    Me,
+    /// `POST /v1/household/`: forms the household (FR-3).
+    Create,
+    Invite,
+    /// `DELETE /v1/household/invites/{id}`. The id is a validated path SEGMENT
+    /// (`invite_path_segment`), never raw caller text.
+    RevokeInvite(String),
+    Accept(String),
+    Decline(String),
+}
+
+/// Which HTTP method a route is sent with.
+///
+/// Held beside the route rather than passed by each caller: the method is part of the service's
+/// contract for that path, and a caller that could choose it could send a read as a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Get,
+    Post,
+    Delete,
 }
 
 impl Route {
-    fn url(self) -> String {
+    /// The invite id a route carries, percent-free by construction: ids are the service's own
+    /// opaque identifiers and anything else is refused BEFORE a request is built (`invite_id`).
+    fn url(&self) -> String {
         let base = base_url();
         match self {
             Self::Credentials => format!("{base}/credentials"),
+            Self::Me => format!("{base}/me"),
+            Self::Create => format!("{base}/"),
+            Self::Invite => format!("{base}/invites"),
+            Self::RevokeInvite(id) => format!("{base}/invites/{id}"),
+            Self::Accept(id) => format!("{base}/invites/{id}/accept"),
+            Self::Decline(id) => format!("{base}/invites/{id}/decline"),
         }
+    }
+
+    fn method(&self) -> Method {
+        match self {
+            Self::Me => Method::Get,
+            Self::RevokeInvite(_) => Method::Delete,
+            Self::Credentials
+            | Self::Create
+            | Self::Invite
+            | Self::Accept(_)
+            | Self::Decline(_) => Method::Post,
+        }
+    }
+}
+
+/// An invite id this build will put in a URL path.
+///
+/// Validated here and nowhere else, before any request is formed: the id reaches the service as a
+/// PATH SEGMENT, so a value carrying `/`, `.`, `..` or a percent escape could address a route the
+/// caller did not name. Leaked as a `&'static str`-shaped owned string rather than interpolated
+/// raw, and an invalid one is `invite_not_found` — from the caller's side there is no such invite.
+fn invite_path_segment(invite_id: &str) -> Result<String, HouseholdRefusal> {
+    let usable = !invite_id.is_empty()
+        && invite_id.len() <= 64
+        && invite_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+
+    if usable {
+        Ok(invite_id.to_string())
+    } else {
+        Err(HouseholdRefusal::refused("invite_not_found"))
     }
 }
 
@@ -438,15 +499,25 @@ enum Attempted {
     Refused(HouseholdRefusal),
 }
 
-async fn attempt(client: &reqwest::Client, url: &str, body: &str, access_token: &str) -> Attempted {
-    let response = match client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .body(body.to_string())
-        .bearer_auth(access_token)
-        .send()
-        .await
-    {
+async fn attempt(
+    client: &reqwest::Client,
+    method: Method,
+    url: &str,
+    body: Option<&str>,
+    access_token: &str,
+) -> Attempted {
+    // A GET and a DELETE carry no body at all rather than an empty object: a read that sent one
+    // would be a write-shaped request to every proxy and log between here and the service.
+    let request = match method {
+        Method::Get => client.get(url),
+        Method::Delete => client.delete(url),
+        Method::Post => client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .body(body.unwrap_or("{}").to_string()),
+    };
+
+    let response = match request.bearer_auth(access_token).send().await {
         Ok(response) => response,
         Err(error) => {
             // Only a boolean: reqwest's Display carries the URL and the request detail.
@@ -491,7 +562,7 @@ async fn attempt(client: &reqwest::Client, url: &str, body: &str, access_token: 
 /// refresh can repair it.
 async fn send<T: serde::de::DeserializeOwned>(
     route: Route,
-    body: &serde_json::Value,
+    body: Option<&serde_json::Value>,
     expected_sub: &str,
 ) -> Result<T, HouseholdRefusal> {
     let client = reqwest::Client::builder()
@@ -500,17 +571,21 @@ async fn send<T: serde::de::DeserializeOwned>(
         .map_err(|_| HouseholdRefusal::Transient)?;
 
     let url = route.url();
-    let body = serde_json::to_string(body).map_err(|_| HouseholdRefusal::Transient)?;
+    let method = route.method();
+    let body = body
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| HouseholdRefusal::Transient)?;
     let access_token = credential_for(auth::access_token(HOUSEHOLD_SCOPE).await, expected_sub)?;
 
-    let mut outcome = attempt(&client, &url, &body, &access_token).await;
+    let mut outcome = attempt(&client, method, &url, body.as_deref(), &access_token).await;
 
     if matches!(outcome, Attempted::Unauthorized) {
         let refreshed = credential_for(
             auth::refresh_access_token(HOUSEHOLD_SCOPE).await,
             expected_sub,
         )?;
-        outcome = attempt(&client, &url, &body, &refreshed).await;
+        outcome = attempt(&client, method, &url, body.as_deref(), &refreshed).await;
     }
 
     match outcome {
@@ -541,7 +616,77 @@ async fn send<T: serde::de::DeserializeOwned>(
 pub async fn post_credentials(
     expected_sub: &str,
 ) -> Result<HouseholdCredentialsWire, HouseholdRefusal> {
-    send(Route::Credentials, &serde_json::json!({}), expected_sub).await
+    send(
+        Route::Credentials,
+        Some(&serde_json::json!({})),
+        expected_sub,
+    )
+    .await
+}
+
+/// `GET /v1/household/me` (FR-5, FR-10): this member's membership and the invites addressed to
+/// them, or `membership: null` when they are in no household.
+///
+/// The question every surface starts from, and the one the second computer's discovery asks on
+/// sign-in. A refusal is never fatal to the app: NFR-8 makes the household service's availability
+/// irrelevant to the personal ledger, so every caller treats this as "nothing known yet".
+pub async fn get_me(expected_sub: &str) -> Result<HouseholdMeWire, HouseholdRefusal> {
+    send(Route::Me, None, expected_sub).await
+}
+
+/// `POST /v1/household/` (FR-3): forms the household and makes the caller its first member.
+pub async fn post_household(
+    expected_sub: &str,
+    request: &CreateHouseholdRequestWire,
+) -> Result<HouseholdMembershipWire, HouseholdRefusal> {
+    send(Route::Create, Some(&to_body(request)?), expected_sub).await
+}
+
+/// `POST /v1/household/invites` (FR-4): invites one email address.
+///
+/// The answer carries the invite the caller just created — including its id and expiry — which is
+/// the only source the inviting surface has for its pending list today (36.4 KNOWN ISSUE: the
+/// service has no route listing the INVITING household's invites; 36.10 closes it).
+pub async fn post_invite(
+    expected_sub: &str,
+    request: &CreateInviteRequestWire,
+) -> Result<InviteWire, HouseholdRefusal> {
+    send(Route::Invite, Some(&to_body(request)?), expected_sub).await
+}
+
+/// `DELETE /v1/household/invites/{id}` (FR-4).
+pub async fn delete_invite(
+    expected_sub: &str,
+    invite_id: &str,
+) -> Result<HouseholdMeWire, HouseholdRefusal> {
+    let id = invite_path_segment(invite_id)?;
+
+    send(Route::RevokeInvite(id), None, expected_sub).await
+}
+
+/// `POST /v1/household/invites/{id}/accept` (FR-5): joins the household.
+pub async fn post_accept(
+    expected_sub: &str,
+    invite_id: &str,
+    request: &AcceptInviteRequestWire,
+) -> Result<HouseholdMembershipWire, HouseholdRefusal> {
+    let id = invite_path_segment(invite_id)?;
+
+    send(Route::Accept(id), Some(&to_body(request)?), expected_sub).await
+}
+
+/// `POST /v1/household/invites/{id}/decline` (FR-5).
+pub async fn post_decline(
+    expected_sub: &str,
+    invite_id: &str,
+) -> Result<HouseholdMeWire, HouseholdRefusal> {
+    let id = invite_path_segment(invite_id)?;
+
+    send(Route::Decline(id), None, expected_sub).await
+}
+
+fn to_body<T: Serialize>(request: &T) -> Result<serde_json::Value, HouseholdRefusal> {
+    serde_json::to_value(request).map_err(|_| HouseholdRefusal::Transient)
 }
 
 #[cfg(test)]

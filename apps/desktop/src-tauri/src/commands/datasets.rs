@@ -61,12 +61,25 @@ pub(crate) fn select_dataset_now(app: &AppHandle, dataset_id: &str) -> Result<()
         capture.attach(&conn)?;
     }
 
+    // HD-9, set as the dataset is opened and from the last brokered session's access level: a
+    // `grace` member's writes could never publish, so the dataset refuses them at
+    // `ActiveDataset::write` rather than at forty call sites. It is a DATASET MODE, so flipping it
+    // when the next `/credentials` answers differently needs no reopen
+    // (`set_household_read_only`).
+    let read_only = household_read_only(app, &entry);
+
     // The sync actor holds its own connection to the dataset it syncs (AD-11), so it has
     // to be gone before `DbState` points somewhere else. Stopped here rather than in a
     // `dataset:switched` listener so the ordering is a guarantee, not a race.
     crate::commands::sync::stop(app);
 
-    swap_active(&app.state::<DbState>().0, entry.id.clone(), conn, capture)?;
+    swap_active(
+        &app.state::<DbState>().0,
+        entry.id.clone(),
+        conn,
+        capture,
+        read_only,
+    )?;
 
     info!("Active dataset is now {}", entry.id);
 
@@ -90,6 +103,50 @@ pub(crate) fn select_dataset_now(app: &AppHandle, dataset_id: &str) -> Result<()
     spawn_recurring_backfill(app);
 
     Ok(())
+}
+
+/// HD-9's dataset mode for the entry about to be opened.
+///
+/// `ReadOnly::No` for every personal profile, and for a household whose last brokered session was
+/// read-write. Read from the on-disk cache and NOT from the broker, because this runs on the launch
+/// and switch paths: a network call here would make opening a dataset depend on the household
+/// service (NFR-8). The cache is only ever the OPTIMISTIC half — the authoritative refusal is the
+/// session policy the broker mints (HD-13) — so the worst a stale `read_write` can do is let a
+/// write be captured that the next broker then refuses to publish.
+fn household_read_only(app: &AppHandle, entry: &Dataset) -> crate::db::ReadOnly {
+    let Some(household_id) = entry.kind.household_id() else {
+        return crate::db::ReadOnly::No;
+    };
+    let Some(sub) = entry.cognito_sub.as_deref() else {
+        return crate::db::ReadOnly::No;
+    };
+    let Ok(root) = datasets::global_root(app) else {
+        return crate::db::ReadOnly::No;
+    };
+
+    crate::household::state::load(&root, sub)
+        .filter(|state| state.household_id == household_id)
+        .map(|state| state.read_only())
+        .unwrap_or(crate::db::ReadOnly::No)
+}
+
+/// Flips the open dataset's write mode when `/credentials` has just said something different
+/// (HD-9).
+///
+/// A mode and not a per-call argument, which is why this can be a one-field assignment: the
+/// member whose plan lapsed mid-session stops being able to write without the dataset being
+/// closed and reopened, and the member who pays again starts again the same way.
+pub(crate) fn set_household_read_only(app: &AppHandle, read_only: crate::db::ReadOnly) {
+    let state = app.state::<DbState>();
+    let mut active = state
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if active.read_only != read_only {
+        info!("The open dataset's write mode is now {:?}", read_only);
+        active.read_only = read_only;
+    }
 }
 
 /// Backfills missed recurring expenses, income and transfers for whichever dataset is active once this
@@ -213,13 +270,14 @@ fn swap_active(
     id: String,
     conn: Connection,
     capture: Option<Capture>,
+    read_only: crate::db::ReadOnly,
 ) -> Result<(), AppError> {
     let mut active = lock.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
 
     *active = ActiveDataset {
-        read_only: crate::db::ReadOnly::No,
+        read_only,
         id: Some(id),
         conn: Some(conn),
         capture,
@@ -262,19 +320,61 @@ fn cloud_authorization_error() -> AppError {
 /// name its way into another account's data. Pure, and split out of the command,
 /// so every kind/session combination is unit-testable without a keyring — which is
 /// the only way the reject cases get exercised at all.
-fn authorize_selection(entry: &Dataset, current_subject: Option<&str>) -> Result<(), AppError> {
+fn authorize_selection(
+    entry: &Dataset,
+    current_subject: Option<&str>,
+    membership: Option<&crate::household::state::HouseholdState>,
+) -> Result<(), AppError> {
+    let entry_subject = entry.cognito_sub.clone().unwrap_or_default();
+
     match &entry.kind {
         DatasetKind::Local => Ok(()),
-        // A household dataset is authorized on the SAME question a cloud-linked one is — the
-        // signed-in subject owns this entry — because a household is a shared LEDGER and not a
-        // shared identity: the member who opened it is the only person whose session may.
-        DatasetKind::CloudLinked | DatasetKind::Household { .. } => {
+        DatasetKind::CloudLinked => {
             if is_signed_in(entry, current_subject) {
                 Ok(())
             } else {
                 Err(cloud_authorization_error())
             }
         }
+        // A household dataset asks the cloud question AND one more: the subject must own the entry
+        // (a household is a shared LEDGER, not a shared identity — the member who opened it is the
+        // only person whose session may), and their membership must not be `removed`.
+        //
+        // `membership` is what this computer last knew (`household::state`), so the check works
+        // offline (NFR-8) and is only ever the OPTIMISTIC half: `/credentials` refuses a removed
+        // member first (36.5's order), so a stale `active` here opens a dataset whose sync then
+        // refuses — while a known `removed` opens nothing, which is what HD-10's local copy needs.
+        DatasetKind::Household { household_id } => {
+            if !is_signed_in(entry, current_subject) {
+                return Err(cloud_authorization_error());
+            }
+
+            match membership {
+                Some(state)
+                    if state.household_id == *household_id && state.member_sub == entry_subject =>
+                {
+                    if state.may_open() {
+                        Ok(())
+                    } else {
+                        Err(removed_member_error())
+                    }
+                }
+                // Nothing known about this household on this computer: opened, because the only
+                // authority on membership is the service and refusing here would lock a member out
+                // of their own ledger after a reinstall or a cleared cache.
+                _ => Ok(()),
+            }
+        }
+    }
+}
+
+/// HD-10's signal, and deliberately NOT recoverable: signing in again changes nothing, because the
+/// membership is what ended. 37.2 is what offers the local copy.
+fn removed_member_error() -> AppError {
+    AppError::Household {
+        code: "not_member".to_string(),
+        message: "You are no longer a member of this household.".to_string(),
+        recoverable: false,
     }
 }
 
@@ -286,15 +386,21 @@ fn authorize_selection(entry: &Dataset, current_subject: Option<&str>) -> Result
 pub async fn select_dataset(app: AppHandle, dataset_id: String) -> Result<(), AppError> {
     let entry = find_registered(datasets::load_registry(&app)?, &dataset_id)?;
 
-    // Resolved only for a cloud-linked dataset, matching `get_active_profile`:
+    // Resolved only for a dataset that HAS an account, matching `get_active_profile`:
     // `current_subject` can refresh an expired session over the network, and
     // opening a local profile must never trigger that.
-    let subject = if entry.kind == DatasetKind::CloudLinked {
+    let subject = if entry.kind.is_household() || entry.kind == DatasetKind::CloudLinked {
         crate::commands::auth::current_subject().await.ok()
     } else {
         None
     };
-    authorize_selection(&entry, subject.as_deref())?;
+    // Read from disk, never from the household service: opening a dataset must not depend on a
+    // network call (NFR-8), and the authoritative refusal is `/credentials`'.
+    let membership = subject
+        .as_deref()
+        .filter(|_| entry.kind.is_household())
+        .and_then(|sub| crate::household::state::load(&datasets::global_root(&app).ok()?, sub));
+    authorize_selection(&entry, subject.as_deref(), membership.as_ref())?;
 
     select_dataset_now(&app, &dataset_id)?;
     refresh_ai_state(&app, &dataset_id).await;
@@ -504,7 +610,10 @@ pub struct ActiveProfile {
 /// cloud-linked one, a resolver error means "no session", which reads as
 /// signed-out rather than as a failure the user has to act on.
 pub(crate) fn is_signed_in(entry: &Dataset, current_subject: Option<&str>) -> bool {
-    entry.kind == DatasetKind::CloudLinked
+    // A HOUSEHOLD dataset counts for the same reason a cloud-linked one does: it records the
+    // account it belongs to, and the question is whether that account is the one signed in. A
+    // local profile never does, whatever `cognito_sub` a hand-edited registry gives it.
+    (entry.kind.is_household() || entry.kind == DatasetKind::CloudLinked)
         && entry.cognito_sub.is_some()
         && entry.cognito_sub.as_deref() == current_subject
 }
@@ -596,8 +705,14 @@ mod tests {
     fn a_swap_replaces_the_id_and_the_connection_together() {
         let lock = Mutex::new(active_tagged("previous"));
 
-        swap_active(&lock, "next".to_string(), tagged_connection("next"), None)
-            .expect("swap succeeds");
+        swap_active(
+            &lock,
+            "next".to_string(),
+            tagged_connection("next"),
+            None,
+            crate::db::ReadOnly::No,
+        )
+        .expect("swap succeeds");
 
         let active = lock.lock().expect("lock is not poisoned");
         assert_eq!(active.id.as_deref(), Some("next"));
@@ -627,6 +742,7 @@ mod tests {
             "default".to_string(),
             tagged_connection("default"),
             None,
+            crate::db::ReadOnly::No,
         )
         .expect("swap succeeds");
 
@@ -658,7 +774,13 @@ mod tests {
 
         let outcome = (|| -> Result<(), AppError> {
             let conn = init_db(dir.path())?;
-            swap_active(&lock, "next".to_string(), conn, None)
+            swap_active(
+                &lock,
+                "next".to_string(),
+                conn,
+                None,
+                crate::db::ReadOnly::No,
+            )
         })();
 
         assert!(
@@ -840,6 +962,113 @@ mod tests {
         assert!(check_picker_gate().needs_picker);
     }
 
+    fn household_entry(sub: &str) -> Dataset {
+        Dataset {
+            cognito_sub: Some(sub.to_string()),
+            ..entry(
+                "household-1",
+                DatasetKind::Household {
+                    household_id: "hh-1".to_string(),
+                },
+            )
+        }
+    }
+
+    fn known_membership(
+        sub: &str,
+        household_id: &str,
+        status: &str,
+    ) -> crate::household::state::HouseholdState {
+        crate::household::state::HouseholdState {
+            household_id: household_id.to_string(),
+            household_name: "Our place".to_string(),
+            member_sub: sub.to_string(),
+            status: status.to_string(),
+            access: None,
+            dataset_id: Some("household-1".to_string()),
+            updated_at: "2026-12-02T00:00:00Z".to_string(),
+        }
+    }
+
+    /// AC: a household dataset opens only if `cognito_sub == current_subject()` AND the membership
+    /// is not `removed`.
+    #[test]
+    fn a_household_dataset_opens_for_its_own_active_member_and_for_nobody_else() {
+        let mine = household_entry("sub-1");
+
+        assert!(authorize_selection(
+            &mine,
+            Some("sub-1"),
+            Some(&known_membership("sub-1", "hh-1", "active"))
+        )
+        .is_ok());
+        assert!(
+            authorize_selection(
+                &mine,
+                Some("sub-1"),
+                Some(&known_membership("sub-1", "hh-1", "grace"))
+            )
+            .is_ok(),
+            "FR-41 keeps a lapsed member reading; HD-9 makes the dataset read-only, not unreachable"
+        );
+
+        // Another account naming this household's dataset directly — the attack the subject check
+        // closes, and it is refused BEFORE the membership is even consulted.
+        assert!(authorize_selection(
+            &mine,
+            Some("sub-2"),
+            Some(&known_membership("sub-2", "hh-1", "active"))
+        )
+        .is_err());
+        assert!(
+            authorize_selection(&mine, None, None).is_err(),
+            "signed out: no session, so no household dataset is authorized"
+        );
+    }
+
+    /// HD-10's signal: a member this computer knows was REMOVED opens nothing, and the refusal is
+    /// not recoverable — signing in again changes nothing, because the membership is what ended.
+    #[test]
+    fn a_removed_member_cannot_open_the_household_and_is_not_told_to_sign_in_again() {
+        let error = authorize_selection(
+            &household_entry("sub-1"),
+            Some("sub-1"),
+            Some(&known_membership("sub-1", "hh-1", "removed")),
+        )
+        .expect_err("refused");
+
+        assert!(
+            matches!(&error, AppError::Household { code, recoverable, .. }
+                if code == "not_member" && !*recoverable),
+            "{error:?}"
+        );
+    }
+
+    /// A cache that says nothing — a reinstall, a cleared state file, a membership learned on
+    /// another computer — must not lock a member out of their own ledger: the service is the only
+    /// authority on membership, and `/credentials` refuses a removed member first (36.5's order).
+    #[test]
+    fn a_household_with_nothing_known_locally_still_opens_for_its_own_subject() {
+        assert!(authorize_selection(&household_entry("sub-1"), Some("sub-1"), None).is_ok());
+    }
+
+    /// A state file describing ANOTHER household says nothing about this one, and must not be read
+    /// as its membership in either direction.
+    #[test]
+    fn another_households_cached_membership_is_never_read_as_this_ones() {
+        let mine = household_entry("sub-1");
+
+        assert!(
+            authorize_selection(
+                &mine,
+                Some("sub-1"),
+                Some(&known_membership("sub-1", "hh-2", "removed"))
+            )
+            .is_ok(),
+            "a removal from a different household cannot close this one"
+        );
+    }
+
     /// Every dataset-kind × session combination the public selection boundary can
     /// be handed, as an exhaustive matrix rather than a happy path plus one reject.
     ///
@@ -869,7 +1098,7 @@ mod tests {
         ];
         for (entry, subject) in allowed {
             assert!(
-                authorize_selection(entry, subject).is_ok(),
+                authorize_selection(entry, subject, None).is_ok(),
                 "{} must be selectable with subject {subject:?}",
                 entry.id
             );
@@ -885,7 +1114,7 @@ mod tests {
             (&unlinked_cloud, Some("sub-1")),
         ];
         for (entry, subject) in refused {
-            let error = authorize_selection(entry, subject)
+            let error = authorize_selection(entry, subject, None)
                 .expect_err("an unauthorized cloud selection must be refused");
             match error {
                 AppError::Auth {
