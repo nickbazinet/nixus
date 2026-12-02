@@ -135,6 +135,13 @@ export async function removeMember(args: {
     context,
     targetSub,
     instant,
+    // WHEN the tombstone this cleanup belongs to was written: now, for a removal
+    // this run just committed, and the tombstone's own `removed_at` for a
+    // re-run. It is what decides whether the cleanup can be stamped as proven -
+    // see `cleanUpMemberObjects`.
+    tombstonedAtEpochMs: alreadyRemoved
+      ? tombstonedAt(target.removed_at)
+      : instant.epochMs,
   });
 
   return {
@@ -154,8 +161,9 @@ export async function removeMember(args: {
 }
 
 /**
- * Deletes the departed member's own namespaces and, if that ran to completion,
- * stamps the tombstone so Story 37.5's sweep knows not to look again.
+ * Deletes the departed member's own namespaces and, when that cleanup can be
+ * PROVEN final, stamps the tombstone so Story 37.5's sweep knows not to look
+ * again.
  *
  * The marker is the point of this being a function (Story 37.1 review): a removed
  * member's brokered session lives up to
@@ -163,6 +171,15 @@ export async function removeMember(args: {
  * its projection and inbox objects AFTER this cleanup - and nothing else in the
  * service would ever look at those prefixes again. An unmarked tombstone is what
  * makes the sweep's re-clean possible.
+ *
+ * WHICH IS WHY THE MARKER IS WITHHELD INSIDE THAT WINDOW (Story 37.5 review
+ * finding). The cleanup a removal performs immediately runs while the departing
+ * session is still valid, so it is only proof the namespaces were empty at that
+ * moment; stamping it there would retire the row from the discovery index and
+ * make the sweep's re-clean unreachable - the one thing the marker exists to
+ * enable. The immediate cleanup therefore leaves `lifecycle_status = "removed"`
+ * and NO marker, and `lib/lifecycle.ts`'s `recleanIfOwed` - which waits the
+ * window out before calling back in here - is what proves it and stamps it.
  *
  * Nothing here throws, including the marker write: by now the membership change
  * has committed, and an unwritten marker costs one extra idempotent cleanup
@@ -172,6 +189,11 @@ async function cleanUpMemberObjects(args: {
   readonly context: RecordContext;
   readonly targetSub: string;
   readonly instant: RequestInstant;
+  /**
+   * When the tombstone was written. `NaN` when it cannot be read, which
+   * withholds the marker: an unprovable cleanup is one more sweep, not a claim.
+   */
+  readonly tombstonedAtEpochMs: number;
 }): Promise<boolean> {
   const { context, targetSub, instant } = args;
 
@@ -188,6 +210,15 @@ async function cleanUpMemberObjects(args: {
     });
     return false;
   }
+
+  // Not proven yet: the departed member's session can still re-create what was
+  // just deleted, so the row stays in the discovery index for the sweep. Written
+  // as "proven" rather than "too soon" so an unreadable `removed_at` (`NaN`)
+  // falls on the side that keeps looking.
+  const proven =
+    instant.epochMs - args.tombstonedAtEpochMs >=
+    MEMBER_OBJECT_RECLEAN_AFTER_SECONDS * 1000;
+  if (!proven) return true;
 
   try {
     await transactWrite([
@@ -215,6 +246,11 @@ async function cleanUpMemberObjects(args: {
     });
   }
   return true;
+}
+
+/** A tombstone's `removed_at` in epoch ms, or `NaN` when it cannot be read. */
+function tombstonedAt(removedAt: string | null): number {
+  return removedAt === null ? Number.NaN : Date.parse(removedAt);
 }
 
 /**

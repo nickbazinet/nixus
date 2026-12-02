@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HOUSEHOLD_CREDENTIALS_DURATION_SECONDS } from "@nixus/shared";
 
 import { dispatch } from "../functions/api.ts";
-import { requestInstant } from "./clock.ts";
+import { instantAt, requestInstant } from "./clock.ts";
 import { readHouseholdSnapshot } from "./membership.ts";
 import { deleteMemberObjects } from "./objects.ts";
 import {
@@ -10,6 +10,7 @@ import {
   removeMember,
 } from "./removal.ts";
 import {
+  LIFECYCLE_STATUS_ATTRIBUTE,
   OBJECTS_CLEANED_ATTRIBUTE,
   householdInviteKey,
   householdMemberKey,
@@ -27,6 +28,7 @@ import {
   SUB_A,
   SUB_B,
   TEST_NOW_ISO,
+  TEST_NOW_MS,
   apiEvent,
   inviteRecord,
   inviteePointerRecord,
@@ -65,7 +67,11 @@ function context() {
  * HOUSEHOLD_CREDENTIALS_DURATION_SECONDS and can re-PUT both. The marker is what
  * lets Story 37.5's sweep tell "cleaned" from "cleaned once, then rewritten". */
 describe("the tombstone records whether the cleanup is proven", () => {
-  it("stamps objects_cleaned only after a cleanup that completed", async () => {
+  /* Story 37.5's review finding: the marker is WITHHELD while the departing
+   * session can still write. Stamping it here would take the row out of the
+   * discovery index immediately and make the sweep's re-clean - the only reason
+   * the marker exists - unreachable. */
+  it("withholds objects_cleaned while the departed session can still write", async () => {
     harness.dynamo
       .seed(metaRecord())
       .seed(membershipRecord({ sub: SUB_A }))
@@ -82,13 +88,61 @@ describe("the tombstone records whether the cleanup is proven", () => {
       instant: requestInstant(),
     });
 
+    // The objects really are gone - this is about the PROOF, not the delete.
     expect(outcome.objectsDeleted).toBe(true);
-    expect(
-      harness.dynamo.itemAt(householdMemberKey(HOUSEHOLD_ID, SUB_B))?.[
-        OBJECTS_CLEANED_ATTRIBUTE
-      ],
-    ).toBe(TEST_NOW_ISO);
-    expect(outcome.snapshot.objectsCleanedAt.get(SUB_B)).toBe(TEST_NOW_ISO);
+    expect(harness.s3.keys).toEqual([]);
+    const tombstone = harness.dynamo.itemAt(
+      householdMemberKey(HOUSEHOLD_ID, SUB_B),
+    );
+    expect(tombstone).not.toHaveProperty(OBJECTS_CLEANED_ATTRIBUTE);
+    // Still in the lifecycle's discovery index, which is what makes the sweep
+    // able to find it again once the session has expired.
+    expect(tombstone?.[LIFECYCLE_STATUS_ATTRIBUTE]).toBe("removed");
+  });
+
+  it("stamps objects_cleaned on a re-run past the credential lifetime", async () => {
+    harness.dynamo
+      .seed(metaRecord())
+      .seed(membershipRecord({ sub: SUB_A }))
+      .seed(
+        memberRecord({
+          memberSub: SUB_A,
+          displayName: "Ada",
+          status: "active",
+        }),
+      )
+      .seed(
+        memberRecord({
+          memberSub: SUB_B,
+          displayName: "Bo",
+          status: "removed",
+          removedAt: TEST_NOW_ISO,
+          removalReason: "removed_by_member",
+        }),
+      );
+    // What their dying session wrote after the first cleanup ran.
+    harness.s3.seedObject(`hh/${HOUSEHOLD_ID}/inbox/${SUB_B}/3`);
+
+    const later = instantAt(
+      TEST_NOW_MS + MEMBER_OBJECT_RECLEAN_AFTER_SECONDS * 1000,
+    );
+    const outcome = await removeMember({
+      context: context(),
+      snapshot: await readHouseholdSnapshot(context(), later),
+      targetSub: SUB_B,
+      reason: "removed_by_member",
+      instant: later,
+    });
+
+    expect(outcome.alreadyRemoved).toBe(true);
+    expect(harness.s3.keys).toEqual([]);
+    const tombstone = harness.dynamo.itemAt(
+      householdMemberKey(HOUSEHOLD_ID, SUB_B),
+    );
+    expect(tombstone?.[OBJECTS_CLEANED_ATTRIBUTE]).toBe(later.iso);
+    // Proven: the row leaves the index for good.
+    expect(tombstone).not.toHaveProperty(LIFECYCLE_STATUS_ATTRIBUTE);
+    expect(outcome.snapshot.objectsCleanedAt.get(SUB_B)).toBe(later.iso);
   });
 
   it("leaves the marker off when the cleanup did not finish", async () => {

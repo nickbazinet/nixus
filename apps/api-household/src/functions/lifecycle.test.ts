@@ -16,6 +16,7 @@ import {
   householdMetaKey,
   membershipKey,
 } from "../lib/table.ts";
+import { throttlingError } from "../lib/testing/fake-dynamo.ts";
 import {
   installHousehold,
   teardownHousehold,
@@ -23,6 +24,7 @@ import {
 } from "../lib/testing/harness.ts";
 import {
   HOUSEHOLD_ID,
+  OTHER_HOUSEHOLD_ID,
   SUB_A,
   SUB_B,
   TEST_NOW_ISO,
@@ -240,6 +242,50 @@ describe("the daily sweep catches an event that never arrived", () => {
     ).toEqual([]);
   });
 
+  /* Story 37.5's review finding: a sub appears in a SECOND household the moment
+   * they are a tombstone in the one they left, so deduplicating candidates by
+   * sub alone let that tombstone shadow their live row - and left a lapsed member
+   * in place for ever. */
+  it("evaluates a live row and another household's tombstone for the same sub", async () => {
+    harness.dynamo
+      .seed(metaRecord())
+      .seed(membershipRecord({ sub: SUB_A }))
+      .seed(memberRecord({ memberSub: SUB_A, displayName: "Ada" }))
+      .seed(entitlementRecord({ sub: SUB_A, capabilities: [] }))
+      // The household they left, where they are an unproven tombstone whose
+      // index entry is read AFTER the live one (`removed` is queried last).
+      .seed(metaRecord({}, OTHER_HOUSEHOLD_ID))
+      .seed(
+        memberRecord({
+          memberSub: SUB_A,
+          displayName: "Ada",
+          householdId: OTHER_HOUSEHOLD_ID,
+          status: "removed",
+          removedAt: "2026-12-02T11:00:00.000Z",
+          removalReason: "left",
+        }),
+      );
+
+    await dispatchLifecycle(scheduled());
+
+    // The live row was evaluated: the lapse was not shadowed.
+    expect(memberItem(SUB_A)?.status).toBe("grace");
+    expect(memberItem(SUB_A)?.grace_ends_at).toBe(GRACE_ENDS_AT);
+    // And the other household's tombstone was re-cleaned in the same sweep.
+    expect(
+      harness.dynamo.itemAt(householdMemberKey(OTHER_HOUSEHOLD_ID, SUB_A))?.[
+        OBJECTS_CLEANED_ATTRIBUTE
+      ],
+    ).toBe(TEST_NOW_ISO);
+
+    const summary = harness.logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((line) => line.event === "household_lifecycle_sweep");
+    expect(summary?.candidates).toBe(2);
+    expect(summary?.grace_started).toBe(1);
+    expect(summary?.objects_recleaned).toBe(1);
+  });
+
   it("ignores a member row that has left the index for good", async () => {
     harness.dynamo
       .seed(metaRecord())
@@ -307,6 +353,61 @@ describe("the sweep removes a member past their grace deadline", () => {
     ]);
     // Their partner keeps everything, including an unchanged status.
     expect(memberItem(SUB_B)?.status).toBe("active");
+  });
+
+  /* Story 37.5's review finding: the cleanup a removal performs immediately runs
+   * while the departed member's brokered session is still valid, so it is NOT
+   * proof. The fresh tombstone therefore carries no marker and stays in the
+   * discovery index - without which the re-clean below could never be reached. */
+  it("leaves the fresh tombstone unproven and still in the index", async () => {
+    seedHousehold({
+      aStatus: "grace",
+      aGraceEndsAt: "2026-12-01T12:00:00.000Z",
+      aEntitled: false,
+    });
+    harness.s3.seedObject(`hh/${HOUSEHOLD_ID}/members/${SUB_A}/shared`);
+
+    await dispatchLifecycle(scheduled());
+
+    const member = memberItem(SUB_A);
+    expect(member?.status).toBe("removed");
+    // The objects really were deleted; what is withheld is the PROOF.
+    expect(harness.s3.keys).toEqual([]);
+    expect(member).not.toHaveProperty(OBJECTS_CLEANED_ATTRIBUTE);
+    expect(member?.[LIFECYCLE_STATUS_ATTRIBUTE]).toBe("removed");
+  });
+
+  /* A concurrent leave, rename or accept cancels the removal's META guard, which
+   * the removal library answers with the contract's `rate_limited`. For the
+   * sweep that is tomorrow's work - not a failed invocation that would eventually
+   * put a routine race on the dead-letter queue. */
+  it("reports a concurrent household change as contended, not as a failure", async () => {
+    seedHousehold({
+      aStatus: "grace",
+      aGraceEndsAt: "2026-12-01T12:00:00.000Z",
+      aEntitled: false,
+      soleMember: true,
+    });
+    // Somebody renames the household in the window between this run's read and
+    // its transaction, so META's version guard fails.
+    harness.dynamo.interleaveBeforeTransact(() => {
+      harness.dynamo.seed(metaRecord({ version: 2, name: "The Joneses" }));
+    });
+
+    await expect(dispatchLifecycle(scheduled())).resolves.toBeUndefined();
+
+    // Nothing was half-applied: still a member, and no audit record claiming
+    // they were removed.
+    expect(memberItem(SUB_A)?.status).toBe("grace");
+    expect(events().filter((item) => item.action === "member_removed")).toEqual(
+      [],
+    );
+
+    const summary = harness.logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((line) => line.event === "household_lifecycle_sweep");
+    expect(summary?.contended).toBe(1);
+    expect(summary?.failed).toBe(0);
   });
 
   /* The removal must not depend on the lapsed user ever opening the app, which
@@ -514,6 +615,30 @@ describe("what the handler refuses to act on", () => {
     // Only the error's CLASS name reaches the log (HD-12).
     expect(harness.logs.join("\n")).toContain("household_unhandled_error");
     expect(harness.logs.join("\n")).not.toContain("table unavailable");
+  });
+
+  /* A transition that failed for a reason that is NOT a cancellation - a
+   * throttle, a network fault - is not a race, and must not be classified by
+   * looking at the row afterwards: the status could match for an unrelated
+   * reason, and `unchanged` would retire work this run never did. */
+  it("fails the invocation on a throttled transition without re-reading", async () => {
+    seedHousehold({ aEntitled: false });
+    // The pointer read, the snapshot read and the entitlement read get through;
+    // the TRANSACTION is throttled.
+    harness.dynamo
+      .queuePass()
+      .queuePass()
+      .queuePass()
+      .queueError(throttlingError());
+
+    await expect(dispatchLifecycle(entitlementChanged(SUB_A))).rejects.toThrow(
+      "Throughput exceeded",
+    );
+
+    expect(memberItem(SUB_A)?.status).toBe("active");
+    // ONE query - the snapshot this run decided from. The classifying re-read
+    // never happened, because there was nothing to classify.
+    expect(harness.dynamo.queries).toHaveLength(1);
   });
 
   it("fails a sweep that could not evaluate every candidate, after logging it", async () => {

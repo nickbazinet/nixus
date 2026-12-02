@@ -3,6 +3,7 @@ import type { Member } from "@nixus/shared";
 
 import type { RequestInstant } from "./clock.ts";
 import { grantsHouseholdCapability } from "./entitlement.ts";
+import { HouseholdFailureError, isStated } from "./errors.ts";
 import { logHouseholdAnomaly, logLifecycleTransition } from "./logging.ts";
 import {
   LIFECYCLE_ACTOR_SUB,
@@ -28,6 +29,7 @@ import {
   readLifecycleCandidates,
   tableName,
   transactWrite,
+  type LifecycleCandidate,
 } from "./table.ts";
 
 /*
@@ -113,18 +115,24 @@ export async function sweepLifecycle(args: {
   ) as Record<LifecycleOutcome, number>;
   let failed = 0;
 
-  // Deduplicated across the three index values: a row that changed status
-  // between two queries can legitimately appear under both, and evaluating it
-  // twice would be harmless but would make the report lie about how much work
-  // there was.
-  const candidates = new Map<string, string>();
+  // Deduplicated across the three index values, and keyed on the HOUSEHOLD AND
+  // the member: a row that changed status between two queries can legitimately
+  // appear under both, and evaluating it twice would be harmless but would make
+  // the report lie about how much work there was. The member's sub alone is NOT
+  // a key here - a sub appears in a second household as soon as they are a
+  // tombstone in the one they left, and keying on it would let that tombstone
+  // shadow their live row and leave a lapsed member in place for ever.
+  const candidates = new Map<string, LifecycleCandidate>();
   for (const status of LIFECYCLE_INDEX_STATUSES) {
     for (const candidate of await readLifecycleCandidates(status)) {
-      candidates.set(candidate.memberSub, candidate.householdId);
+      candidates.set(
+        `${candidate.householdId}#${candidate.memberSub}`,
+        candidate,
+      );
     }
   }
 
-  for (const [memberSub, householdId] of candidates) {
+  for (const { householdId, memberSub } of candidates.values()) {
     try {
       outcomes[
         await evaluateMember({
@@ -257,15 +265,52 @@ export async function evaluateMember(args: {
   // the server, with no client ever calling. `lib/removal.ts` is the SAME
   // removal `/leave` and `DELETE /members/{sub}` make - one transaction, then
   // the object cleanup, archive if nobody live is left - with `reason: lapsed`.
-  await removeMember({
-    context,
-    snapshot,
-    targetSub: sub,
-    reason: "lapsed",
-    instant,
-    actorSub: LIFECYCLE_ACTOR_SUB,
-  });
-  return report(requestId, sub, "removed");
+  return report(
+    requestId,
+    sub,
+    await removeLapsed({ context, snapshot, targetSub: sub, instant }),
+  );
+}
+
+/**
+ * FR-42's removal, with a concurrent household change reported as `contended`
+ * rather than thrown (Story 37.5 review finding).
+ *
+ * `lib/removal.ts` resolves the cancellations it understands by re-reading, and
+ * answers the API contract's one recoverable code - `rate_limited` - when the
+ * household moved under `META`'s version guard: a leave, a rename or an accept
+ * landing in the same moment. For an HTTP caller that is "try again"; for the
+ * sweep it is simply tomorrow's work, and letting it out of here would count the
+ * member as `failed`, fail the whole invocation, and eventually put a routine
+ * race on the dead-letter queue.
+ *
+ * ONLY those two. Anything else - an unexplained cancellation reclassified by
+ * nobody, a table that cannot be read, our own defect - is rethrown, because the
+ * retry and the DLQ are exactly the right destination for a failure nothing here
+ * can classify.
+ */
+async function removeLapsed(args: {
+  readonly context: RecordContext;
+  readonly snapshot: HouseholdSnapshot;
+  readonly targetSub: string;
+  readonly instant: RequestInstant;
+}): Promise<LifecycleOutcome> {
+  try {
+    await removeMember({
+      context: args.context,
+      snapshot: args.snapshot,
+      targetSub: args.targetSub,
+      reason: "lapsed",
+      instant: args.instant,
+      actorSub: LIFECYCLE_ACTOR_SUB,
+    });
+    return "removed";
+  } catch (error: unknown) {
+    if (isRateLimited(error) || isTransactionCancellation(error)) {
+      return "contended";
+    }
+    throw error;
+  }
 }
 
 /** The household the membership pointer names, or `null` for no membership. */
@@ -401,6 +446,13 @@ async function transition(args: {
     ]);
     return applied;
   } catch (error: unknown) {
+    // A failure that is NOT a cancellation - a throttle, a network fault - is
+    // not a race and must not be classified by looking at the row: the member
+    // could already be in the target status for an unrelated reason, and
+    // reporting `unchanged` would retire work this run never did. Checked BEFORE
+    // the re-read, which is itself a call that can fail (Story 37.5 review).
+    if (!isTransactionCancellation(error)) throw error;
+
     const current = await readHouseholdSnapshot(context, instant);
     const now = callerMember(current, member.member_sub);
     // Somebody - the other delivery of this event, or a concurrent sweep - did
@@ -409,7 +461,6 @@ async function transition(args: {
     if (now?.status === to) return "unchanged";
     // A member removed under us is also nothing this run still owes.
     if (now?.status === "removed") return "unchanged";
-    if (!isTransactionCancellation(error)) throw error;
     return "contended";
   }
 }
@@ -417,6 +468,19 @@ async function transition(args: {
 function isTransactionCancellation(error: unknown): boolean {
   return (
     error instanceof Error && error.name === "TransactionCanceledException"
+  );
+}
+
+/**
+ * The contract's one recoverable refusal, as `lib/removal.ts` raises it when the
+ * household moved under its guard. Recognised through the error vocabulary
+ * rather than by message, because the message is fixed support copy.
+ */
+function isRateLimited(error: unknown): boolean {
+  return (
+    error instanceof HouseholdFailureError &&
+    isStated(error.failure) &&
+    error.failure.code === "rate_limited"
   );
 }
 
