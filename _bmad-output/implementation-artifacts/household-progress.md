@@ -15,7 +15,7 @@ Orchestrator: lead engineer. Builders append ONLY to "Decisions & conflicts" (`p
 
 | id | title | status | commit |
 |---|---|---|---|
-| 36.1 | Record the household scope change and provision prerequisites | done | e6e73b2 (+ billing runbook) |
+| 36.1 | Record the household scope change and provision prerequisites | done | e6e73b2, d819f97 |
 | 36.2 | Household wire contract and error envelope | todo | |
 | 36.3 | Household service stack and "who am I in a household" | todo | |
 | 36.4 | Create a household and manage invitations (service) | todo | |
@@ -51,7 +51,7 @@ Orchestrator: lead engineer. Builders append ONLY to "Decisions & conflicts" (`p
 
 ## KNOWN ISSUES
 
-- [story 36.1] **PRE-EXISTING, NOT CAUSED BY HOUSEHOLD WORK — `cargo test` is red on master as of 2026-12-01.** `commands::projects::tests_project_budget::a_template_pointing_at_a_savings_line_is_skipped_without_failing_the_batch` fails in isolation: `assertion left == right failed, left: 0, right: 1` (`src/commands/tests_project_budget.rs:557`). Root cause: the test inserts templates whose `created_at` defaults to **now** and then calls `apply_recurring_for_month(tx, 2026, 11)`; `occurrences_in_month` skips occurrences before `created_at`, so the batch creates nothing once "now" passes November 2026. A date time-bomb, not a regression — last green desktop-ci run was 2026-11-26 and the file was last touched 2026-11-19; nothing in 36.1 touches recurring, projects or dates. Minimal fix (for whoever owns that module, NOT done here to keep 36.1 in scope): give the inserted templates an explicit past `created_at`, or derive the applied month from `chrono::Local::now()`. Every story's `cargo test` gate will report this one failure until it is fixed; `2506 passed / 1 failed` is the expected shape.
+- [story 36.1] **FIXED by orchestrator (test now pins created_at to 2026-01-01)** — was: PRE-EXISTING, NOT CAUSED BY HOUSEHOLD WORK — `cargo test` is red on master as of 2026-12-01.** `commands::projects::tests_project_budget::a_template_pointing_at_a_savings_line_is_skipped_without_failing_the_batch` fails in isolation: `assertion left == right failed, left: 0, right: 1` (`src/commands/tests_project_budget.rs:557`). Root cause: the test inserts templates whose `created_at` defaults to **now** and then calls `apply_recurring_for_month(tx, 2026, 11)`; `occurrences_in_month` skips occurrences before `created_at`, so the batch creates nothing once "now" passes November 2026. A date time-bomb, not a regression — last green desktop-ci run was 2026-11-26 and the file was last touched 2026-11-19; nothing in 36.1 touches recurring, projects or dates. Minimal fix (for whoever owns that module, NOT done here to keep 36.1 in scope): give the inserted templates an explicit past `created_at`, or derive the applied month from `chrono::Local::now()`. Every story's `cargo test` gate will report this one failure until it is fixed; `2506 passed / 1 failed` is the expected shape.
 
 ## Decisions & conflicts
 - [orchestrator] sprint planning done unattended by direct append of epic-36..40 + 33 story keys to sprint-status.yaml (existing slug convention, truncated); no other epic entries touched.

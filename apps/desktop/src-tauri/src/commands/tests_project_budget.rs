@@ -544,8 +544,8 @@ fn a_template_pointing_at_a_savings_line_is_skipped_without_failing_the_batch() 
     let link = add(&active, 1, None).expect("linked");
     conn(&active)
         .execute_batch(&format!(
-            "INSERT INTO recurring_expense_templates (merchant, amount_cents, budget_category_id, day_of_month)
-                 VALUES ('Legacy', 2000, {}, 5), ('Netflix', 1500, 1, 5);",
+            "INSERT INTO recurring_expense_templates (merchant, amount_cents, budget_category_id, day_of_month, created_at)
+                 VALUES ('Legacy', 2000, {}, 5, '2026-01-01 00:00:00'), ('Netflix', 1500, 1, 5, '2026-01-01 00:00:00');",
             link.category_id
         ))
         .expect("templates");
