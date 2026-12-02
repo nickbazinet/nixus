@@ -4,6 +4,7 @@ import en from "@/locales/en.json";
 import fr from "@/locales/fr.json";
 import {
   ACCOUNT_ERROR_CODES,
+  HOUSEHOLD_ERROR_CODES,
   VALIDATION_FIELDS,
   VALIDATION_REASONS,
   type AccountErrorCode,
@@ -16,8 +17,10 @@ import {
   hostedAiIsRetryable,
   hostedAiMessageKey,
   hostedAiNeedsSignIn,
+  isBillingError,
   isCloudProfileError,
   isHostedAiError,
+  isHouseholdError,
   isSyncError,
   parseAppError,
   projectImageMessageKey,
@@ -476,6 +479,103 @@ describe("parseAppError narrows the cloud_profile envelope", () => {
     });
     expect(isHostedAiError(parsed)).toBe(false);
     expect(isSyncError(parsed)).toBe(false);
+  });
+});
+
+describe("parseAppError narrows the household envelope (HD-12)", () => {
+  it("keeps every code of the closed union and never falls through to the generic shape", () => {
+    for (const code of HOUSEHOLD_ERROR_CODES) {
+      const parsed = parseAppError({
+        type: "household",
+        code,
+        message: "A household request was refused.",
+        recoverable: false,
+      });
+      expect(isHouseholdError(parsed)).toBe(true);
+      expect(parsed).toEqual({
+        type: "household",
+        code,
+        message: "A household request was refused.",
+        recoverable: code === "rate_limited",
+      });
+      // The generic fall-through is what this module exists to remove: a household refusal
+      // must never arrive with only `{ type, message }`.
+      expect(Object.keys(parsed).sort()).toEqual([
+        "code",
+        "message",
+        "recoverable",
+        "type",
+      ]);
+    }
+  });
+
+  it("derives recoverable from the contract, not from the backend's flag", () => {
+    // `rate_limited` recovers on a retry even when the envelope claims it does not …
+    expect(
+      parseAppError({
+        type: "household",
+        code: "rate_limited",
+        message: "Too many requests.",
+        recoverable: false,
+      }),
+    ).toEqual({
+      type: "household",
+      code: "rate_limited",
+      message: "Too many requests.",
+      recoverable: true,
+    });
+
+    // … and `premium_required` never does, however the envelope is flagged: offering a retry
+    // for a plan limitation would be a lie (billing AD-12).
+    expect(
+      parseAppError({
+        type: "household",
+        code: "premium_required",
+        message: "This plan does not include household net worth.",
+        recoverable: true,
+      }),
+    ).toMatchObject({ code: "premium_required", recoverable: false });
+  });
+
+  it("reports an unknown code as null rather than as a neighbouring household claim", () => {
+    const parsed = parseAppError({
+      type: "household",
+      code: "household_imploded",
+      message: "x",
+    });
+    expect(isHouseholdError(parsed)).toBe(true);
+    expect(parsed).toEqual({
+      type: "household",
+      code: null,
+      message: "x",
+      // Nothing better to read for a code this build does not know, so the envelope's own
+      // flag is honoured — and it defaults to recoverable when absent.
+      recoverable: true,
+    });
+    // Specifically NOT any of these, each of which would make a false claim about the user.
+    for (const wrong of ["not_member", "premium_required", "household_full"]) {
+      expect((parsed as { code: string | null }).code).not.toBe(wrong);
+    }
+  });
+
+  it("is distinct from every other narrowing", () => {
+    const parsed = parseAppError({
+      type: "household",
+      code: "household_read_only",
+      message: "x",
+      recoverable: false,
+    });
+    expect(isHostedAiError(parsed)).toBe(false);
+    expect(isSyncError(parsed)).toBe(false);
+    expect(isBillingError(parsed)).toBe(false);
+    expect(isCloudProfileError(parsed)).toBe(false);
+    // And a sync failure is not a household one: `household_requires_sync` is about a
+    // household, while a transport fault is not.
+    expect(
+      isHouseholdError(
+        parseAppError({ type: "sync", code: "offline", message: "x" }),
+      ),
+    ).toBe(false);
   });
 });
 

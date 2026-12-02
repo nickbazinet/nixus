@@ -50,6 +50,23 @@ pub enum AppError {
         message: String,
         recoverable: bool,
     },
+    /// A household refusal (household HD-12). `code` is a `HouseholdErrorCode` from
+    /// `packages/shared/src/types/household.ts`, mirrored by `household::client::ERROR_CODES`,
+    /// and `recoverable` is derived from `household::client::is_recoverable` rather than decided
+    /// per call site. `message` is a fixed English sentence per code and never carries a household
+    /// name, a display name, an email or an object key (NFR-5).
+    ///
+    /// Its own variant rather than a reuse of `Sync`: two of its codes
+    /// (`household_requires_sync`, `household_unsupported_operation`) are refusals the desktop
+    /// makes about a household before any network call, and the rest are a partner's plan, an
+    /// invitation or a membership — none of which is a sync fault. Borrowing that discriminator
+    /// would make the webview render "Sync could not reach the cloud" for an expired invitation.
+    #[allow(dead_code)] // Constructed by the household client and commands (Epics 36-40).
+    Household {
+        code: String,
+        message: String,
+        recoverable: bool,
+    },
     /// A Nixus Cloud profile or local-profile demographics failure (AD-13), for BOTH homes.
     /// `code` is an `AccountErrorCode` from `packages/shared/src/types/account.ts`; `field` and
     /// `reason` come from the same contract. `message` is a fixed sentence and never carries a
@@ -91,6 +108,9 @@ impl fmt::Display for AppError {
             }
             AppError::Sync { code, message, .. } => {
                 write!(f, "Sync error ({}): {}", code, message)
+            }
+            AppError::Household { code, message, .. } => {
+                write!(f, "Household error ({}): {}", code, message)
             }
             AppError::CloudProfile { code, message, .. } => {
                 write!(f, "Cloud profile error ({}): {}", code, message)
@@ -193,6 +213,18 @@ impl Serialize for AppError {
             } => {
                 let mut map = serializer.serialize_map(Some(4))?;
                 map.serialize_entry("type", "billing")?;
+                map.serialize_entry("code", code)?;
+                map.serialize_entry("message", message)?;
+                map.serialize_entry("recoverable", recoverable)?;
+                map.end()
+            }
+            AppError::Household {
+                code,
+                message,
+                recoverable,
+            } => {
+                let mut map = serializer.serialize_map(Some(4))?;
+                map.serialize_entry("type", "household")?;
                 map.serialize_entry("code", code)?;
                 map.serialize_entry("message", message)?;
                 map.serialize_entry("recoverable", recoverable)?;
@@ -468,6 +500,68 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "Billing error (unavailable): Nixus Cloud could not be reached."
+        );
+    }
+
+    #[test]
+    fn household_error_serializes_as_the_household_type_with_the_shared_shape() {
+        let json = serde_json::to_string(&AppError::Household {
+            code: "invite_expired".to_string(),
+            message: "The invitation expired.".to_string(),
+            recoverable: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            json,
+            r#"{"type":"household","code":"invite_expired","message":"The invitation expired.","recoverable":false}"#
+        );
+        assert!(
+            !json.contains("sync"),
+            "an expired invitation must not arrive at the webview as a sync fault"
+        );
+    }
+
+    #[test]
+    fn household_error_carries_the_recoverable_flag_of_its_code() {
+        // `rate_limited` is the one household refusal a plain retry clears, which is why the
+        // contract derives the flag rather than letting each call site decide (HD-12).
+        let json = serde_json::to_string(&AppError::Household {
+            code: "rate_limited".to_string(),
+            message: "Too many requests.".to_string(),
+            recoverable: crate::household::client::is_recoverable("rate_limited"),
+        })
+        .unwrap();
+
+        assert!(json.contains(r#""code":"rate_limited""#));
+        assert!(json.contains(r#""recoverable":true"#));
+    }
+
+    #[test]
+    fn every_household_code_is_serializable_as_itself() {
+        for code in crate::household::client::ERROR_CODES {
+            let json = serde_json::to_string(&AppError::Household {
+                code: code.to_string(),
+                message: "A household request was refused.".to_string(),
+                recoverable: crate::household::client::is_recoverable(code),
+            })
+            .unwrap();
+            assert!(json.contains(&format!(r#""code":"{code}""#)));
+            assert!(json.starts_with(r#"{"type":"household","#));
+        }
+    }
+
+    #[test]
+    fn household_display_names_the_code() {
+        let error = AppError::Household {
+            code: "household_read_only".to_string(),
+            message: "Household access is read-only.".to_string(),
+            recoverable: false,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "Household error (household_read_only): Household access is read-only."
         );
     }
 }

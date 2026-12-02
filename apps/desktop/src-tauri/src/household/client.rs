@@ -1,0 +1,740 @@
+//! The Rust mirror of the household wire contract, `packages/shared/src/types/household.ts`
+//! (HD-12).
+//!
+//! This module holds the closed vocabularies, the policy numbers and the wire structs; from Story
+//! 36.6 it also holds the HTTP client, and it stays the only file that names the household API.
+//! Its tests are the desktop half of the contract tests: they read the TypeScript source for the
+//! vocabularies and round-trip the shared fixtures through these structs, so a member or a code
+//! added, removed or renamed on either side fails here.
+//!
+//! Evolution rule, same as the account and billing mirrors: unknown response members are ignored
+//! (serde's default) so a newer service cannot break an older desktop, and `Option` members
+//! serialize as `null` rather than being omitted so a round-trip is byte-for-byte.
+
+use serde::{Deserialize, Serialize};
+
+/// The closed error union (HD-12), in the contract's own order. Order is asserted, not just
+/// membership: the two lists are read side by side by anyone changing them.
+pub const ERROR_CODES: [&str; ERROR_CODE_COUNT] = [
+    "not_member",
+    "already_in_household",
+    "household_full",
+    "invite_not_found",
+    "invite_expired",
+    "invite_email_mismatch",
+    "premium_required",
+    "household_read_only",
+    "household_requires_sync",
+    "household_unsupported_operation",
+    "rate_limited",
+];
+
+pub const ERROR_CODE_COUNT: usize = 11;
+
+/// The two codes the service never emits: the desktop refuses locally, before any request
+/// (FR-3/FR-4 in 36.8 and 37.7), which is why neither carries an HTTP status.
+pub const CLIENT_ONLY_ERROR_CODES: [&str; 2] =
+    ["household_requires_sync", "household_unsupported_operation"];
+
+/// The only refusal a plain retry can clear. Everything else needs the user to change something,
+/// so `AppError::Household`'s `recoverable` is derived from this list and never guessed per site.
+pub const RECOVERABLE_ERROR_CODES: [&str; 1] = ["rate_limited"];
+
+pub const HOUSEHOLD_STATUSES: [&str; 2] = ["active", "archived"];
+pub const MEMBER_STATUSES: [&str; 3] = ["active", "grace", "removed"];
+pub const MEMBER_REMOVAL_REASONS: [&str; 3] = ["left", "removed_by_member", "lapsed"];
+pub const ACCESS_LEVELS: [&str; 2] = ["read_write", "read_only"];
+pub const PROJECTION_ITEM_KINDS: [&str; 2] = ["account", "passive_asset"];
+pub const INBOX_MESSAGE_KINDS: [&str; 3] = ["assign_upsert", "assign_remove", "move_bundle"];
+
+pub const DEFAULT_MAX_MEMBERS: u32 = 2;
+pub const HOUSEHOLD_NAME_MAX_LENGTH: usize = 60;
+pub const MEMBER_DISPLAY_NAME_MAX_LENGTH: usize = 40;
+pub const INVITE_TTL_DAYS: i64 = 7;
+pub const MAX_PENDING_INVITES: usize = 3;
+pub const INVITE_CREATIONS_PER_USER_PER_DAY: u32 = 10;
+pub const GRACE_DAYS: i64 = 7;
+/// STS's floor, and therefore the brokered session length (HD-3).
+pub const CREDENTIALS_DURATION_SECONDS: i64 = 900;
+pub const PROJECTION_FORMAT_VERSION: u16 = 1;
+pub const INBOX_FORMAT_VERSION: u16 = 1;
+
+pub fn is_error_code(code: &str) -> bool {
+    ERROR_CODES.contains(&code)
+}
+
+/// Maps a wire code onto the closed union, or `None` for one this build has never heard of.
+///
+/// `None` rather than a nearest neighbour, which is what the account and billing mirrors degrade
+/// to: this union has no "something went wrong" member, and every code it does have makes a
+/// specific claim about the household or the plan. Reporting an unknown refusal as `not_member`
+/// would tell someone they had been removed. The caller still reports it as a household failure.
+pub fn normalize_error_code(code: &str) -> Option<&'static str> {
+    ERROR_CODES.iter().find(|known| **known == code).copied()
+}
+
+/// Whether re-sending the same request unchanged could plausibly succeed, i.e.
+/// `AppError::Household`'s `recoverable`.
+pub fn is_recoverable(code: &str) -> bool {
+    RECOVERABLE_ERROR_CODES.contains(&code)
+}
+
+/// `HOUSEHOLD#<hid>/META`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HouseholdWire {
+    pub household_id: String,
+    pub name: String,
+    pub status: String,
+    pub max_members: u32,
+    pub version: u64,
+    pub created_at: String,
+}
+
+/// `HOUSEHOLD#<hid>/MEMBER#<sub>`. `display_name` is the only name attribution ever renders; the
+/// household wire carries no email, and `member_sub` is a key, never shown.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemberWire {
+    pub member_sub: String,
+    pub display_name: String,
+    pub status: String,
+    pub joined_at: String,
+    pub grace_ends_at: Option<String>,
+    pub removed_at: Option<String>,
+    pub removal_reason: Option<String>,
+}
+
+/// The caller's membership. `member_sub` indexes `members` instead of repeating the caller's own
+/// row, so one response cannot describe the same member two ways (`member_for`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HouseholdMembershipWire {
+    pub household: HouseholdWire,
+    pub member_sub: String,
+    pub members: Vec<MemberWire>,
+}
+
+impl HouseholdMembershipWire {
+    /// The caller's own row, or `None` if a response ever contradicted itself.
+    pub fn member_for_caller(&self) -> Option<&MemberWire> {
+        self.members
+            .iter()
+            .find(|member| member.member_sub == self.member_sub)
+    }
+}
+
+/// An invitation. `email` is `Some` only on an invite returned to a member of the inviting
+/// household; an invitee-facing invite omits the address it was addressed to (NFR-5).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InviteWire {
+    pub invite_id: String,
+    pub household_id: String,
+    pub household_name: String,
+    pub inviter_display_name: String,
+    pub email: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// `GET /v1/household/me`. Belonging to no household is an ordinary 200, never an error (HD-5).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HouseholdMeWire {
+    pub membership: Option<HouseholdMembershipWire>,
+    pub pending_invites: Vec<InviteWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateHouseholdRequestWire {
+    pub name: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenameHouseholdRequestWire {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateInviteRequestWire {
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcceptInviteRequestWire {
+    pub display_name: String,
+}
+
+/// `POST /v1/household/credentials` — the only shape in this contract that carries a secret.
+///
+/// `Serialize` is derived ONLY under `cfg(test)`, where the parity test needs it: a production
+/// build therefore has no serde path that could write one of these into a log line, a JSON store
+/// or a sync object, which is the same guarantee `sync::auth::VendedCredentials` gets by having no
+/// `Serialize` at all. `Debug` is hand-written and redacted for the same reason.
+///
+/// `prefix` is authoritative and is what every object key is built from, so one server-side change
+/// of layout cannot leave a client writing outside what the session policy allows.
+#[derive(Clone, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+pub struct HouseholdCredentialsWire {
+    pub access: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: String,
+    pub expires_at: String,
+    pub bucket: String,
+    pub region: String,
+    pub prefix: String,
+}
+
+impl HouseholdCredentialsWire {
+    pub fn is_read_only(&self) -> bool {
+        self.access == "read_only"
+    }
+}
+
+impl std::fmt::Debug for HouseholdCredentialsWire {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HouseholdCredentialsWire")
+            .field("access", &self.access)
+            .field("expires_at", &self.expires_at)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("prefix", &self.prefix)
+            .field("access_key_id", &"<redacted>")
+            .field("secret_access_key", &"<redacted>")
+            .field("session_token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// One shared account or asset in a member's projection (HD-8, format v1).
+///
+/// Flat, with one money member per kind: the publisher recomputes both local tables into one
+/// array and the reader sums it, and a flat record round-trips through serde with exact member
+/// equality — which is what lets the parity test fail on a single renamed member.
+/// `amount_cents` is the only place the kind-to-money rule lives.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HouseholdProjectionItem {
+    pub source_uuid: String,
+    pub kind: String,
+    pub name: String,
+    /// The local `account_type` or `asset_type` verbatim. Named `item_type` rather than `type` so
+    /// neither side needs a raw identifier.
+    pub item_type: String,
+    pub institution: Option<String>,
+    pub currency: Option<String>,
+    pub balance_cents: Option<i64>,
+    pub value_cents: Option<i64>,
+    pub as_of: String,
+}
+
+impl HouseholdProjectionItem {
+    /// The item's contribution in cents, or `None` when the record contradicts its own kind.
+    ///
+    /// `None` rather than `0`: a shared item whose money member is missing is a bug on the
+    /// writer's side, and counting it as nothing would quietly understate household net worth.
+    pub fn amount_cents(&self) -> Option<i64> {
+        if self.kind == "account" {
+            self.balance_cents
+        } else {
+            self.value_cents
+        }
+    }
+}
+
+/// `hh/<hid>/members/<sub>/shared` payload, format v1. The byte framing around it (sync header +
+/// zstd) and its golden tests belong to Story 38.2.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HouseholdProjectionV1 {
+    pub format_version: u16,
+    pub member_sub: String,
+    pub household_id: String,
+    pub generated_at: String,
+    pub items: Vec<HouseholdProjectionItem>,
+}
+
+/// The household API's error envelope. Flat: no code carries a member of its own, so the surface
+/// resolves its copy from `code` alone and `message` — a fixed English support sentence — is never
+/// rendered and never carries a submitted value, an email or an object key (NFR-5).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HouseholdErrorWire {
+    pub code: String,
+    pub message: String,
+    /// Always set by the dispatcher — the household API is the only producer of this envelope —
+    /// and required here so the member set matches the contract's interface exactly.
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HouseholdErrorEnvelopeWire {
+    pub error: HouseholdErrorWire,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::path::PathBuf;
+
+    fn shared_types_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../packages/shared/src/types")
+    }
+
+    fn contract_source() -> String {
+        std::fs::read_to_string(shared_types_dir().join("household.ts"))
+            .expect("household.ts is readable")
+    }
+
+    fn fixtures() -> Value {
+        let raw = std::fs::read_to_string(shared_types_dir().join("household.fixtures.json"))
+            .expect("household.fixtures.json is readable");
+        serde_json::from_str(&raw).expect("fixtures parse")
+    }
+
+    /// The quoted members of `export const <name> = [ ... ] as const`, comments skipped. The same
+    /// reader `account_contract` and `billing_client` use, so every contract test parses alike.
+    fn ts_array(source: &str, name: &str) -> Vec<String> {
+        let start_marker = format!("export const {name} = [");
+        let start = source
+            .find(&start_marker)
+            .unwrap_or_else(|| panic!("{name} is declared in household.ts"))
+            + start_marker.len();
+        let end = start + source[start..].find("] as const").expect("array is closed");
+
+        source[start..end]
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("/**") && !line.starts_with('*'))
+            .flat_map(|line| line.split(','))
+            .filter_map(|item| {
+                let item = item.trim();
+                item.strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    fn ts_number(source: &str, name: &str) -> String {
+        let marker = format!("export const {name} = ");
+        let start = source
+            .find(&marker)
+            .unwrap_or_else(|| panic!("{name} is declared in household.ts"))
+            + marker.len();
+        let end = start + source[start..].find(';').expect("statement ends");
+        source[start..end].trim().to_string()
+    }
+
+    fn strs(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    /// Deserializes a fixture into `T` and asserts that re-serializing reproduces the fixture
+    /// EXACTLY.
+    ///
+    /// That equality is the whole parity mechanism, and it fails in every direction that matters:
+    /// a member this side gained appears in the output and not in the fixture; a member it lost or
+    /// renamed is in the fixture and not in the output (or fails to deserialize outright); a
+    /// member whose type changed comes back as different JSON. The TypeScript half pins the same
+    /// fixture against `Record<keyof T, true>` literals, so the fixture is the hinge and neither
+    /// side can move without the other failing.
+    fn round_trip<T>(fixtures: &Value, name: &str) -> T
+    where
+        T: serde::de::DeserializeOwned + Serialize,
+    {
+        let fixture = fixtures
+            .get(name)
+            .unwrap_or_else(|| panic!("the {name} fixture exists"));
+        let parsed: T = serde_json::from_value(fixture.clone())
+            .unwrap_or_else(|error| panic!("{name} deserializes into the Rust mirror: {error}"));
+        assert_eq!(
+            &serde_json::to_value(&parsed).expect("the mirror serializes"),
+            fixture,
+            "{name} must round-trip member for member: a member added, removed or renamed on \
+             either side of the contract shows up here"
+        );
+        parsed
+    }
+
+    // --- the closed vocabularies, read from the contract's own source ---------------------
+
+    #[test]
+    fn the_error_union_matches_the_shared_contract_exactly_and_in_order() {
+        let source = contract_source();
+        assert_eq!(
+            strs(&ERROR_CODES),
+            ts_array(&source, "HOUSEHOLD_ERROR_CODES"),
+            "the closed error union is the same on both sides, in the same order"
+        );
+        assert_eq!(ERROR_CODES.len(), ERROR_CODE_COUNT);
+        assert_eq!(
+            strs(&CLIENT_ONLY_ERROR_CODES),
+            ts_array(&source, "HOUSEHOLD_CLIENT_ONLY_ERROR_CODES")
+        );
+        assert_eq!(
+            strs(&RECOVERABLE_ERROR_CODES),
+            ts_array(&source, "HOUSEHOLD_RECOVERABLE_ERROR_CODES")
+        );
+        for code in CLIENT_ONLY_ERROR_CODES {
+            assert!(is_error_code(code), "{code} is part of the union");
+        }
+    }
+
+    #[test]
+    fn every_other_vocabulary_matches_the_shared_contract() {
+        let source = contract_source();
+        assert_eq!(
+            strs(&HOUSEHOLD_STATUSES),
+            ts_array(&source, "HOUSEHOLD_STATUSES")
+        );
+        assert_eq!(strs(&MEMBER_STATUSES), ts_array(&source, "MEMBER_STATUSES"));
+        assert_eq!(
+            strs(&MEMBER_REMOVAL_REASONS),
+            ts_array(&source, "MEMBER_REMOVAL_REASONS")
+        );
+        assert_eq!(
+            strs(&ACCESS_LEVELS),
+            ts_array(&source, "HOUSEHOLD_ACCESS_LEVELS")
+        );
+        assert_eq!(
+            strs(&PROJECTION_ITEM_KINDS),
+            ts_array(&source, "HOUSEHOLD_PROJECTION_ITEM_KINDS")
+        );
+        assert_eq!(
+            strs(&INBOX_MESSAGE_KINDS),
+            ts_array(&source, "HOUSEHOLD_INBOX_MESSAGE_KINDS")
+        );
+    }
+
+    #[test]
+    fn every_policy_number_matches_the_shared_contract() {
+        let source = contract_source();
+        for (name, mirrored) in [
+            (
+                "HOUSEHOLD_DEFAULT_MAX_MEMBERS",
+                DEFAULT_MAX_MEMBERS.to_string(),
+            ),
+            (
+                "HOUSEHOLD_NAME_MAX_LENGTH",
+                HOUSEHOLD_NAME_MAX_LENGTH.to_string(),
+            ),
+            (
+                "MEMBER_DISPLAY_NAME_MAX_LENGTH",
+                MEMBER_DISPLAY_NAME_MAX_LENGTH.to_string(),
+            ),
+            ("HOUSEHOLD_INVITE_TTL_DAYS", INVITE_TTL_DAYS.to_string()),
+            (
+                "HOUSEHOLD_MAX_PENDING_INVITES",
+                MAX_PENDING_INVITES.to_string(),
+            ),
+            (
+                "HOUSEHOLD_INVITE_CREATIONS_PER_USER_PER_DAY",
+                INVITE_CREATIONS_PER_USER_PER_DAY.to_string(),
+            ),
+            ("HOUSEHOLD_GRACE_DAYS", GRACE_DAYS.to_string()),
+            (
+                "HOUSEHOLD_CREDENTIALS_DURATION_SECONDS",
+                CREDENTIALS_DURATION_SECONDS.to_string(),
+            ),
+            (
+                "HOUSEHOLD_PROJECTION_FORMAT_VERSION",
+                PROJECTION_FORMAT_VERSION.to_string(),
+            ),
+            (
+                "HOUSEHOLD_INBOX_FORMAT_VERSION",
+                INBOX_FORMAT_VERSION.to_string(),
+            ),
+        ] {
+            assert_eq!(ts_number(&source, name), mirrored, "{name} drifted");
+        }
+    }
+
+    /// Every service-emitted code carries exactly one HTTP status, and neither client-only code
+    /// carries any. Read out of the contract rather than restated, so a code added to the union
+    /// without a status fails on this side too.
+    #[test]
+    fn the_status_map_covers_the_service_half_of_the_union() {
+        let source = contract_source();
+        let marker = "export const HOUSEHOLD_ERROR_HTTP_STATUS = {";
+        let start = source.find(marker).expect("the status map is declared") + marker.len();
+        let end = start + source[start..].find('}').expect("the map is closed");
+
+        let mut mapped: Vec<String> = Vec::new();
+        for line in source[start..end].lines() {
+            let Some((code, status)) = line.trim().trim_end_matches(',').split_once(": ") else {
+                continue;
+            };
+            let status: u16 = status.trim().parse().expect("a numeric status");
+            assert!(
+                (400..500).contains(&status),
+                "a refusal is a 4xx, and {code} is {status}"
+            );
+            mapped.push(code.trim().to_string());
+        }
+
+        let expected: Vec<String> = ERROR_CODES
+            .iter()
+            .filter(|code| !CLIENT_ONLY_ERROR_CODES.contains(code))
+            .map(|code| code.to_string())
+            .collect();
+        assert_eq!(mapped, expected);
+    }
+
+    #[test]
+    fn only_rate_limiting_is_recoverable() {
+        for code in ERROR_CODES {
+            assert_eq!(
+                is_recoverable(code),
+                code == "rate_limited",
+                "{code}'s recoverability"
+            );
+        }
+        assert!(!is_recoverable("household_exploded"));
+    }
+
+    #[test]
+    fn an_unknown_error_code_normalizes_to_none_rather_than_to_a_neighbour() {
+        assert_eq!(normalize_error_code("household_exploded"), None);
+        assert_eq!(normalize_error_code("unavailable"), None);
+        assert_eq!(normalize_error_code(""), None);
+        for code in ERROR_CODES {
+            assert_eq!(normalize_error_code(code), Some(code));
+        }
+    }
+
+    // --- the shared fixtures, round-tripped member for member -----------------------------
+
+    #[test]
+    fn every_wire_shape_round_trips_the_shared_fixtures() {
+        let fixtures = fixtures();
+
+        for name in ["me_no_household", "me_member", "me_invitee"] {
+            round_trip::<HouseholdMeWire>(&fixtures, name);
+        }
+        for name in ["household", "household_archived"] {
+            round_trip::<HouseholdWire>(&fixtures, name);
+        }
+        for name in ["member_active", "member_grace", "member_removed"] {
+            round_trip::<MemberWire>(&fixtures, name);
+        }
+        for name in ["invite_for_member", "invite_for_invitee"] {
+            round_trip::<InviteWire>(&fixtures, name);
+        }
+        for name in ["credentials_read_write", "credentials_read_only"] {
+            round_trip::<HouseholdCredentialsWire>(&fixtures, name);
+        }
+        round_trip::<CreateHouseholdRequestWire>(&fixtures, "create_household_request");
+        round_trip::<RenameHouseholdRequestWire>(&fixtures, "rename_household_request");
+        round_trip::<CreateInviteRequestWire>(&fixtures, "create_invite_request");
+        round_trip::<AcceptInviteRequestWire>(&fixtures, "accept_invite_request");
+        for name in ["projection", "projection_empty"] {
+            round_trip::<HouseholdProjectionV1>(&fixtures, name);
+        }
+    }
+
+    #[test]
+    fn me_reports_no_membership_as_an_ordinary_answer() {
+        let fixtures = fixtures();
+        let me: HouseholdMeWire = round_trip(&fixtures, "me_no_household");
+        assert!(me.membership.is_none());
+        assert!(me.pending_invites.is_empty());
+    }
+
+    #[test]
+    fn the_callers_own_member_row_is_found_once_and_never_duplicated() {
+        let fixtures = fixtures();
+        let me: HouseholdMeWire = round_trip(&fixtures, "me_member");
+        let membership = me.membership.expect("a membership");
+
+        let caller = membership.member_for_caller().expect("the caller's row");
+        assert_eq!(caller.member_sub, membership.member_sub);
+        assert_eq!(caller.status, "active");
+        assert_eq!(
+            membership
+                .members
+                .iter()
+                .filter(|member| member.member_sub == membership.member_sub)
+                .count(),
+            1
+        );
+
+        for member in &membership.members {
+            assert!(MEMBER_STATUSES.contains(&member.status.as_str()));
+            match member.status.as_str() {
+                "grace" => {
+                    assert!(member.grace_ends_at.is_some());
+                    assert!(member.removed_at.is_none());
+                }
+                "removed" => {
+                    assert!(member.removed_at.is_some());
+                    let reason = member.removal_reason.as_deref().expect("a reason");
+                    assert!(MEMBER_REMOVAL_REASONS.contains(&reason));
+                }
+                _ => {
+                    assert!(member.grace_ends_at.is_none());
+                    assert!(member.removal_reason.is_none());
+                }
+            }
+        }
+
+        let orphaned = HouseholdMembershipWire {
+            member_sub: "someone-else".to_string(),
+            ..membership
+        };
+        assert!(orphaned.member_for_caller().is_none());
+    }
+
+    #[test]
+    fn an_invitee_facing_invite_carries_no_address() {
+        let fixtures = fixtures();
+        let for_member: InviteWire = round_trip(&fixtures, "invite_for_member");
+        assert!(for_member.email.is_some());
+
+        let for_invitee: InviteWire = round_trip(&fixtures, "invite_for_invitee");
+        assert!(
+            for_invitee.email.is_none(),
+            "an invitee already knows their own address, so it stays off this wire"
+        );
+
+        let me: HouseholdMeWire = round_trip(&fixtures, "me_invitee");
+        assert_eq!(me.pending_invites.len(), 1);
+        assert!(me.pending_invites[0].email.is_none());
+        assert_eq!(me.pending_invites[0].inviter_display_name, "Ada");
+    }
+
+    #[test]
+    fn credentials_report_their_access_and_never_print_their_secrets() {
+        let fixtures = fixtures();
+        let read_write: HouseholdCredentialsWire = round_trip(&fixtures, "credentials_read_write");
+        assert!(ACCESS_LEVELS.contains(&read_write.access.as_str()));
+        assert!(!read_write.is_read_only());
+        assert!(read_write.prefix.starts_with("hh/"));
+        assert!(read_write.prefix.ends_with('/'));
+
+        let read_only: HouseholdCredentialsWire = round_trip(&fixtures, "credentials_read_only");
+        assert!(read_only.is_read_only());
+
+        let printed = format!("{read_write:?}");
+        assert!(!printed.contains(&read_write.secret_access_key));
+        assert!(!printed.contains(&read_write.session_token));
+        assert!(!printed.contains(&read_write.access_key_id));
+        assert!(printed.contains("<redacted>"));
+        assert!(printed.contains("read_write"), "the access level is safe");
+    }
+
+    #[test]
+    fn a_projection_item_carries_exactly_one_money_member_for_its_kind() {
+        let fixtures = fixtures();
+        let projection: HouseholdProjectionV1 = round_trip(&fixtures, "projection");
+        assert_eq!(projection.format_version, PROJECTION_FORMAT_VERSION);
+        assert_eq!(projection.items.len(), 3);
+
+        for item in &projection.items {
+            assert!(PROJECTION_ITEM_KINDS.contains(&item.kind.as_str()));
+            if item.kind == "account" {
+                assert!(item.balance_cents.is_some());
+                assert!(item.value_cents.is_none());
+                assert!(item.currency.is_some());
+            } else {
+                assert!(item.value_cents.is_some());
+                assert!(item.balance_cents.is_none());
+                assert!(item.institution.is_none());
+                assert!(item.currency.is_none());
+            }
+            assert!(item.amount_cents().is_some());
+        }
+
+        // A liability is an account whose type is a liability type, so a negative balance is
+        // ordinary and the projection takes no position on it.
+        assert_eq!(
+            projection
+                .items
+                .iter()
+                .filter_map(HouseholdProjectionItem::amount_cents)
+                .collect::<Vec<i64>>(),
+            vec![412_300, -87_450, 42_500_000]
+        );
+
+        let empty: HouseholdProjectionV1 = round_trip(&fixtures, "projection_empty");
+        assert!(empty.items.is_empty());
+    }
+
+    #[test]
+    fn a_projection_item_that_contradicts_its_kind_reports_no_amount() {
+        let fixtures = fixtures();
+        let mut projection: HouseholdProjectionV1 = round_trip(&fixtures, "projection");
+        projection.items[0].balance_cents = None;
+        assert_eq!(projection.items[0].amount_cents(), None);
+    }
+
+    #[test]
+    fn the_error_fixtures_cover_the_service_half_of_the_union_with_no_personal_data() {
+        let fixtures = fixtures();
+        let envelopes = fixtures["errors"].as_array().expect("the errors array");
+
+        let mut seen: Vec<String> = Vec::new();
+        for (index, entry) in envelopes.iter().enumerate() {
+            let envelope: HouseholdErrorEnvelopeWire =
+                serde_json::from_value(entry.clone()).expect("an error envelope");
+            assert_eq!(
+                serde_json::to_value(&envelope).expect("the mirror serializes"),
+                *entry,
+                "error envelope {index} must round-trip member for member"
+            );
+            assert!(
+                normalize_error_code(&envelope.error.code).is_some(),
+                "{} is part of the closed union",
+                envelope.error.code
+            );
+            assert!(!envelope.error.request_id.is_empty());
+            // A fixed English support sentence: no email, no display name, no object key (NFR-5).
+            let message = &envelope.error.message;
+            for forbidden in ["@", "example.com", "Ada", "Charles", "hh/"] {
+                assert!(
+                    !message.contains(forbidden),
+                    "{} must not carry {forbidden}",
+                    envelope.error.code
+                );
+            }
+            seen.push(envelope.error.code);
+        }
+
+        seen.sort();
+        let mut expected: Vec<String> = ERROR_CODES
+            .iter()
+            .filter(|code| !CLIENT_ONLY_ERROR_CODES.contains(code))
+            .map(|code| code.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(seen, expected);
+    }
+
+    /// Additive evolution: a newer service's extra member must not break an older desktop.
+    #[test]
+    fn an_unknown_response_member_is_ignored() {
+        let mut fixtures = fixtures();
+        fixtures["me_member"]["membership"]["household"]["currency"] =
+            serde_json::json!("CAD");
+        fixtures["me_member"]["theme"] = serde_json::json!("dark");
+
+        let me: HouseholdMeWire = serde_json::from_value(fixtures["me_member"].clone())
+            .expect("unknown members are ignored");
+        assert_eq!(
+            me.membership.expect("a membership").household.name,
+            "The Lovelaces"
+        );
+    }
+
+    /// A member the mirror declares and the contract does not is the other direction of the same
+    /// drift, and it must fail rather than deserialize as a default.
+    #[test]
+    fn a_response_missing_a_contract_member_fails_to_deserialize() {
+        let mut fixtures = fixtures();
+        let household = fixtures["household"]
+            .as_object_mut()
+            .expect("an object");
+        household.remove("max_members");
+
+        let parsed: Result<HouseholdWire, _> =
+            serde_json::from_value(fixtures["household"].clone());
+        assert!(parsed.is_err(), "a missing contract member is a failure");
+    }
+}

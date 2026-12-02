@@ -13,6 +13,7 @@ mod entitlements;
 mod error;
 mod financial_health;
 mod home_surface;
+mod household;
 mod json_store;
 mod maintenance;
 mod models;

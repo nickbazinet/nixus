@@ -1,10 +1,13 @@
 import {
   VALIDATION_FIELDS,
   VALIDATION_REASONS,
+  isHouseholdErrorRecoverable,
   toAccountErrorCode,
   toBillingErrorCode,
+  toHouseholdErrorCode,
   type AccountErrorCode,
   type BillingErrorCode,
+  type HouseholdErrorCode,
   type ValidationField,
   type ValidationReason,
 } from "@nixus/shared";
@@ -267,11 +270,40 @@ export interface GenericAppError {
   readonly message: string | undefined;
 }
 
+/**
+ * `AppError::Household` (household HD-12). `code` is a `HouseholdErrorCode` from the shared
+ * contract, and `recoverable` is the contract's own `isHouseholdErrorRecoverable` for every code
+ * this build knows — the envelope's flag is read only for one it does not.
+ *
+ * Its own variant rather than a reuse of `SyncError`: two of its codes are refusals the desktop
+ * makes before any network call (`household_requires_sync`, `household_unsupported_operation`) and
+ * the rest are about an invitation, a membership or a partner's plan — so rendering sync copy
+ * ("Sync could not reach the cloud") for them would be a confident wrong diagnosis, which is the
+ * exact failure this module exists to remove.
+ *
+ * `code` is `null` for a refusal a newer backend named and this build has never heard of. It is
+ * deliberately not degraded to a neighbouring code, because this union has no "something went
+ * wrong" member and every code it does have makes a specific claim: degrading to `not_member`
+ * would tell someone they had been removed from their household, and to `premium_required` would
+ * send a paying subscriber to the pricing page. The error is still a `household` one, so a surface
+ * renders its own household-shaped fallback and never the generic message.
+ *
+ * `message` is a fixed English support sentence carrying no household name, display name, email or
+ * object key (NFR-5); the UI resolves its EN/FR copy from `code` and never renders it.
+ */
+export interface HouseholdError {
+  readonly type: "household";
+  readonly code: HouseholdErrorCode | null;
+  readonly message: string;
+  readonly recoverable: boolean;
+}
+
 export type ParsedAppError =
   | HostedAiError
   | SyncError
   | BillingError
   | CloudProfileError
+  | HouseholdError
   | GenericAppError;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -294,6 +326,12 @@ export function isCloudProfileError(
   error: ParsedAppError,
 ): error is CloudProfileError {
   return error.type === "cloud_profile";
+}
+
+export function isHouseholdError(
+  error: ParsedAppError,
+): error is HouseholdError {
+  return error.type === "household";
 }
 
 /**
@@ -366,6 +404,25 @@ export function parseAppError(error: unknown): ParsedAppError {
       field: oneOf(VALIDATION_FIELDS, error.field),
       reason: oneOf(VALIDATION_REASONS, error.reason),
       recoverable: error.recoverable !== false,
+    };
+  }
+
+  if (type === "household") {
+    // An unknown code becomes `null` rather than a neighbour (see `HouseholdError`), and the
+    // envelope still reports as `household`, so a refusal this build cannot name never falls
+    // through to the generic message.
+    const code = toHouseholdErrorCode(error.code);
+
+    return {
+      type: "household",
+      code,
+      message: message ?? "",
+      // The contract decides recoverability per code; the backend's flag is only trusted for a
+      // code this build does not know, where there is nothing better to read.
+      recoverable:
+        code === null
+          ? error.recoverable !== false
+          : isHouseholdErrorRecoverable(code),
     };
   }
 
