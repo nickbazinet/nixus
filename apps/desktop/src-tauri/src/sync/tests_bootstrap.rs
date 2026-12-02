@@ -107,9 +107,13 @@ fn summary_of(db_path: &Path) -> LocalData {
 /// A cloud that holds the owner object and a published snapshot of `source`.
 async fn published_cloud(source: &Path) -> (Arc<FakeObjectStore>, FakeGatedStore, BuiltSnapshot) {
     let store = Arc::new(FakeObjectStore::default());
-    let built = build_snapshot(source, schema_version())
-        .await
-        .expect("the snapshot builds");
+    let built = build_snapshot(
+        source,
+        schema_version(),
+        crate::sync::scope::ScopedRegistry::PERSONAL,
+    )
+    .await
+    .expect("the snapshot builds");
 
     store.seed(
         OWNER_OBJECT_KEY,

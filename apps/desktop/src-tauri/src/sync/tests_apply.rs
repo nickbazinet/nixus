@@ -102,7 +102,13 @@ impl Computer {
     }
 
     fn receive(&self, batch: &SegmentBatch) -> ApplyReport {
-        apply::apply_batch(&self.apply, &self.clock, batch).expect("the batch applies")
+        apply::apply_batch(
+            &self.apply,
+            &self.clock,
+            batch,
+            crate::sync::scope::ScopedRegistry::PERSONAL,
+        )
+        .expect("the batch applies")
     }
 
     fn uuid_of(&self, table: &str, row_id: i64) -> [u8; 16] {
@@ -553,7 +559,12 @@ fn a_batch_that_dies_midway_leaves_the_vector_and_the_rows_untouched() {
         )],
     };
 
-    let outcome = apply::apply_batch(&receiver.apply, &receiver.clock, &doomed);
+    let outcome = apply::apply_batch(
+        &receiver.apply,
+        &receiver.clock,
+        &doomed,
+        crate::sync::scope::ScopedRegistry::PERSONAL,
+    );
 
     assert!(
         outcome.is_err(),
@@ -592,7 +603,12 @@ fn a_segment_that_skips_a_gap_is_refused_and_stays_owed() {
 
     receiver.receive(&first);
 
-    let refused = apply::apply_batch(&receiver.apply, &receiver.clock, &third);
+    let refused = apply::apply_batch(
+        &receiver.apply,
+        &receiver.clock,
+        &third,
+        crate::sync::scope::ScopedRegistry::PERSONAL,
+    );
 
     assert!(
         refused.is_err(),
@@ -879,8 +895,13 @@ fn a_remote_delta_for_a_pre_capture_account_keeps_its_opening_balance() {
         "the remote credit wiped out the opening balance instead of moving it"
     );
 
-    let reconciled = reconcile::reconcile_all(&receiver.apply, &receiver.clock, &receiver.install)
-        .expect("the reconcile pass runs");
+    let reconciled = reconcile::reconcile_all(
+        &receiver.apply,
+        &receiver.clock,
+        &receiver.install,
+        crate::sync::scope::ScopedRegistry::PERSONAL,
+    )
+    .expect("the reconcile pass runs");
     assert_eq!(
         reconciled.balances, 1,
         "reconcile must publish the base the row never had: {reconciled:?}"

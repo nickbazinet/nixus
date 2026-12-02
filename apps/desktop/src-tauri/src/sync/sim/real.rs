@@ -226,6 +226,7 @@ impl RealEngine {
                 seq,
                 messages: verified.messages,
             },
+            self.registry,
         )
         .map_err(sql)?;
 
@@ -669,7 +670,7 @@ impl ReplicaEngine for RealEngine {
     fn bootstrap_image(&mut self) -> Result<Option<Vec<u8>>, SimError> {
         self.fold_wal()?;
         let schema_version = u32::try_from(crate::db::latest_schema_version()).unwrap_or(u32::MAX);
-        let built = snapshot::build_snapshot_blocking(&self.db_path, schema_version)
+        let built = snapshot::build_snapshot_blocking(&self.db_path, schema_version, self.registry)
             .map_err(|error| SimError::Model(format!("a snapshot could not be built: {error}")))?;
 
         Ok(Some(built.object))
@@ -717,7 +718,8 @@ impl ReplicaEngine for RealEngine {
         // `reopen_applier` resets the pull cursor for the same reason).
         self.buffered.clear();
 
-        apply::replay_own_unsent(&self.apply, &self.clock, &self.install).map_err(sql)?;
+        apply::replay_own_unsent(&self.apply, &self.clock, &self.install, self.registry)
+            .map_err(sql)?;
 
         Ok(true)
     }

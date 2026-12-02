@@ -121,7 +121,7 @@ pub struct TableRule {
 /// One column's merge kind. Declared only for `Synced` and `AppendOnly` tables: a `LocalOnly`
 /// table's columns are never compared, hashed or shipped, so a merge kind for them would be a fact
 /// about nothing.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnRule {
     pub table: &'static str,
     pub column: &'static str,
@@ -812,26 +812,88 @@ mod tests {
         );
 
         for table in natural {
-            let unique: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM pragma_index_list(?1) WHERE \"unique\" = 1",
-                    [table],
-                    |row| row.get(0),
-                )
-                .expect("the index list reads");
-            let text_primary_key: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE pk > 0",
-                    [table],
-                    |row| row.get(0),
-                )
-                .expect("the pk list reads");
-
-            assert!(
-                unique > 0 || text_primary_key > 0,
-                "{table} is classified Natural but has no key two computers could both compute"
-            );
+            assert_natural_key_exists(&conn, table);
         }
+    }
+
+    fn assert_natural_key_exists(conn: &Connection, table: &str) {
+        let unique: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_index_list(?1) WHERE \"unique\" = 1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("the index list reads");
+        let text_primary_key: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE pk > 0",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("the pk list reads");
+
+        assert!(
+            unique > 0 || text_primary_key > 0,
+            "{table} is classified Natural but has no key two computers could both compute"
+        );
+    }
+
+    /// The same claim over HD-7's overlay, which classifies one MORE table `Natural` — and the
+    /// documented exception, which is the honest part (36.7 review finding 3).
+    ///
+    /// `net_worth_snapshots` has an index on `snapshot_date` but NOT a unique one, and adding one
+    /// is refused deliberately: a personal dataset that has already synced can hold two rows for
+    /// one date (the table is `Surrogate` there, and the sync spine records exactly that as a
+    /// deferred risk), so a `CREATE UNIQUE INDEX` migration would fail at launch on real data.
+    /// The guarantee a household needs is therefore enforced in two places that cannot disagree:
+    /// `db::net_worth` writes by UPSERT-ON-DATE locally, and the derived identity
+    /// (`identity::net_worth_snapshot`) is what makes two members' rows for one day ONE row.
+    #[test]
+    fn every_naturally_identified_table_of_the_household_overlay_has_a_key_or_a_named_reason() {
+        use crate::sync::scope::ScopedRegistry;
+
+        let (_dir, conn) = dataset();
+
+        let natural: Vec<&'static str> = TABLES
+            .iter()
+            .filter_map(|base| ScopedRegistry::HOUSEHOLD.table(base.table))
+            .filter(|rule| matches!(rule.identity, Some(Natural)))
+            .map(|rule| rule.table)
+            .collect();
+
+        assert!(
+            natural.contains(&"net_worth_snapshots"),
+            "HD-7 makes the household's net worth naturally identified (FR-23)"
+        );
+
+        /// The one table whose uniqueness is enforced by its write path instead of by an index.
+        const ENFORCED_BY_UPSERT: [&str; 1] = ["net_worth_snapshots"];
+
+        for table in natural {
+            if ENFORCED_BY_UPSERT.contains(&table) {
+                continue;
+            }
+            assert_natural_key_exists(&conn, table);
+        }
+
+        // The write path that IS the guarantee for the exception: recording twice for one day
+        // leaves one row, so the local writer can never be the source of a second one.
+        let first = crate::db::net_worth::record_net_worth_snapshot(&conn)
+            .expect("the first record writes");
+        let second = crate::db::net_worth::record_net_worth_snapshot(&conn)
+            .expect("the second record writes");
+        assert_eq!(
+            first.snapshot_date, second.snapshot_date,
+            "both calls are about the same day"
+        );
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM net_worth_snapshots WHERE snapshot_date = ?1",
+                [&first.snapshot_date],
+                |row| row.get(0),
+            )
+            .expect("the count reads");
+        assert_eq!(rows, 1, "the local writer upserts by date");
     }
 
     #[test]

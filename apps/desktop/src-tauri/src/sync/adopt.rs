@@ -68,6 +68,7 @@ use crate::error::AppError;
 use super::capture::payload;
 use super::identity;
 use super::registry;
+use super::scope::ScopedRegistry;
 
 /// Domain separation, versioned with the facts: a digest of one version can never be mistaken for
 /// another's.
@@ -279,14 +280,15 @@ pub(crate) fn legacy_identity(
     row_id: i64,
     observed: Option<&Observed>,
     mut ordinals: Option<&mut Ordinals>,
+    registry: ScopedRegistry,
 ) -> Result<Option<RowUuid>, AppError> {
     if let Some(found) = sync_identity::lookup(conn, table, row_id)? {
         return Ok(Some(found));
     }
 
-    let rule = registry::table(table).ok_or_else(|| unclassified(table))?;
+    let rule = registry.table(table).ok_or_else(|| unclassified(table))?;
     let facts = facts_of(rule.table).ok_or_else(|| unclassified(table))?;
-    let Some(digest) = creation_digest(conn, facts, row_id, observed, None)? else {
+    let Some(digest) = creation_digest(conn, facts, row_id, observed, None, registry)? else {
         return Ok(None);
     };
 
@@ -337,6 +339,7 @@ fn creation_digest(
     row_id: i64,
     observed: Option<&Observed>,
     remap: Option<&Remap>,
+    registry: ScopedRegistry,
 ) -> Result<Option<[u8; 32]>, AppError> {
     let wanted: Vec<&'static str> = facts
         .columns
@@ -384,7 +387,7 @@ fn creation_digest(
         absorb(&mut hasher, column.as_bytes());
         absorb(
             &mut hasher,
-            &payload::encode(&parent_fact(conn, parent, &value, remap)?),
+            &payload::encode(&parent_fact(conn, parent, &value, remap, registry)?),
         );
     }
 
@@ -401,12 +404,13 @@ fn parent_fact(
     parent: &'static str,
     value: &Value,
     remap: Option<&Remap>,
+    registry: ScopedRegistry,
 ) -> Result<Value, AppError> {
     let Value::Integer(parent_row) = value else {
         return Ok(Value::Null);
     };
 
-    match super::reconcile::existing_identity(conn, parent, *parent_row)? {
+    match super::reconcile::existing_identity(conn, parent, *parent_row, registry)? {
         Some(uuid) => {
             let read_as = remap
                 .and_then(|remap| remap.get(&(parent, uuid)))
@@ -427,12 +431,13 @@ pub(crate) fn digest_through(
     table: &str,
     row_id: i64,
     remap: &Remap,
+    registry: ScopedRegistry,
 ) -> Result<Option<[u8; 32]>, AppError> {
     let Some(facts) = facts_of(table) else {
         return Ok(None);
     };
 
-    creation_digest(conn, facts, row_id, None, Some(remap))
+    creation_digest(conn, facts, row_id, None, Some(remap), registry)
 }
 
 fn absorb(hasher: &mut Sha256, part: &[u8]) {
@@ -470,7 +475,7 @@ mod tests {
     }
 
     fn adopt(conn: &Connection, table: &str, row_id: i64) -> RowUuid {
-        legacy_identity(conn, table, row_id, None, None)
+        legacy_identity(conn, table, row_id, None, None, ScopedRegistry::PERSONAL)
             .expect("the identity derives")
             .expect("the row exists")
     }
@@ -614,7 +619,7 @@ mod tests {
 
     fn digest_of(conn: &Connection, table: &str, row_id: i64) -> [u8; 32] {
         let facts = facts_of(table).expect("facts exist");
-        creation_digest(conn, facts, row_id, None, None)
+        creation_digest(conn, facts, row_id, None, None, ScopedRegistry::PERSONAL)
             .expect("the digest computes")
             .expect("the row exists")
     }
@@ -770,9 +775,16 @@ mod tests {
 
         assert_eq!(
             adopt(&one, "accounts", 1),
-            legacy_identity(&two, "accounts", 1, Some(&before), None)
-                .expect("derives")
-                .expect("the row exists"),
+            legacy_identity(
+                &two,
+                "accounts",
+                1,
+                Some(&before),
+                None,
+                ScopedRegistry::PERSONAL
+            )
+            .expect("derives")
+            .expect("the row exists"),
             "the first captured edit of a record adopts it as it was"
         );
     }
@@ -798,15 +810,23 @@ mod tests {
             .expect("the delete applies");
 
         assert_eq!(
-            legacy_identity(&two, "expenses", 1, None, None).expect("answers"),
+            legacy_identity(&two, "expenses", 1, None, None, ScopedRegistry::PERSONAL)
+                .expect("answers"),
             None,
             "with nothing observed there is simply no record to name"
         );
         assert_eq!(
             adopt(&one, "expenses", 1),
-            legacy_identity(&two, "expenses", 1, Some(&before), None)
-                .expect("derives")
-                .expect("named from the observation"),
+            legacy_identity(
+                &two,
+                "expenses",
+                1,
+                Some(&before),
+                None,
+                ScopedRegistry::PERSONAL
+            )
+            .expect("derives")
+            .expect("named from the observation"),
             "a deleted record is the same record on the computer that still holds it"
         );
     }
@@ -815,7 +835,15 @@ mod tests {
     fn a_table_without_creation_facts_cannot_be_adopted() {
         let (_dir, conn) = dataset();
 
-        assert!(legacy_identity(&conn, "config", 1, None, None).is_err());
-        assert!(legacy_identity(&conn, "not_a_table", 1, None, None).is_err());
+        assert!(legacy_identity(&conn, "config", 1, None, None, ScopedRegistry::PERSONAL).is_err());
+        assert!(legacy_identity(
+            &conn,
+            "not_a_table",
+            1,
+            None,
+            None,
+            ScopedRegistry::PERSONAL
+        )
+        .is_err());
     }
 }

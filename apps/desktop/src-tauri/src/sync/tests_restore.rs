@@ -112,7 +112,13 @@ impl Computer {
     }
 
     fn receive(&self, batch: &SegmentBatch) -> ApplyReport {
-        apply::apply_batch(&self.apply, &self.clock, batch).expect("the batch applies")
+        apply::apply_batch(
+            &self.apply,
+            &self.clock,
+            batch,
+            crate::sync::scope::ScopedRegistry::PERSONAL,
+        )
+        .expect("the batch applies")
     }
 
     fn uuid_of(&self, table: &str, row_id: i64) -> [u8; 16] {
@@ -138,7 +144,7 @@ impl Computer {
     }
 
     fn restore(&self, id: &str) -> Result<restore::RestoreOutcome, AppError> {
-        let key = restore::TombstoneKey::parse(id)?;
+        let key = restore::TombstoneKey::parse(id, crate::sync::scope::ScopedRegistry::PERSONAL)?;
 
         restore::restore(&self.dataset, &key)
     }
@@ -567,7 +573,8 @@ fn an_unparseable_handle_is_refused_without_touching_the_dataset() {
         "sync_log:00000000000000000000000000000000",
         "not_a_table:00000000000000000000000000000000",
     ] {
-        let error = restore::TombstoneKey::parse(id).expect_err("the handle must be refused");
+        let error = restore::TombstoneKey::parse(id, crate::sync::scope::ScopedRegistry::PERSONAL)
+            .expect_err("the handle must be refused");
         assert_eq!(error_code(&error), "restore_not_found", "for {id:?}");
     }
 }

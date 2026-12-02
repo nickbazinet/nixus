@@ -195,7 +195,18 @@ pub fn legacy_row(table: &str, facts_digest: &[u8], ordinal: u32) -> RowUuid {
 /// deliberately NOT [`uuid_for`]: that one is for a row the caller is creating right now, where a
 /// random identity is exactly right because nobody else can have the same row.
 pub fn existing_uuid_for(conn: &Connection, table: &str, row_id: i64) -> Result<RowUuid, AppError> {
-    match super::adopt::legacy_identity(conn, table, row_id, None, None)? {
+    // `ScopedRegistry::PERSONAL`, and that is a statement rather than a default: this is `db/`'s
+    // entry point (AD-2's "name the parent before deriving the child"), `db/` is deliberately
+    // scope-unaware, and every parent table reached through here is classified IDENTICALLY in both
+    // scopes — pinned by `no_parent_named_from_db_is_reclassified_by_the_household_overlay` below.
+    match super::adopt::legacy_identity(
+        conn,
+        table,
+        row_id,
+        None,
+        None,
+        super::scope::ScopedRegistry::PERSONAL,
+    )? {
         Some(found) => Ok(found),
         // No such row, so no record another computer could hold: a random identity is exactly
         // what the caller always got for it.
@@ -601,5 +612,32 @@ mod tests {
 
         // Non-vacuity: the search term is one that WOULD be found if a uuid column existed.
         assert!(columns_of("sync_uuid").contains(&"uuid".to_string()));
+    }
+
+    /// `existing_uuid_for` is `db/`'s entry point and passes `ScopedRegistry::PERSONAL`, which is
+    /// only sound while every parent it can be asked about is classified IDENTICALLY in both
+    /// scopes. Pinned here rather than argued for in a comment (36.7 review finding 2).
+    #[test]
+    fn no_parent_named_from_db_is_reclassified_by_the_household_overlay() {
+        use crate::sync::scope::ScopedRegistry;
+
+        const NAMED_FROM_DB: [&str; 7] = [
+            "passive_assets",
+            "vehicles",
+            "recurring_expense_templates",
+            "recurring_income_templates",
+            "recurring_transfer_templates",
+            "budget_categories",
+            "projects",
+        ];
+
+        for table in NAMED_FROM_DB {
+            assert_eq!(
+                ScopedRegistry::PERSONAL.table(table),
+                ScopedRegistry::HOUSEHOLD.table(table),
+                "{table} is named from db/ through the personal registry, so an overlay entry for \
+                 it would make db/ silently scope-dependent"
+            );
+        }
     }
 }

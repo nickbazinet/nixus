@@ -187,6 +187,16 @@ impl WriteTx<'_> {
 }
 
 impl ActiveDataset {
+    /// HD-7's classification for the dataset that is open, or `None` when nothing syncs here.
+    ///
+    /// Read off the capture state rather than re-derived from the registry entry, so the hook that
+    /// decides what travels and every consumer that has to agree with it (reconcile, settle,
+    /// dedupe, the snapshot strip) read ONE value. `None` is a local-only profile, which has no
+    /// hook and therefore no classification to apply.
+    pub fn scoped_registry(&self) -> Option<crate::sync::scope::ScopedRegistry> {
+        self.capture.as_ref().map(|capture| capture.registry())
+    }
+
     /// AD-3's write path: one transaction holding the caller's rows AND the messages that describe
     /// them.
     ///

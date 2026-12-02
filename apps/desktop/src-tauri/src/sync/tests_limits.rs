@@ -439,6 +439,7 @@ fn the_snapshot_cap_leaves_a_wide_margin_over_the_heavy_year_dataset() {
     let built = snapshot::build_snapshot_blocking(
         &heavy.db_path,
         u32::try_from(crate::db::latest_schema_version()).expect("the schema version fits"),
+        crate::sync::scope::ScopedRegistry::PERSONAL,
     )
     .expect("the heavy year is nowhere near the cap");
 

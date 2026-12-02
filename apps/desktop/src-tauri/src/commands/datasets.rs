@@ -265,7 +265,10 @@ fn cloud_authorization_error() -> AppError {
 fn authorize_selection(entry: &Dataset, current_subject: Option<&str>) -> Result<(), AppError> {
     match &entry.kind {
         DatasetKind::Local => Ok(()),
-        DatasetKind::CloudLinked => {
+        // A household dataset is authorized on the SAME question a cloud-linked one is — the
+        // signed-in subject owns this entry — because a household is a shared LEDGER and not a
+        // shared identity: the member who opened it is the only person whose session may.
+        DatasetKind::CloudLinked | DatasetKind::Household { .. } => {
             if is_signed_in(entry, current_subject) {
                 Ok(())
             } else {

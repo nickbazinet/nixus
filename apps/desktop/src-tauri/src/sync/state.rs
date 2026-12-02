@@ -47,7 +47,10 @@ impl SyncStateStore {
     pub fn for_dataset(kind: DatasetKind, conn: Arc<Mutex<Option<Connection>>>) -> Option<Self> {
         match kind {
             DatasetKind::Local => None,
-            DatasetKind::CloudLinked => Some(Self { conn }),
+            // A household dataset HAS a `sync_state` row (it syncs, against a household prefix),
+            // so it gets a store exactly like a cloud-linked one; which prefix it joins is
+            // `SyncScope`'s answer, never this one.
+            DatasetKind::CloudLinked | DatasetKind::Household { .. } => Some(Self { conn }),
         }
     }
 

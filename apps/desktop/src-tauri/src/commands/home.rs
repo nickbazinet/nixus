@@ -275,10 +275,13 @@ enum ComposerAccess {
 fn profile_access(kind: DatasetKind, signed_in: bool) -> Option<ComposerAccess> {
     match (kind, signed_in) {
         (DatasetKind::Local, _) => Some(ComposerAccess::LocalProfile),
-        (DatasetKind::CloudLinked, false) => {
+        // A household dataset is reached only by a signed-in member (`authorize_selection`), so
+        // the signed-out arm is the same refusal a cloud-linked profile gets rather than the
+        // "local profile" one, which would offer a composer the household can never use.
+        (DatasetKind::CloudLinked | DatasetKind::Household { .. }, false) => {
             Some(ComposerAccess::Hosted(HostedEligibility::SignedOut))
         }
-        (DatasetKind::CloudLinked, true) => None,
+        (DatasetKind::CloudLinked | DatasetKind::Household { .. }, true) => None,
     }
 }
 
@@ -287,7 +290,7 @@ async fn composer_access(app: &AppHandle) -> Result<ComposerAccess, AppError> {
     let entry = find_registered(datasets::load_registry(app)?, &active_id)?;
     // Resolved only for a cloud-linked profile, as `get_active_profile` does: a local profile must
     // never refresh a session over the network just to be told it is local.
-    let subject = if entry.kind == DatasetKind::CloudLinked {
+    let subject = if entry.kind.is_household() || entry.kind == DatasetKind::CloudLinked {
         crate::commands::auth::current_subject().await.ok()
     } else {
         None

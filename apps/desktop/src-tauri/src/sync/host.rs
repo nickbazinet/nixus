@@ -277,7 +277,11 @@ impl SyncHost for DatasetHost {
         // AD-11's second connection, opened on demand so a dataset that never polls never holds a
         // third handle to the file. A failure to open it is reported as a counting applier rather
         // than as a failed launch (AD-16: sync never blocks local use); the next cycle retries.
-        match DatasetApplier::open(&self.db_path, Some(self.data_changed_notifier())) {
+        match DatasetApplier::open(
+            &self.db_path,
+            Some(self.data_changed_notifier()),
+            self.registry(),
+        ) {
             Ok(applier) => Box::new(applier),
             Err(error) => {
                 warn!("the apply connection could not be opened: {}", error);
@@ -354,6 +358,15 @@ impl SyncHost for DatasetHost {
 
     fn limits(&self) -> &Arc<DatasetLimits> {
         &self.limits
+    }
+
+    /// HD-7's classification for this host's mailbox.
+    ///
+    /// `PERSONAL` for every dataset this host can open: `syncs` below admits only a cloud-linked
+    /// profile, which is an ACCOUNT mailbox. Stated rather than inherited from the trait's default
+    /// so the household host that lands with the switcher has to answer the question itself.
+    fn registry(&self) -> super::scope::ScopedRegistry {
+        super::scope::ScopedRegistry::PERSONAL
     }
 
     fn connect(

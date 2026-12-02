@@ -455,7 +455,8 @@ async fn sync_m2_e2e_b_a_restore_travels_and_an_expired_window_is_refused() {
         .clone();
     assert!(item.days_left > 0, "the window is still open");
 
-    let key = TombstoneKey::parse(&item.id).expect("the handle parses");
+    let key = TombstoneKey::parse(&item.id, crate::sync::scope::ScopedRegistry::PERSONAL)
+        .expect("the handle parses");
     let outcome = a
         .with_active(|active| restore::restore(active, &key))
         .expect("the restore succeeds");
@@ -479,7 +480,8 @@ async fn sync_m2_e2e_b_a_restore_travels_and_an_expired_window_is_refused() {
         .first()
         .expect("listed")
         .clone();
-    let aged_key = TombstoneKey::parse(&aged.id).expect("the handle parses");
+    let aged_key = TombstoneKey::parse(&aged.id, crate::sync::scope::ScopedRegistry::PERSONAL)
+        .expect("the handle parses");
     a.read(|conn| fixtures::expire_tombstone(conn, "budget_groups", &aged_key.row_uuid))
         .expect("the retained copy is aged past the window");
 
@@ -538,6 +540,7 @@ async fn sync_m2_e2e_c_reconcile_heals_an_unwrapped_write() {
                 conn,
                 &crate::sync::clock::Clock::new(&install).expect("the clock builds"),
                 &install,
+                crate::sync::scope::ScopedRegistry::PERSONAL,
             )
         })
         .expect("the reconcile pass runs");

@@ -56,6 +56,7 @@ use super::balance::BalanceLedger;
 use super::capture::{payload, ROW_COLUMN_MARKER};
 use super::clock::{self, Clock, Hlc};
 use super::registry::{self, FkPolicy, MergeKind, RowIdentity, TableClass};
+use super::scope::{ScopedRegistry, ScopedTableRule};
 use super::segment::{Applier, MessageKind, SegmentBatch, SegmentMessage};
 use super::state::ensure_install_on;
 
@@ -128,12 +129,25 @@ enum Outcome {
     Quarantined,
 }
 
+/// What every message of one pass is decided against: the clock that orders it and the
+/// classification that says whether its table travels here at all (HD-7).
+///
+/// Bundled rather than passed side by side because they always travel together and never
+/// separately — and because a pass that could hold one without the other is a pass that could
+/// apply a message under a classification it was not decided by.
+#[derive(Clone, Copy)]
+pub(crate) struct Pass<'a> {
+    clock: &'a Clock,
+    registry: ScopedRegistry,
+}
+
 /// Folds one segment's messages into the tables and advances `sync_applied_vector` in the same
 /// transaction as the last of them.
 pub fn apply_batch(
     conn: &Connection,
     clock: &Clock,
     batch: &SegmentBatch,
+    registry: ScopedRegistry,
 ) -> Result<ApplyReport, AppError> {
     let total = batch.messages.len();
 
@@ -162,6 +176,7 @@ pub fn apply_batch(
         }
     }
 
+    let pass = Pass { clock, registry };
     let mut report = ApplyReport::default();
     let chunks = total.div_ceil(APPLY_MAX_MESSAGES).max(1);
 
@@ -176,7 +191,7 @@ pub fn apply_batch(
             for (offset, message) in batch.messages[start..end].iter().enumerate() {
                 let idx = (start + offset) as i64;
                 let outcome =
-                    apply_message(conn, clock, &batch.install, batch.seq, idx, message, true)?;
+                    apply_message(conn, pass, &batch.install, batch.seq, idx, message, true)?;
                 record(
                     &mut chunk_report,
                     conn,
@@ -189,7 +204,7 @@ pub fn apply_batch(
             }
 
             if last {
-                finish_batch(conn, clock, batch, total, &mut chunk_report)?;
+                finish_batch(conn, pass, batch, total, &mut chunk_report)?;
             }
 
             Ok(chunk_report)
@@ -203,7 +218,7 @@ pub fn apply_batch(
                     end - start,
                     error
                 );
-                report.add(replay_chunk(conn, clock, batch, start, end, total, last)?);
+                report.add(replay_chunk(conn, pass, batch, start, end, total, last)?);
             }
         }
     }
@@ -217,14 +232,14 @@ pub fn apply_batch(
 /// where they were and the segment stays owed.
 fn finish_batch(
     conn: &Connection,
-    clock: &Clock,
+    pass: Pass<'_>,
     batch: &SegmentBatch,
     total: usize,
     report: &mut ApplyReport,
 ) -> Result<(), AppError> {
     report.quarantined += give_up_on_stale_parked(conn)?;
 
-    let drained = drain_parked(conn, clock)?;
+    let drained = drain_parked(conn, pass)?;
     report.applied += drained.applied;
     report.dropped += drained.dropped;
     report.quarantined += drained.quarantined;
@@ -238,7 +253,7 @@ fn finish_batch(
 /// IMMEDIATELY so a violation names the message that caused it instead of the batch.
 fn replay_chunk(
     conn: &Connection,
-    clock: &Clock,
+    pass: Pass<'_>,
     batch: &SegmentBatch,
     start: usize,
     end: usize,
@@ -252,7 +267,7 @@ fn replay_chunk(
             let idx = (start + offset) as i64;
             let attempt = in_savepoint(conn, MESSAGE_SAVEPOINT, |conn| {
                 let outcome =
-                    apply_message(conn, clock, &batch.install, batch.seq, idx, message, true)?;
+                    apply_message(conn, pass, &batch.install, batch.seq, idx, message, true)?;
                 let mut single = ApplyReport::default();
                 record(
                     &mut single,
@@ -286,7 +301,7 @@ fn replay_chunk(
         }
 
         if last {
-            finish_batch(conn, clock, batch, total, &mut report)?;
+            finish_batch(conn, pass, batch, total, &mut report)?;
         }
 
         Ok(report)
@@ -361,13 +376,14 @@ fn remembered_message<'a>(
 /// quarantine.
 fn apply_message(
     conn: &Connection,
-    clock: &Clock,
+    pass: Pass<'_>,
     install: &str,
     seq: i64,
     idx: i64,
     message: &SegmentMessage,
     record: bool,
 ) -> Result<Outcome, AppError> {
+    let Pass { clock, registry } = pass;
     // AD-4's message identity. Applied, parked and quarantined all count as handled: re-folding an
     // applied delta would double it, and out-of-order arrival across installs is safe because every
     // merge rule here is commutative.
@@ -393,7 +409,7 @@ fn apply_message(
         );
     }
 
-    let Some(rule) = registry::table(&message.table_name) else {
+    let Some(rule) = registry.table(&message.table_name) else {
         apply_db::quarantine(conn, &stored, "unknown_table", None)?;
         return Ok(Outcome::Quarantined);
     };
@@ -422,7 +438,7 @@ fn apply_message(
                 apply_db::delete_tombstone(conn, rule.table, &message.row_uuid)?;
             }
 
-            apply_field(conn, rule.table, rule.class, message, &stored)
+            apply_field(conn, rule.table, rule.class, message, &stored, registry)
         }
         MessageKind::CounterDelta => {
             if tombstoned.is_some() {
@@ -452,7 +468,7 @@ fn apply_message(
 /// concurrent edits" is untouched. Both halves of the rule read only the message set, so every
 /// replica reaches the same answer whatever the arrival order.
 fn revives(
-    rule: &registry::TableRule,
+    rule: ScopedTableRule,
     message: &SegmentMessage,
     tombstone: &apply_db::TombstoneRow,
 ) -> Result<bool, AppError> {
@@ -484,7 +500,7 @@ fn revives(
 /// the ledger: that derivation needs the TEMPLATE row to exist locally, so the revive decision
 /// would depend on local state and two replicas could reach opposite answers about the same message
 /// and diverge forever. This rule reads only the message, which is what makes every replica agree.
-fn has_derived_identity(rule: &registry::TableRule) -> bool {
+fn has_derived_identity(rule: ScopedTableRule) -> bool {
     matches!(
         rule.identity,
         Some(RowIdentity::Natural | RowIdentity::SurrogateOrTemplate)
@@ -531,6 +547,7 @@ fn apply_field(
     class: TableClass,
     message: &SegmentMessage,
     stored: &AppliedMessage<'_>,
+    registry: ScopedRegistry,
 ) -> Result<Outcome, AppError> {
     let Some(cells) = decode_cells(message) else {
         apply_db::quarantine(conn, stored, "malformed_payload", None)?;
@@ -550,7 +567,7 @@ fn apply_field(
     let mut states: Vec<(String, ColumnState)> = Vec::with_capacity(cells.len());
 
     for (name, encoded) in &cells {
-        let Some(column) = registry::column_rule(table, name) else {
+        let Some(column) = registry.column_rule(table, name) else {
             apply_db::quarantine(conn, stored, "unknown_column", None)?;
             return Ok(Outcome::Quarantined);
         };
@@ -995,7 +1012,7 @@ fn retain_balance_in_tombstone(
 /// schema's own `CASCADE` and `SET NULL` run, and every mapping that went with it is dropped.
 fn apply_tombstone(
     conn: &Connection,
-    rule: &registry::TableRule,
+    rule: ScopedTableRule,
     message: &SegmentMessage,
     stored: &AppliedMessage<'_>,
 ) -> Result<Outcome, AppError> {
@@ -1234,7 +1251,9 @@ pub fn replay_own_unsent(
     conn: &Connection,
     clock: &Clock,
     install: &str,
+    registry: ScopedRegistry,
 ) -> Result<ApplyReport, AppError> {
+    let pass = Pass { clock, registry };
     // Before the replay, and unconditionally: the snapshot's own balances and counters were folded
     // from the log of the computer that WROTE it, which does not hold this computer's rows. Rows no
     // unsent message happens to name would otherwise keep that stale value for good (fix F1).
@@ -1254,7 +1273,7 @@ pub fn replay_own_unsent(
                     chunk_report.quarantined += 1;
                     continue;
                 };
-                match apply_message(conn, clock, install, 0, idx as i64, &message, false)? {
+                match apply_message(conn, pass, install, 0, idx as i64, &message, false)? {
                     Outcome::Applied => chunk_report.applied += 1,
                     Outcome::Dropped => chunk_report.dropped += 1,
                     Outcome::Skipped => chunk_report.skipped += 1,
@@ -1272,7 +1291,7 @@ pub fn replay_own_unsent(
 }
 
 /// Re-drives the parking queue until it stops making progress (AD-11).
-fn drain_parked(conn: &Connection, clock: &Clock) -> Result<ApplyReport, AppError> {
+fn drain_parked(conn: &Connection, pass: Pass<'_>) -> Result<ApplyReport, AppError> {
     let mut report = ApplyReport::default();
 
     for _ in 0..PENDING_DRAIN_ROUNDS {
@@ -1297,7 +1316,7 @@ fn drain_parked(conn: &Connection, clock: &Clock) -> Result<ApplyReport, AppErro
             apply_db::forget_parked(conn, parked.id)?;
 
             let attempt = in_savepoint(conn, RETRY_SAVEPOINT, |conn| {
-                apply_message(conn, clock, &install, seq, idx, &message, true)
+                apply_message(conn, pass, &install, seq, idx, &message, true)
             });
 
             match attempt {
@@ -1545,12 +1564,18 @@ pub(crate) struct DatasetApplier {
     conn: Connection,
     clock: Arc<Clock>,
     notify: Option<Box<dyn Fn(usize) + Send>>,
+    /// HD-7's classification for the dataset this applier writes into. A message about a table
+    /// THIS scope makes local-only is quarantined as `unknown_table` rather than applied, which is
+    /// what stops a peer on a build without the overlay from writing a member's private chat into
+    /// a household dataset (36.7 review finding 2).
+    registry: ScopedRegistry,
 }
 
 impl DatasetApplier {
     pub(crate) fn open(
         db_path: &Path,
         notify: Option<Box<dyn Fn(usize) + Send>>,
+        registry: ScopedRegistry,
     ) -> Result<Self, AppError> {
         // The hook is per connection, so this one captures nothing: there is no detach to forget.
         let conn = open_configured(db_path)?;
@@ -1566,13 +1591,14 @@ impl DatasetApplier {
             conn,
             clock,
             notify,
+            registry,
         })
     }
 }
 
 impl Applier for DatasetApplier {
     fn apply(&mut self, batch: &SegmentBatch) -> Result<usize, AppError> {
-        let report = apply_batch(&self.conn, &self.clock, batch)?;
+        let report = apply_batch(&self.conn, &self.clock, batch, self.registry)?;
 
         if report.applied > 0 {
             if let Some(notify) = &self.notify {

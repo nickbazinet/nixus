@@ -35,6 +35,7 @@ use super::capture;
 use super::identity;
 use super::reconcile;
 use super::registry::{self, MergeKind, RowIdentity};
+use super::scope::ScopedRegistry;
 
 /// How many deletes the view reads. Large enough that 30 days of ordinary use fits, bounded so one
 /// pathological wipe cannot turn the view into an unbounded read.
@@ -83,9 +84,13 @@ pub struct TombstoneKey {
 }
 
 impl TombstoneKey {
-    pub fn parse(id: &str) -> Result<Self, AppError> {
+    /// `registry` is THIS DATASET's classification (HD-7): a table the scope makes local-only has
+    /// no tombstone a member could ever have been shown, so naming one is `restore_not_found`
+    /// rather than a restore of a row that never travelled (36.7 review finding 2).
+    pub fn parse(id: &str, registry: ScopedRegistry) -> Result<Self, AppError> {
         let (table, uuid) = id.split_once(':').ok_or_else(not_found)?;
-        let rule = registry::table(table)
+        let rule = registry
+            .table(table)
             .filter(|rule| !matches!(rule.class, registry::TableClass::LocalOnly))
             .ok_or_else(not_found)?;
         let row_uuid = decode_hex(uuid)
@@ -105,12 +110,12 @@ impl TombstoneKey {
 
 pub fn list(active: &ActiveDataset) -> Result<RecentlyDeletedView, AppError> {
     let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
-    if active.capture.is_none() {
+    let Some(registry) = active.scoped_registry() else {
         return Ok(RecentlyDeletedView {
             sync_available: false,
             items: Vec::new(),
         });
-    }
+    };
 
     // A reconcile-detected delete (story 22) retained no row, so there is nothing to show and
     // nothing to bring back: it is dropped from the view rather than listed as an item whose
@@ -123,7 +128,7 @@ pub fn list(active: &ActiveDataset) -> Result<RecentlyDeletedView, AppError> {
     let items = tombstones
         .iter()
         .filter(|tombstone| !grouped.children.contains(&row_key(tombstone)))
-        .filter_map(|tombstone| display_item(tombstone, &grouped))
+        .filter_map(|tombstone| display_item(tombstone, &grouped, registry))
         .collect();
 
     Ok(RecentlyDeletedView {
@@ -134,6 +139,7 @@ pub fn list(active: &ActiveDataset) -> Result<RecentlyDeletedView, AppError> {
 
 /// Brings one tombstone group back, as ordinary captured writes in ONE transaction.
 pub fn restore(active: &ActiveDataset, key: &TombstoneKey) -> Result<RestoreOutcome, AppError> {
+    let registry = active.scoped_registry().ok_or(AppError::NotConfigured)?;
     let restored = active.write(|tx| {
         let tombstones = apply_db::recent_tombstones(tx, RECENTLY_DELETED_LIMIT)?;
         let found = tombstones
@@ -149,7 +155,15 @@ pub fn restore(active: &ActiveDataset, key: &TombstoneKey) -> Result<RestoreOutc
         }
 
         let mut restored = Restored::default();
-        restore_row(tx, &tombstones, key.table, &key.row_uuid, 0, &mut restored)?;
+        restore_row(
+            tx,
+            &tombstones,
+            key.table,
+            &key.row_uuid,
+            0,
+            &mut restored,
+            registry,
+        )?;
 
         Ok(restored.rows.len())
     })?;
@@ -181,6 +195,7 @@ fn restore_row(
     row_uuid: &[u8; 16],
     depth: usize,
     restored: &mut Restored,
+    registry: ScopedRegistry,
 ) -> Result<i64, AppError> {
     if let Some(row_id) = restored.rows.get(&(table, *row_uuid)) {
         return Ok(*row_id);
@@ -202,7 +217,7 @@ fn restore_row(
     let mut columns: Vec<(&'static str, Value)> = Vec::new();
     let mut balance_cents = None;
 
-    for column in registry::columns_of(table) {
+    for column in registry.columns_of(table) {
         let stored = document.get(column.column);
 
         match column.merge {
@@ -218,8 +233,15 @@ fn restore_row(
 
                 // A parent that is gone too is restored FIRST, in this same transaction: a child
                 // whose parent cannot be rebuilt is refused rather than left pointing at nothing.
-                let parent_row_id =
-                    restore_row(conn, tombstones, parent, &parent_uuid, depth + 1, restored)?;
+                let parent_row_id = restore_row(
+                    conn,
+                    tombstones,
+                    parent,
+                    &parent_uuid,
+                    depth + 1,
+                    restored,
+                    registry,
+                )?;
                 columns.push((column.column, Value::Integer(parent_row_id)));
             }
             // AD-5: a balance is not a field. The row is written with the value the retained
@@ -249,7 +271,7 @@ fn restore_row(
     };
     restored.rows.insert((table, *row_uuid), row_id);
 
-    bind_identity(conn, table, row_id, row_uuid)?;
+    bind_identity(conn, table, row_id, row_uuid, registry)?;
     if let Some(cents) = balance_cents {
         capture::emit_balance_set(row_id, cents);
     }
@@ -263,7 +285,7 @@ fn restore_row(
             <[u8; 16]>::try_from(child.row_uuid.as_slice()).map_err(|_| AppError::Database {
                 message: "a retained deleted row carried an unusable identity".to_string(),
             })?;
-        let Some(child_rule) = registry::table(&child.table_name) else {
+        let Some(child_rule) = registry.table(&child.table_name) else {
             continue;
         };
 
@@ -274,6 +296,7 @@ fn restore_row(
             &child_uuid,
             depth + 1,
             restored,
+            registry,
         )?;
     }
 
@@ -287,8 +310,10 @@ fn bind_identity(
     table: &'static str,
     row_id: i64,
     row_uuid: &[u8; 16],
+    registry: ScopedRegistry,
 ) -> Result<(), AppError> {
-    let derived = registry::table(table)
+    let derived = registry
+        .table(table)
         .and_then(|rule| rule.identity)
         .is_some_and(|identity| matches!(identity, RowIdentity::Natural));
     if !derived || !capture::is_capturing() {
@@ -332,6 +357,9 @@ fn cascaded_children<'a>(
 }
 
 /// The parent a tombstone names through a `Cascade` edge, as `(table, uuid hex)`.
+///
+/// The BASE registry, deliberately: an overlay states what travels and how a column merges, never
+/// which foreign-key edges the schema has, so the cascade shape is the same in every scope.
 fn parent_of(tombstone: &TombstoneRow) -> Option<(&'static str, String)> {
     let rule = registry::table(&tombstone.table_name)?;
     let document = serde_json::from_str::<serde_json::Value>(&tombstone.row_json).ok()?;
@@ -417,8 +445,12 @@ fn row_key(tombstone: &TombstoneRow) -> RowKey {
     (tombstone.table_name.clone(), tombstone.row_uuid.clone())
 }
 
-fn display_item(tombstone: &TombstoneRow, grouped: &Grouped) -> Option<DeletedItem> {
-    let rule = registry::table(&tombstone.table_name)?;
+fn display_item(
+    tombstone: &TombstoneRow,
+    grouped: &Grouped,
+    registry: ScopedRegistry,
+) -> Option<DeletedItem> {
+    let rule = registry.table(&tombstone.table_name)?;
     let row_uuid = <[u8; 16]>::try_from(tombstone.row_uuid.as_slice()).ok()?;
     let key = TombstoneKey {
         table: rule.table,

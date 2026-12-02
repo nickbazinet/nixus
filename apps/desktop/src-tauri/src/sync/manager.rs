@@ -53,6 +53,7 @@ use tracing::{info, warn};
 use super::apply;
 use super::reconcile;
 use super::retention;
+use super::scope::ScopedRegistry;
 use super::segment::{self, Applier, Head, PollReport, PullCursor, SegmentBatch, SegmentError};
 use super::settle;
 use super::snapshot::{self, LatestFetch, LatestSnapshot, SnapshotError, UploadOutcome};
@@ -573,6 +574,16 @@ pub(crate) trait SyncHost {
     /// AD-18's bounds for this dataset. Owned by the host because the host owns the store, and
     /// shared so the cap outlives the per-cycle re-vend.
     fn limits(&self) -> &Arc<DatasetLimits>;
+    /// HD-7's classification for the mailbox this host runs against, as a value.
+    ///
+    /// Owned by the host because the host owns the dataset, and asked on every pass rather than
+    /// captured once: the actor outlives nothing that could make it stale, and a host that
+    /// answered two different values would be the bug this exists to prevent. Defaults to the
+    /// personal registry — every host that ships today runs an account mailbox, and the household
+    /// host overrides it (36.7 review finding 2).
+    fn registry(&self) -> ScopedRegistry {
+        ScopedRegistry::PERSONAL
+    }
 }
 
 /// One entry of the bounded transition history AD-16's "states and transitions" asks for.
@@ -1755,8 +1766,12 @@ impl<H: SyncHost> SyncActor<H> {
         // before `snap/LATEST` is read or written, so the pointer never moves on a half upload.
         self.upload_image_blobs(session).await?;
 
-        let built =
-            snapshot::build_snapshot(self.host.db_path(), self.host.schema_version()).await?;
+        let built = snapshot::build_snapshot(
+            self.host.db_path(),
+            self.host.schema_version(),
+            self.host.registry(),
+        )
+        .await?;
 
         self.stats.last_build_ms = Some(millis(built.build_duration));
         self.stats.last_object_bytes = Some(built.object_bytes());
@@ -1970,7 +1985,7 @@ impl<H: SyncHost> SyncActor<H> {
         while !cursor.done() {
             let report = self
                 .host
-                .with_dataset(|conn| settle::step(conn, &mut cursor))?;
+                .with_dataset(|conn| settle::step(conn, &mut cursor, self.host.registry()))?;
             adopted += report.adopted;
             tokio::task::yield_now().await;
         }
@@ -2074,8 +2089,9 @@ impl<H: SyncHost> SyncActor<H> {
                 return;
             };
 
-            self.host
-                .with_dataset(|conn| reconcile::step(conn, clock, install, &mut cursor))
+            self.host.with_dataset(|conn| {
+                reconcile::step(conn, clock, install, &mut cursor, self.host.registry())
+            })
         };
 
         match stepped {
@@ -2574,9 +2590,9 @@ impl<H: SyncHost> SyncActor<H> {
             }
         };
 
-        let report: apply::ApplyReport = self
-            .host
-            .with_dataset(|conn| apply::replay_own_unsent(conn, &clock, &install))?;
+        let report: apply::ApplyReport = self.host.with_dataset(|conn| {
+            apply::replay_own_unsent(conn, &clock, &install, self.host.registry())
+        })?;
         if report.handled() > 0 {
             info!(
                 "replayed {} of this computer's own unsent message(s) after a restore",

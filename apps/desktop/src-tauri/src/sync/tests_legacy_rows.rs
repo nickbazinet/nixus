@@ -512,6 +512,7 @@ async fn a_snapshot_whose_records_have_no_identity_is_settled_before_the_tail_is
     let unsettled = snapshot::build_snapshot(
         a.db_path(),
         u32::try_from(crate::db::latest_schema_version()).expect("the version fits"),
+        crate::sync::scope::ScopedRegistry::PERSONAL,
     )
     .await
     .expect("the snapshot builds");
@@ -549,7 +550,7 @@ async fn a_snapshot_whose_records_have_no_identity_is_settled_before_the_tail_is
 /// a RANDOM identity. Pre-binding them on a computer is how a test stands for one.
 fn as_the_build_that_minted_random_identities(probe: &ComputerProbe) {
     probe.read(|conn| {
-        for rule in reconcile::travelling() {
+        for rule in reconcile::travelling(crate::sync::scope::ScopedRegistry::PERSONAL) {
             if !adopt::has_creation_facts(rule.table) {
                 continue;
             }

@@ -1069,7 +1069,11 @@ impl crate::sync::manager::SyncHost for TestComputer {
 
     fn applier(&self) -> Box<dyn Applier + Send> {
         if self.apply_for_real {
-            if let Ok(applier) = crate::sync::apply::DatasetApplier::open(&self.db_path, None) {
+            if let Ok(applier) = crate::sync::apply::DatasetApplier::open(
+                &self.db_path,
+                None,
+                crate::sync::scope::ScopedRegistry::PERSONAL,
+            ) {
                 return Box::new(applier);
             }
         }

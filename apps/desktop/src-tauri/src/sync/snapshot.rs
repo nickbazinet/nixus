@@ -30,6 +30,7 @@ use super::gate::{
 };
 use super::limits::{Oversize, MAX_SNAPSHOT_OBJECT_BYTES};
 use super::object::{hex_lower, ObjectHeader, ObjectHeaderError};
+use super::scope::ScopedRegistry;
 use super::store::{ETag, ImmutablePut, ObjectStore, StoreError};
 
 /// AD-6's snapshot namespace, relative to `acct/<identity-id>/`.
@@ -70,6 +71,9 @@ const BACKUP_BUSY_BUDGET: Duration = Duration::from_secs(30);
 /// The `config` keys that describe THIS computer's credential state and therefore never travel
 /// (AD-5's deny list). Owned by `db::config` so the strip here and Story 9's carry-back on the
 /// restore path cannot disagree about the list.
+/// AD-5's deny-list, kept as the NAME the tests assert against: the strip itself now asks the
+/// scope's `config_key_travels` (HD-7), and in account scope that answer IS this list.
+#[cfg(test)]
 const CONFIG_DENY_LIST: &[&str] = crate::db::config::LOCAL_ONLY_KEYS;
 
 /// Which step of a build failed. Counted and reported as a code, never as a message or a path
@@ -163,6 +167,8 @@ pub struct StripReport {
     pub own_head_seq: Option<i64>,
     pub config_keys: usize,
     pub blanked_images: usize,
+    /// Rows removed from the tables THIS SCOPE makes local-only (HD-7); always 0 in account scope.
+    pub scoped_local_only_rows: usize,
 }
 
 /// A snapshot ready to upload: the framed object, its identity, and the numbers CAP-2 is measured
@@ -379,12 +385,13 @@ fn identity(bytes: &[u8]) -> ([u8; 32], String) {
 pub async fn build_snapshot(
     db_path: &Path,
     schema_version: u32,
+    registry: ScopedRegistry,
 ) -> Result<BuiltSnapshot, SnapshotError> {
     let db_path = db_path.to_path_buf();
 
     // The whole build is CPU- and disk-bound: a page copy, a strip, a multi-megabyte read and a
     // compression pass. On a runtime worker it would stall every other task on that worker.
-    tokio::task::spawn_blocking(move || build_snapshot_blocking(&db_path, schema_version))
+    tokio::task::spawn_blocking(move || build_snapshot_blocking(&db_path, schema_version, registry))
         .await
         .map_err(|_| SnapshotError::Build {
             stage: BuildStage::JoinBlockingTask,
@@ -397,6 +404,7 @@ pub async fn build_snapshot(
 pub(crate) fn build_snapshot_blocking(
     db_path: &Path,
     schema_version: u32,
+    registry: ScopedRegistry,
 ) -> Result<BuiltSnapshot, SnapshotError> {
     let started = Instant::now();
 
@@ -412,7 +420,7 @@ pub(crate) fn build_snapshot_blocking(
         })?;
     let copy_path = scratch.path().join("snapshot.db");
 
-    let (stripped, watermark) = copy_and_strip(db_path, &copy_path)?;
+    let (stripped, watermark) = copy_and_strip(db_path, &copy_path, registry)?;
 
     let payload = std::fs::read(&copy_path).map_err(|_| SnapshotError::Build {
         stage: BuildStage::ReadCopy,
@@ -465,7 +473,11 @@ type StrippedCopy = (StripReport, BTreeMap<String, i64>);
 /// Both connections are closed before this returns, so the caller reads a file no SQLite handle
 /// still owns. That matters on Windows, where an open handle alone is enough to make a later copy,
 /// rename or delete fail.
-fn copy_and_strip(db_path: &Path, copy_path: &Path) -> Result<StrippedCopy, SnapshotError> {
+fn copy_and_strip(
+    db_path: &Path,
+    copy_path: &Path,
+    registry: ScopedRegistry,
+) -> Result<StrippedCopy, SnapshotError> {
     {
         // The source is this module's OWN read connection to the dataset file, never the UI's.
         // Holding the UI's `Mutex<Connection>` for an entire multi-megabyte copy is the one thing
@@ -484,7 +496,7 @@ fn copy_and_strip(db_path: &Path, copy_path: &Path) -> Result<StrippedCopy, Snap
     let copy = open_copy(copy_path).map_err(|_| SnapshotError::Build {
         stage: BuildStage::OpenCopy,
     })?;
-    let strip = strip_in_copy(&copy)
+    let strip = strip_in_copy(&copy, registry)
         .and_then(|report| {
             // Folded back into the main file so the payload is one self-contained database rather
             // than a file plus a sidecar the upload would leave behind.
@@ -553,10 +565,18 @@ fn copy_in_steps(source: &Connection, destination: &mut Connection) -> Result<()
 ///
 /// The statements themselves live in `db/snapshot_strip.rs`, including the `secure_delete` pragma
 /// that has to be set outside the transaction; this is the orchestration and the reporting.
-fn strip_in_copy(conn: &Connection) -> Result<StrippedCopy, AppError> {
+fn strip_in_copy(conn: &Connection, registry: ScopedRegistry) -> Result<StrippedCopy, AppError> {
     crate::db::snapshot_strip::enable_secure_delete(conn)?;
 
-    let counts = crate::db::snapshot_strip::strip_local_only(conn, CONFIG_DENY_LIST)?;
+    // HD-7, threaded rather than assumed: a snapshot is a whole-database COPY, so the scope's
+    // classification is the only thing that keeps a household's private chat (FR-16) and its
+    // non-allow-listed `config` rows out of an object every member downloads. In account scope
+    // both arguments resolve to exactly what shipped — no scoped tables, AD-5's deny-list.
+    let counts = crate::db::snapshot_strip::strip_local_only(
+        conn,
+        &|key| registry.config_key_travels(key),
+        &registry.scoped_local_only_tables(),
+    )?;
     let watermark = crate::db::snapshot_strip::read_watermark(conn)?;
 
     Ok((
@@ -568,6 +588,7 @@ fn strip_in_copy(conn: &Connection) -> Result<StrippedCopy, AppError> {
             own_head_seq: counts.own_head_seq,
             config_keys: counts.config_keys,
             blanked_images: counts.blanked_images,
+            scoped_local_only_rows: counts.scoped_local_only_rows,
         },
         watermark,
     ))
@@ -826,7 +847,7 @@ mod tests {
 
     async fn heavy_snapshot() -> (HeavyYear, BuiltSnapshot) {
         let heavy = heavy_year_dataset();
-        let built = build_snapshot(&heavy.db_path, schema_version())
+        let built = build_snapshot(&heavy.db_path, schema_version(), ScopedRegistry::PERSONAL)
             .await
             .expect("the snapshot builds");
 
@@ -977,7 +998,7 @@ mod tests {
         let heavy = heavy_year_dataset();
         let before = std::fs::read(&heavy.db_path).expect("the dataset reads");
 
-        build_snapshot(&heavy.db_path, schema_version())
+        build_snapshot(&heavy.db_path, schema_version(), ScopedRegistry::PERSONAL)
             .await
             .expect("the snapshot builds");
 
@@ -1029,7 +1050,7 @@ mod tests {
         };
         assert!(seeded > 0, "the fixture must actually populate the tables");
 
-        let built = build_snapshot(&db_path, schema_version())
+        let built = build_snapshot(&db_path, schema_version(), ScopedRegistry::PERSONAL)
             .await
             .expect("the snapshot builds");
 

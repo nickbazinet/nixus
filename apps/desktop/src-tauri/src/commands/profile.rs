@@ -64,7 +64,10 @@ pub(crate) fn resolve_source(entry: &Dataset, subject: Option<&str>) -> Option<P
         DatasetKind::Local => Some(ProfileSource::Local {
             dataset_id: entry.id.clone(),
         }),
-        DatasetKind::CloudLinked => {
+        // The household arm is the CLOUD one: the person signed in owns the profile shown while
+        // the household dataset is open — the household is a shared LEDGER, not a shared identity
+        // (FR-5), so a member's name and email stay their own.
+        DatasetKind::CloudLinked | DatasetKind::Household { .. } => {
             let subject = subject?;
             crate::commands::datasets::is_signed_in(entry, Some(subject)).then(|| {
                 ProfileSource::Cloud {
@@ -100,7 +103,7 @@ async fn resolve_active_source(app: &AppHandle) -> Result<Option<ActiveSource>, 
 
     // Resolved only for a cloud-linked dataset, matching `get_active_profile`: `current_subject`
     // can refresh an expired session over the network, and a local profile must never trigger that.
-    let subject = if entry.kind == DatasetKind::CloudLinked {
+    let subject = if entry.kind.is_household() || entry.kind == DatasetKind::CloudLinked {
         crate::commands::auth::current_subject().await.ok()
     } else {
         None

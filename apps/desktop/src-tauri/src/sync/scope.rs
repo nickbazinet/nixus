@@ -40,7 +40,7 @@ use super::auth::{
 };
 use super::gate::{CapabilitySource, DatasetLink, GateStateSource, GatedError, SyncGate};
 use super::owner::owner_sub_from_body;
-use super::registry::{self, RowIdentity, TableClass};
+use super::registry::{self, ColumnRule, MergeKind, RowIdentity, TableClass};
 use super::segment::Roster;
 
 // Story 36.6 lands the scope seam; Story 36.7 is the first caller that runs the engine through
@@ -187,8 +187,9 @@ pub struct TableOverride {
 pub const HOUSEHOLD_TABLE_OVERRIDES: &[TableOverride] = &[
     // FR-16. A member's AI conversations are private to the person, not to the ledger: they are
     // written in the household dataset (the chat is where the user is) and must never leave the
-    // computer that holds them. LocalOnly is checked at the ROW level by capture, so no message
-    // about them can even be built.
+    // computer that holds them. LocalOnly here is a TABLE class, so capture resolves no shape for
+    // the table at all and cannot build a message about any row of it even in principle. (Only
+    // `config` is excluded per ROW, by `ConfigKeyPolicy` below.)
     table_override("chat_conversations", TableClass::LocalOnly, None),
     table_override("chat_messages", TableClass::LocalOnly, None),
     // HD-8's cache of the other member's published projection. The table does not exist yet
@@ -217,6 +218,21 @@ pub const HOUSEHOLD_TABLE_OVERRIDES: &[TableOverride] = &[
 /// `onboarding_completed` is a fact about the SHARED DATASET (this ledger has been set up), so the
 /// second member's computer must not re-run onboarding on a household that is already in use.
 pub const HOUSEHOLD_SYNCED_CONFIG_KEYS: &[&str] = &["onboarding_completed"];
+
+/// HD-7's COLUMN overlay: the merge kinds a household classifies differently.
+///
+/// One entry, and it is load-bearing. `net_worth_snapshots` is `Natural` over `(snapshot_date)` in
+/// this scope, so the date is the row's IDENTITY — a last-write-wins date would let one member's
+/// edit re-point a row at another day and make two dates collapse onto one identity. `Immutable`
+/// states that a travelled change to it is never applied, which is what an identity column means.
+///
+/// The personal registry is untouched: `ScopedRegistry::PERSONAL` carries no column overrides, so
+/// every lookup there resolves to exactly the `registry::COLUMNS` entry it always did.
+pub const HOUSEHOLD_COLUMN_OVERRIDES: &[ColumnRule] = &[ColumnRule {
+    table: "net_worth_snapshots",
+    column: "snapshot_date",
+    merge: MergeKind::Immutable,
+}];
 
 /// Which `config` rows travel, as a value rather than a branch (AD-5 for an account, HD-7 for a
 /// household).
@@ -266,6 +282,7 @@ pub struct ScopedTableRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopedRegistry {
     overrides: &'static [TableOverride],
+    columns: &'static [ColumnRule],
     config_keys: ConfigKeyPolicy,
 }
 
@@ -273,17 +290,25 @@ impl ScopedRegistry {
     /// Personal sync, byte for byte the behaviour that shipped: no overrides, AD-5's deny-list.
     pub const PERSONAL: ScopedRegistry = ScopedRegistry {
         overrides: &[],
+        columns: &[],
         config_keys: ConfigKeyPolicy::AllButDenied,
     };
 
     /// Household scope (HD-7).
     pub const HOUSEHOLD: ScopedRegistry = ScopedRegistry {
         overrides: HOUSEHOLD_TABLE_OVERRIDES,
+        columns: HOUSEHOLD_COLUMN_OVERRIDES,
         config_keys: ConfigKeyPolicy::OnlyAllowed(HOUSEHOLD_SYNCED_CONFIG_KEYS),
     };
 
     pub fn config_keys(&self) -> ConfigKeyPolicy {
         self.config_keys
+    }
+
+    /// Whether a `config` row with this key may be captured, reconciled, snapshotted or applied in
+    /// this scope. One question, asked by every consumer, so none of them can disagree.
+    pub fn config_key_travels(&self, key: &str) -> bool {
+        self.config_keys.travels(key)
     }
 
     /// What this scope says one table is. `None` for a table no scope classifies, which is what
@@ -306,11 +331,52 @@ impl ScopedRegistry {
         })
     }
 
+    /// The declared rule for one column IN THIS SCOPE. `&'static` like the base registry's, so the
+    /// `column` field stays the build-declared identifier every formatted statement is built from
+    /// (AD-2) whether it came from the overlay or from `registry::COLUMNS`.
+    pub fn column_rule(&self, table: &str, column: &str) -> Option<&'static ColumnRule> {
+        self.columns
+            .iter()
+            .find(|rule| rule.table == table && rule.column == column)
+            .or_else(|| registry::column_rule(table, column))
+    }
+
+    /// Every declared column of one table, with this scope's merge kinds substituted in place.
+    ///
+    /// Order and membership come from `registry::COLUMNS` — the overlay only ever REPLACES a rule,
+    /// never adds or removes one — so a scope cannot change which columns a row materializes from.
+    pub fn columns_of(
+        &self,
+        table: &'static str,
+    ) -> impl Iterator<Item = &'static ColumnRule> + '_ {
+        registry::columns_of(table)
+            .map(move |base| self.column_rule(base.table, base.column).unwrap_or(base))
+    }
+
+    pub fn merge_kind(&self, table: &str, column: &str) -> Option<MergeKind> {
+        self.column_rule(table, column).map(|rule| rule.merge)
+    }
+
     /// Whether anything in this table leaves the computer in this scope.
-    #[allow(dead_code)] // First production caller: Story 36.8.
+    #[allow(dead_code)] // Read by the per-scope classification tests, by design.
     pub fn travels(&self, name: &str) -> bool {
         self.table(name)
             .is_some_and(|rule| !matches!(rule.class, TableClass::LocalOnly))
+    }
+
+    /// Every table the BASE registry lets travel and this scope does not — the overlay's own
+    /// `LocalOnly` set, which is what a snapshot of this scope has to empty.
+    ///
+    /// Empty for `PERSONAL` by construction, so the personal snapshot strip deletes exactly the
+    /// tables it always did. Tables the base registry does not declare yet (38.3's contribution
+    /// cache) are included: a snapshot must empty them the moment the migration lands, and
+    /// emptying a table that does not exist is a no-op the caller skips.
+    pub fn scoped_local_only_tables(&self) -> Vec<&'static str> {
+        self.overrides
+            .iter()
+            .filter(|rule| matches!(rule.class, TableClass::LocalOnly))
+            .map(|rule| rule.table)
+            .collect()
     }
 
     /// Overrides for a table the base registry does not declare — a table a later story adds.
@@ -324,6 +390,16 @@ impl ScopedRegistry {
             .iter()
             .filter(|rule| registry::table(rule.table).is_none())
             .map(|rule| rule.table)
+            .collect()
+    }
+
+    /// Every table whose rows travel in this scope, in the base registry's fixed order so a
+    /// reconcile cursor means the same thing twice.
+    pub fn travelling(&self) -> Vec<ScopedTableRule> {
+        registry::TABLES
+            .iter()
+            .filter_map(|base| self.table(base.table))
+            .filter(|rule| !matches!(rule.class, TableClass::LocalOnly))
             .collect()
     }
 }
@@ -878,6 +954,114 @@ mod tests {
                 field: PinField::IdentityId
             })
         );
+    }
+
+    /// 36.7 review finding 3: the table is `Natural` over `(snapshot_date)` in a household, so the
+    /// date is the row's IDENTITY — an `Lww` date would let one member's edit re-point a row at
+    /// another day and collapse two dates onto one identity.
+    #[test]
+    fn a_households_net_worth_date_is_its_identity_and_therefore_immutable() {
+        assert_eq!(
+            ScopedRegistry::HOUSEHOLD.merge_kind("net_worth_snapshots", "snapshot_date"),
+            Some(crate::sync::registry::MergeKind::Immutable)
+        );
+        assert_eq!(
+            ScopedRegistry::HOUSEHOLD
+                .table("net_worth_snapshots")
+                .map(|rule| rule.identity),
+            Some(Some(RowIdentity::Natural))
+        );
+    }
+
+    /// The personal registry is BYTE-IDENTICAL in behaviour: no column override, so every lookup
+    /// resolves to exactly the `registry::COLUMNS` entry it always did. Proven over every declared
+    /// column rather than for the one the overlay touches, because "we changed nothing" is the
+    /// claim that has to hold for the whole table.
+    #[test]
+    fn the_personal_registry_resolves_every_column_exactly_as_the_base_one_does() {
+        let mut checked = 0;
+
+        for column in crate::sync::registry::COLUMNS {
+            assert_eq!(
+                ScopedRegistry::PERSONAL.merge_kind(column.table, column.column),
+                Some(column.merge),
+                "{}.{} changed in the personal scope",
+                column.table,
+                column.column
+            );
+            checked += 1;
+        }
+
+        assert!(checked > 100, "the scan found almost nothing: {checked}");
+        assert_eq!(
+            ScopedRegistry::PERSONAL.merge_kind("net_worth_snapshots", "snapshot_date"),
+            Some(crate::sync::registry::MergeKind::Lww),
+            "the account's own date stays last-write-wins"
+        );
+    }
+
+    /// The overlay only ever REPLACES a column rule: a scope must not be able to change WHICH
+    /// columns a row materializes from, or two scopes would build different rows from one message.
+    #[test]
+    fn a_scope_can_change_a_columns_merge_kind_and_never_the_column_set() {
+        for table in ["net_worth_snapshots", "accounts", "config"] {
+            let personal: Vec<&str> = ScopedRegistry::PERSONAL
+                .columns_of(table)
+                .map(|column| column.column)
+                .collect();
+            let household: Vec<&str> = ScopedRegistry::HOUSEHOLD
+                .columns_of(table)
+                .map(|column| column.column)
+                .collect();
+
+            assert_eq!(
+                personal, household,
+                "{table}'s column set is not a scope's to change"
+            );
+            assert!(!personal.is_empty());
+        }
+    }
+
+    /// What a snapshot of each scope has to EMPTY (36.7 review finding 1). Empty for an account, so
+    /// the personal snapshot's bytes are what every shipped version wrote.
+    #[test]
+    fn only_a_household_snapshot_has_scoped_tables_to_empty() {
+        assert!(ScopedRegistry::PERSONAL
+            .scoped_local_only_tables()
+            .is_empty());
+        assert_eq!(
+            ScopedRegistry::HOUSEHOLD.scoped_local_only_tables(),
+            vec![
+                "chat_conversations",
+                "chat_messages",
+                "household_contribution_cache"
+            ]
+        );
+    }
+
+    /// Reconcile walks THIS list, so it is the one thing that decides what a pass may ship.
+    #[test]
+    fn the_travelling_set_drops_exactly_the_tables_the_overlay_makes_local_only() {
+        let personal: Vec<&str> = ScopedRegistry::PERSONAL
+            .travelling()
+            .into_iter()
+            .map(|rule| rule.table)
+            .collect();
+        let household: Vec<&str> = ScopedRegistry::HOUSEHOLD
+            .travelling()
+            .into_iter()
+            .map(|rule| rule.table)
+            .collect();
+
+        assert!(personal.contains(&"chat_messages"));
+        assert!(!household.contains(&"chat_messages"));
+        assert!(!household.contains(&"chat_conversations"));
+        assert_eq!(
+            personal.len() - household.len(),
+            2,
+            "exactly the two chat tables, and nothing else, stops travelling"
+        );
+        assert!(household.contains(&"net_worth_snapshots"));
     }
 
     #[tokio::test]

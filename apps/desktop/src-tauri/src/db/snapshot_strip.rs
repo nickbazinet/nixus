@@ -50,6 +50,10 @@ pub struct StripCounts {
     pub own_head_seq: Option<i64>,
     pub config_keys: usize,
     pub blanked_images: usize,
+    /// Rows removed from the DATA tables this dataset's scope makes local-only (HD-7). Counted
+    /// apart from `local_only_rows` so "the household snapshot carried no chat" is assertable
+    /// without reading the table list.
+    pub scoped_local_only_rows: usize,
 }
 
 /// LOAD-BEARING, and the reason the strip is not just a `DELETE`: freeing a page does not erase it.
@@ -71,11 +75,26 @@ pub fn enable_secure_delete(conn: &Connection) -> Result<(), AppError> {
 /// origin's own shipped head, and removes the denied `config` keys and the project image payloads —
 /// all in one transaction.
 ///
+/// `scoped_local_only_tables` are the DATA tables this dataset's scope says never travel (HD-7:
+/// a household's private chat). They are emptied here because a snapshot is a whole-database copy:
+/// classification keeps a row out of a MESSAGE, and only this strip keeps it out of the FILE.
+/// Empty in personal scope, so the personal snapshot is byte-identical to the one that shipped.
+///
+/// `config_key_travels` decides the `config` rows per KEY rather than taking a list, so the
+/// allow-list scope (default deny) and the deny-list scope ask the one question their registry
+/// answers instead of this file holding a second opinion. `db/` therefore still knows nothing
+/// about scopes or datasets.
+///
 /// `schema_version` is deliberately NOT emptied even though AD-5 classifies it `LocalOnly`. That
 /// classification is about which rows become replication messages; a snapshot is a database FILE,
 /// and one restored without its version row would have every migration re-applied over populated
-/// tables the first time it was opened.
-pub fn strip_local_only(conn: &Connection, config_keys: &[&str]) -> Result<StripCounts, AppError> {
+/// tables the first time it was opened. For the same reason the scoped list above is explicit:
+/// deleting every base-`LocalOnly` table would take `schema_version` and `sqlite_sequence` with it.
+pub fn strip_local_only(
+    conn: &Connection,
+    config_key_travels: &dyn Fn(&str) -> bool,
+    scoped_local_only_tables: &[&'static str],
+) -> Result<StripCounts, AppError> {
     let tx = conn.unchecked_transaction()?;
 
     // Claimed BEFORE anything is deleted: dropping the `field` rows below would lower `MAX(seq)`
@@ -113,15 +132,72 @@ pub fn strip_local_only(conn: &Connection, config_keys: &[&str]) -> Result<Strip
         }
     }
 
-    for key in config_keys {
-        counts.config_keys += tx.execute("DELETE FROM config WHERE key = ?1", [key])?;
+    for table in scoped_local_only_tables {
+        // A scope may classify a table a migration has not created yet (38.3's contribution
+        // cache). Skipped rather than failed: the strip's job is that no row of it travels, and a
+        // table with no rows satisfies that.
+        if !table_exists(&tx, table)? {
+            continue;
+        }
+
+        // Deferred rather than ordered child-first: these tables are emptied WHOLE, so a parent
+        // and its children go together whatever order they are visited in, and the check at
+        // COMMIT is what makes an inconsistent overlay — a parent made local-only while its
+        // children still travel — a loud failure instead of a snapshot carrying orphans.
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+
+        // `table` is a `&'static str` this build declares (`sync::scope`'s overlay), never user
+        // input, and is quoted regardless.
+        counts.scoped_local_only_rows += tx.execute(&format!("DELETE FROM \"{table}\""), [])?;
+        counts.local_only_tables.push((*table).to_string());
     }
+
+    counts.config_keys = strip_denied_config(&tx, config_key_travels)?;
 
     counts.blanked_images = crate::db::projects::blank_project_image_bytes(&tx)?;
 
     tx.commit()?;
 
     Ok(counts)
+}
+
+fn table_exists(tx: &Connection, table: &str) -> Result<bool, AppError> {
+    let found: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![table],
+        |row| row.get(0),
+    )?;
+
+    Ok(found > 0)
+}
+
+/// Deletes every `config` row the scope does not let travel.
+///
+/// Driven by the keys the COPY actually holds rather than by a list of denied ones: an allow-list
+/// scope (HD-7, default deny) cannot be expressed as a list of keys to delete, because the whole
+/// point is that a key nobody has thought of yet stays behind.
+fn strip_denied_config(
+    tx: &Connection,
+    config_key_travels: &dyn Fn(&str) -> bool,
+) -> Result<usize, AppError> {
+    let keys: Vec<String> = {
+        let mut statement = tx.prepare("SELECT key FROM config")?;
+        let found = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        found
+    };
+
+    let mut deleted = 0;
+    for key in keys {
+        if config_key_travels(&key) {
+            continue;
+        }
+
+        deleted += tx.execute("DELETE FROM config WHERE key = ?1", params![key])?;
+    }
+
+    Ok(deleted)
 }
 
 /// Writes the origin install's own shipped head into `sync_applied_vector`.
@@ -220,4 +296,157 @@ pub fn tail_since_watermark(
     }
 
     Ok((messages, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_dataset::migrated_dataset;
+    use crate::sync::scope::ScopedRegistry;
+    use tempfile::TempDir;
+
+    fn dataset() -> (TempDir, Connection) {
+        let dir = TempDir::new().expect("temp dir");
+        let conn = migrated_dataset(&dir.path().join("nixus.db"));
+
+        (dir, conn)
+    }
+
+    /// A chat the user had and four settings: one allow-listed in a household, one ordinary
+    /// (travels on an account, not in a household), and one of AD-5's credential-state keys.
+    fn seed_private_and_shared(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO chat_conversations (title, agent_id) VALUES ('mine', 'budget-helper')",
+            [],
+        )
+        .expect("the conversation seeds");
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content) \
+             VALUES (1, 'user', 'what did I spend on groceries')",
+            [],
+        )
+        .expect("the message seeds");
+
+        for (key, value) in [
+            ("onboarding_completed", "true"),
+            ("theme", "dark"),
+            ("ai_provider", "bedrock"),
+        ] {
+            conn.execute(
+                "INSERT INTO config (key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )
+            .expect("the setting seeds");
+        }
+    }
+
+    fn rows(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+            row.get(0)
+        })
+        .expect("the count reads")
+    }
+
+    fn config_keys(conn: &Connection) -> Vec<String> {
+        let mut statement = conn
+            .prepare("SELECT key FROM config ORDER BY key")
+            .expect("the keys prepare");
+        let found = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("the keys read")
+            .collect::<Result<Vec<String>, _>>()
+            .expect("the keys collect");
+
+        found
+    }
+
+    fn strip(conn: &Connection, registry: ScopedRegistry) -> StripCounts {
+        strip_local_only(
+            conn,
+            &|key| registry.config_key_travels(key),
+            &registry.scoped_local_only_tables(),
+        )
+        .expect("the strip runs")
+    }
+
+    /// 36.7 review finding 1: a snapshot is a whole-database COPY, so HD-7's classification has to
+    /// be applied to the FILE and not only to the messages. A household snapshot that carried the
+    /// chat would publish a member's private AI conversation to every other member (FR-16).
+    #[test]
+    fn a_household_snapshot_carries_no_private_chat_and_no_unshared_setting() {
+        let (_dir, conn) = dataset();
+        seed_private_and_shared(&conn);
+
+        let counts = strip(&conn, ScopedRegistry::HOUSEHOLD);
+
+        assert_eq!(rows(&conn, "chat_conversations"), 0);
+        assert_eq!(rows(&conn, "chat_messages"), 0);
+        assert_eq!(
+            counts.scoped_local_only_rows, 2,
+            "both chat rows were removed, and the count says so"
+        );
+        assert_eq!(
+            config_keys(&conn),
+            vec!["onboarding_completed".to_string()],
+            "HD-7 is an allow-list with default deny: only the shared-dataset fact survives"
+        );
+    }
+
+    /// The other half of the same claim, and the regression guard that matters most: the PERSONAL
+    /// strip is exactly what shipped — the chat travels on an account and only AD-5's deny-list
+    /// keys are removed.
+    #[test]
+    fn a_personal_snapshot_is_unchanged_by_the_scope_being_threaded_through() {
+        let (_dir, conn) = dataset();
+        seed_private_and_shared(&conn);
+
+        let counts = strip(&conn, ScopedRegistry::PERSONAL);
+
+        assert_eq!(rows(&conn, "chat_conversations"), 1);
+        assert_eq!(rows(&conn, "chat_messages"), 1);
+        assert_eq!(counts.scoped_local_only_rows, 0);
+        assert_eq!(
+            config_keys(&conn),
+            vec!["onboarding_completed".to_string(), "theme".to_string()],
+            "`ai_provider` is AD-5's credential-state key and is the only one removed"
+        );
+    }
+
+    /// `schema_version` is `LocalOnly` in both scopes and must SURVIVE: a restored file without its
+    /// version row re-runs every migration over populated tables. The scoped list is explicit for
+    /// exactly this reason, so the test pins it.
+    #[test]
+    fn the_strip_never_empties_the_schema_version_row() {
+        let (_dir, conn) = dataset();
+
+        for registry in [ScopedRegistry::PERSONAL, ScopedRegistry::HOUSEHOLD] {
+            assert!(
+                rows(&conn, "schema_version") > 0,
+                "the fixture records its migrations"
+            );
+            strip(&conn, registry);
+            assert!(
+                rows(&conn, "schema_version") > 0,
+                "a snapshot carries the version of the schema it holds"
+            );
+        }
+    }
+
+    /// A scope may classify a table a migration has not created yet (38.3's contribution cache).
+    /// Skipping it is what keeps the strip from failing on a file that simply does not have it.
+    #[test]
+    fn a_scoped_table_this_schema_does_not_have_yet_is_skipped_rather_than_failed() {
+        let (_dir, conn) = dataset();
+
+        assert!(
+            !ScopedRegistry::HOUSEHOLD
+                .scoped_local_only_tables()
+                .iter()
+                .all(|table| table_exists(&conn, table).expect("the lookup reads")),
+            "the overlay names at least one table this schema does not have, which is the case \
+             under test"
+        );
+
+        strip(&conn, ScopedRegistry::HOUSEHOLD);
+    }
 }

@@ -26,6 +26,7 @@ use super::identity;
 use super::reconcile::{self, ReconcileReport};
 use super::registry;
 use super::restore;
+use super::scope::ScopedRegistry;
 use super::segment::{self, SegmentBatch};
 use super::state::ensure_install_on;
 
@@ -43,6 +44,10 @@ struct Computer {
     apply: Connection,
     clock: Clock,
     install: String,
+    /// The scope this computer's engine classifies through (HD-7). A reconcile pass that read the
+    /// base registry instead is the 36.7 review's finding 2, so the pass is driven through the
+    /// SAME value capture was built with.
+    registry: ScopedRegistry,
 }
 
 impl Computer {
@@ -52,6 +57,11 @@ impl Computer {
 
     fn local_only() -> Self {
         Self::build(DatasetKind::Local)
+    }
+
+    /// A computer whose dataset is a HOUSEHOLD one (HD-7's overlay).
+    fn in_a_household() -> Self {
+        Self::build_scoped(ScopedRegistry::HOUSEHOLD)
     }
 
     fn build(kind: DatasetKind) -> Self {
@@ -81,6 +91,34 @@ impl Computer {
             clock: Clock::new(&install).expect("the clock builds"),
             install,
             apply,
+            registry: ScopedRegistry::PERSONAL,
+        }
+    }
+
+    fn build_scoped(registry: ScopedRegistry) -> Self {
+        let dir = TempDir::new().expect("temp dir");
+        let db_path = dir.path().join("nixus.db");
+        let conn = test_dataset::migrated_dataset(&db_path);
+        let capture = Capture::for_scope_registry(registry, &conn).expect("capture is built");
+        capture.attach(&conn).expect("the hook is installed");
+
+        let apply = crate::db::open_configured(&db_path).expect("the second connection opens");
+        let install = ensure_install_on(&conn)
+            .expect("the install row reads")
+            .install_id;
+
+        Self {
+            _dir: dir,
+            dataset: ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
+                id: Some("reconcile-test".to_string()),
+                conn: Some(conn),
+                capture: Some(capture),
+            },
+            clock: Clock::new(&install).expect("the clock builds"),
+            install,
+            apply,
+            registry,
         }
     }
 
@@ -100,7 +138,7 @@ impl Computer {
     }
 
     fn reconcile(&self) -> ReconcileReport {
-        reconcile::reconcile_all(&self.apply, &self.clock, &self.install)
+        reconcile::reconcile_all(&self.apply, &self.clock, &self.install, self.registry)
             .expect("the reconcile pass runs")
     }
 
@@ -147,7 +185,8 @@ impl Computer {
     }
 
     fn receive(&self, batch: &SegmentBatch) -> ApplyReport {
-        apply::apply_batch(&self.apply, &self.clock, batch).expect("the batch applies")
+        apply::apply_batch(&self.apply, &self.clock, batch, self.registry)
+            .expect("the batch applies")
     }
 
     fn receive_all(&self, batches: &[SegmentBatch]) {
@@ -315,12 +354,15 @@ fn an_unwrapped_delete_emits_a_tombstone_that_names_itself_unrestorable() {
         view.items
     );
 
-    let key = restore::TombstoneKey::parse(&format!(
-        "budget_groups:{}",
-        uuid.iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ))
+    let key = restore::TombstoneKey::parse(
+        &format!(
+            "budget_groups:{}",
+            uuid.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        ),
+        ScopedRegistry::PERSONAL,
+    )
     .expect("the handle parses");
     let refused = restore::restore(&computer.dataset, &key).expect_err("a restore must refuse");
     assert!(
@@ -752,4 +794,180 @@ fn a_stock_holding_that_predates_capture_gets_the_identity_its_parent_derives() 
         Ok((holding.symbol, holding.quantity_micros))
     });
     assert_eq!((symbol.as_str(), quantity_micros), ("SHOP.TO", 2_500_000));
+}
+
+// ---------------------------------------------------------------------------
+// HD-7's overlay, through the reconcile pass (36.7 review finding 2). Before these, every one of
+// these consumers read `registry::` statics, so a household's engine would have shipped rows its
+// own classification says never leave the computer.
+// ---------------------------------------------------------------------------
+
+/// A chat written on a household dataset never reaches the log, by either path: capture resolves
+/// no shape for the table (36.7), and the reconcile pass does not walk it either (FR-16).
+#[test]
+fn a_household_reconcile_never_emits_the_members_private_chat() {
+    let one = Computer::in_a_household();
+
+    // Written WITHOUT `ActiveDataset::write`, which is the only way a row can exist that capture
+    // never saw — exactly the gap reconcile exists to close, and therefore the only way this claim
+    // can be tested at all.
+    one.unwrapped(|conn| {
+        conn.execute(
+            "INSERT INTO chat_conversations (title, agent_id) VALUES ('mine', 'budget-helper')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO chat_messages (conversation_id, role, content) \
+             VALUES (1, 'user', 'what did I spend on groceries')",
+            [],
+        )?;
+        Ok(())
+    });
+
+    one.reconcile();
+
+    assert!(
+        one.messages_for("chat_conversations").is_empty(),
+        "a household's chat is LocalOnly in this scope and must not be reconciled into the log"
+    );
+    assert!(one.messages_for("chat_messages").is_empty());
+}
+
+/// The same row on a PERSONAL dataset still travels. The regression guard: the threading must not
+/// have narrowed account sync, which is what AD-5 classifies the chat as `Synced` for.
+#[test]
+fn a_personal_reconcile_still_emits_the_chat_it_always_did() {
+    let one = Computer::open();
+
+    one.unwrapped(|conn| {
+        conn.execute(
+            "INSERT INTO chat_conversations (title, agent_id) VALUES ('mine', 'budget-helper')",
+            [],
+        )?;
+        Ok(())
+    });
+
+    one.reconcile();
+
+    assert!(
+        !one.messages_for("chat_conversations").is_empty(),
+        "the chat travels on an account (AD-5)"
+    );
+}
+
+/// HD-7's `config` policy is an ALLOW-LIST with default deny, and the reconcile pass has to ask it:
+/// a pass that asked AD-5's deny-list instead would publish every ordinary setting of mine onto my
+/// partner's computer.
+#[test]
+fn a_household_reconcile_emits_only_the_allow_listed_settings() {
+    let one = Computer::in_a_household();
+
+    one.unwrapped(|conn| {
+        for (key, value) in [
+            ("onboarding_completed", "true"),
+            ("theme", "dark"),
+            ("ai_provider", "bedrock"),
+        ] {
+            conn.execute(
+                "INSERT INTO config (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )?;
+        }
+        Ok(())
+    });
+
+    one.reconcile();
+
+    let emitted: Vec<Vec<u8>> = one
+        .messages_for("config")
+        .into_iter()
+        .map(|message| message.row_uuid)
+        .collect();
+
+    assert_eq!(
+        emitted,
+        vec![identity::config_key("onboarding_completed").to_vec()],
+        "only the shared-dataset fact travels; `theme` is mine and `ai_provider` never travels"
+    );
+    assert!(
+        sync_identity::row_id_for(one.conn(), "config", &identity::config_key("theme"))
+            .expect("the mapping reads")
+            .is_none(),
+        "a denied key gains no `sync_uuid` row either (36.7's pinned rule)"
+    );
+}
+
+/// FR-23 + HD-7: `net_worth_snapshots` is `Natural` over `(snapshot_date)` in a household, so two
+/// members' computers computing net worth for the same day derive the SAME identity and converge on
+/// ONE row. With the base registry's `Surrogate` identity each would have minted its own uuid and
+/// the household's net worth would have been counted twice.
+#[test]
+fn two_household_computers_naming_the_same_day_converge_on_one_net_worth_row() {
+    let mut one = Computer::in_a_household();
+    let two = Computer::in_a_household();
+
+    let seed = |computer: &Computer, total: i64| {
+        computer.unwrapped(|conn| {
+            conn.execute(
+                "INSERT INTO net_worth_snapshots (total_cents, snapshot_date, breakdown_json) \
+                 VALUES (?1, '2026-12-02', '{}')",
+                rusqlite::params![total],
+            )?;
+            Ok(())
+        });
+    };
+
+    seed(&one, 100_000);
+    seed(&two, 100_000);
+    one.reconcile();
+    two.reconcile();
+
+    let derived = identity::net_worth_snapshot("2026-12-02");
+    assert_eq!(
+        one.uuid_of("net_worth_snapshots", 1),
+        derived,
+        "the identity is the date's, derived the same way on every computer"
+    );
+    assert_eq!(
+        one.uuid_of("net_worth_snapshots", 1),
+        two.uuid_of("net_worth_snapshots", 1)
+    );
+
+    two.receive_all(&one.drain());
+
+    let rows: i64 = two.with_conn(|conn| {
+        Ok(
+            conn.query_row("SELECT COUNT(*) FROM net_worth_snapshots", [], |row| {
+                row.get(0)
+            })?,
+        )
+    });
+    assert_eq!(
+        rows, 1,
+        "one date is one row: the household's net worth is not double-counted"
+    );
+}
+
+/// The account's own identity for the same table is UNCHANGED. Changing it would re-identify rows
+/// in every dataset that already syncs, which is why the overlay and not the base registry is where
+/// the household's rule lives.
+#[test]
+fn a_personal_net_worth_row_keeps_its_surrogate_identity() {
+    let one = Computer::open();
+
+    one.unwrapped(|conn| {
+        conn.execute(
+            "INSERT INTO net_worth_snapshots (total_cents, snapshot_date, breakdown_json) \
+             VALUES (1, '2026-12-02', '{}')",
+            [],
+        )?;
+        Ok(())
+    });
+    one.reconcile();
+
+    assert_ne!(
+        one.uuid_of("net_worth_snapshots", 1),
+        identity::net_worth_snapshot("2026-12-02"),
+        "account scope mints a surrogate identity, exactly as it always has"
+    );
 }

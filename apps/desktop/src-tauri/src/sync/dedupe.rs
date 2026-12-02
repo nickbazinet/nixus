@@ -45,6 +45,7 @@ use super::adopt::{self, Remap};
 use super::identity;
 use super::reconcile;
 use super::registry;
+use super::scope::ScopedRegistry;
 
 /// One record that exists twice, and the one that stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,11 +104,11 @@ impl DuplicatesView {
 /// Finds the duplicates without touching anything.
 pub fn preview(active: &ActiveDataset) -> Result<DuplicatesView, AppError> {
     let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
-    if active.capture.is_none() {
+    let Some(registry) = active.scoped_registry() else {
         return Ok(DuplicatesView::unavailable());
-    }
+    };
 
-    Ok(DuplicatesView::of(&plan(conn)?))
+    Ok(DuplicatesView::of(&plan(conn, registry)?))
 }
 
 /// Removes every duplicate, in one captured write, and reports what went.
@@ -120,12 +121,12 @@ pub fn preview(active: &ActiveDataset) -> Result<DuplicatesView, AppError> {
 /// The plan that is carried out is made INSIDE the write, so what is removed is what the
 /// transaction saw and not what the check before it saw a moment earlier.
 pub fn remove(active: &ActiveDataset, backup_dir: &Path) -> Result<DuplicatesView, AppError> {
-    if active.capture.is_none() {
+    let Some(registry) = active.scoped_registry() else {
         return Ok(DuplicatesView::unavailable());
-    }
+    };
 
     let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
-    let planned = plan(conn)?;
+    let planned = plan(conn, registry)?;
     if planned.is_empty() {
         return Ok(DuplicatesView::of(&planned));
     }
@@ -133,12 +134,12 @@ pub fn remove(active: &ActiveDataset, backup_dir: &Path) -> Result<DuplicatesVie
     save_safety_copy(conn, backup_dir)?;
 
     active.write(|tx| {
-        let removals = plan(tx)?;
+        let removals = plan(tx, registry)?;
         if removals.is_empty() {
             return Ok(DuplicatesView::of(&removals));
         }
 
-        remove_all(tx, &removals)?;
+        remove_all(tx, &removals, registry)?;
 
         let view = DuplicatesView::of(&removals);
         let details = serde_json::to_string(&view).unwrap_or_default();
@@ -177,8 +178,8 @@ fn save_safety_copy(conn: &Connection, backup_dir: &Path) -> Result<PathBuf, App
 /// Derived from the registry's foreign-key edges and not listed by hand, so a table a later
 /// migration adds is ordered by what it points at. A cycle (there is none) would be placed as it
 /// came rather than looped on.
-fn parents_first() -> Vec<&'static str> {
-    let tables: Vec<&'static str> = reconcile::travelling()
+fn parents_first(registry: ScopedRegistry) -> Vec<&'static str> {
+    let tables: Vec<&'static str> = reconcile::travelling(registry)
         .iter()
         .map(|rule| rule.table)
         .collect();
@@ -228,18 +229,18 @@ struct Member {
 }
 
 /// Which records are one record held twice, and which of each pair stays.
-pub(crate) fn plan(conn: &Connection) -> Result<Vec<Removal>, AppError> {
+pub(crate) fn plan(conn: &Connection, registry: ScopedRegistry) -> Result<Vec<Removal>, AppError> {
     let mut removals: Vec<Removal> = Vec::new();
     let mut remap = Remap::new();
 
-    for table in parents_first() {
+    for table in parents_first(registry) {
         let mut groups: BTreeMap<Vec<u8>, Vec<Member>> = BTreeMap::new();
 
         for (row_id, uuid) in dedupe_db::identified_rows(conn, table)? {
             let Ok(uuid) = RowUuid::try_from(uuid.as_slice()) else {
                 continue;
             };
-            let Some(key) = twin_key(conn, table, row_id, &remap)? else {
+            let Some(key) = twin_key(conn, table, row_id, &remap, registry)? else {
                 continue;
             };
             let Some((creator, last_edit)) = provenance(conn, table, &uuid)? else {
@@ -291,9 +292,11 @@ fn twin_key(
     table: &'static str,
     row_id: i64,
     remap: &Remap,
+    registry: ScopedRegistry,
 ) -> Result<Option<Vec<u8>>, AppError> {
     if adopt::has_creation_facts(table) {
-        return Ok(adopt::digest_through(conn, table, row_id, remap)?.map(|digest| digest.to_vec()));
+        return Ok(adopt::digest_through(conn, table, row_id, remap, registry)?
+            .map(|digest| digest.to_vec()));
     }
 
     let parent_of =
@@ -303,7 +306,7 @@ fn twin_key(
             };
 
             Ok::<_, AppError>(
-                reconcile::existing_identity(conn, parent, parent_row)?
+                reconcile::existing_identity(conn, parent, parent_row, registry)?
                     .map(|uuid| remap.get(&(parent, uuid)).copied().unwrap_or(uuid)),
             )
         };
@@ -476,7 +479,11 @@ fn settle_chains(removals: &mut [Removal]) {
 }
 
 /// Carries a plan out inside the caller's write transaction.
-fn remove_all(conn: &Connection, removals: &[Removal]) -> Result<(), AppError> {
+fn remove_all(
+    conn: &Connection,
+    removals: &[Removal],
+    registry: ScopedRegistry,
+) -> Result<(), AppError> {
     let mut doomed: HashMap<&'static str, HashSet<i64>> = HashMap::new();
     for removal in removals {
         doomed
@@ -508,7 +515,7 @@ fn remove_all(conn: &Connection, removals: &[Removal]) -> Result<(), AppError> {
         }
     }
 
-    for table in parents_first().into_iter().rev() {
+    for table in parents_first(registry).into_iter().rev() {
         let Some(rows) = doomed.get(table) else {
             continue;
         };
@@ -640,12 +647,24 @@ mod tests {
         }
 
         let empty = Remap::new();
-        let first = twin_key(&conn, "stock_holdings", assets[0], &empty)
-            .expect("the key computes")
-            .expect("a holding with a named asset has a key");
-        let second = twin_key(&conn, "stock_holdings", assets[1], &empty)
-            .expect("the key computes")
-            .expect("a holding with a named asset has a key");
+        let first = twin_key(
+            &conn,
+            "stock_holdings",
+            assets[0],
+            &empty,
+            ScopedRegistry::PERSONAL,
+        )
+        .expect("the key computes")
+        .expect("a holding with a named asset has a key");
+        let second = twin_key(
+            &conn,
+            "stock_holdings",
+            assets[1],
+            &empty,
+            ScopedRegistry::PERSONAL,
+        )
+        .expect("the key computes")
+        .expect("a holding with a named asset has a key");
 
         let first_asset = identity::uuid_for(&conn, "passive_assets", assets[0]).expect("uuid");
         let second_asset = identity::uuid_for(&conn, "passive_assets", assets[1]).expect("uuid");
@@ -663,9 +682,15 @@ mod tests {
         let mut remap = Remap::new();
         remap.insert(("passive_assets", second_asset), first_asset);
         assert_eq!(
-            twin_key(&conn, "stock_holdings", assets[1], &remap)
-                .expect("the key computes")
-                .expect("a key"),
+            twin_key(
+                &conn,
+                "stock_holdings",
+                assets[1],
+                &remap,
+                ScopedRegistry::PERSONAL
+            )
+            .expect("the key computes")
+            .expect("a key"),
             first,
             "the holding must follow its asset through the pairing"
         );
@@ -673,14 +698,21 @@ mod tests {
         // A row that is gone has no key at all, rather than a key built from a missing parent.
         crate::db::asset::delete_asset(&conn, assets[0]).expect("the asset deletes");
         assert_eq!(
-            twin_key(&conn, "stock_holdings", assets[0], &empty).expect("the key computes"),
+            twin_key(
+                &conn,
+                "stock_holdings",
+                assets[0],
+                &empty,
+                ScopedRegistry::PERSONAL
+            )
+            .expect("the key computes"),
             None
         );
     }
 
     #[test]
     fn parents_come_before_the_tables_that_point_at_them() {
-        let order = parents_first();
+        let order = parents_first(ScopedRegistry::PERSONAL);
 
         for edge in registry::EDGES {
             let parent = order.iter().position(|table| *table == edge.parent_table);
@@ -702,7 +734,7 @@ mod tests {
     fn records_two_computers_each_made_are_found_and_the_rest_are_left_alone() {
         let (_dir, conn) = doubled();
 
-        let removals = plan(&conn).expect("the plan builds");
+        let removals = plan(&conn, ScopedRegistry::PERSONAL).expect("the plan builds");
         let by_table = DuplicatesView::of(&removals);
 
         assert_eq!(
@@ -724,9 +756,9 @@ mod tests {
     #[test]
     fn removing_them_restores_the_records_and_leaves_every_link_pointing_somewhere() {
         let (_dir, conn) = doubled();
-        let removals = plan(&conn).expect("the plan builds");
+        let removals = plan(&conn, ScopedRegistry::PERSONAL).expect("the plan builds");
 
-        remove_all(&conn, &removals).expect("the removal runs");
+        remove_all(&conn, &removals, ScopedRegistry::PERSONAL).expect("the removal runs");
 
         assert_eq!(rows_of(&conn, "accounts"), 4);
         assert_eq!(rows_of(&conn, "budget_groups"), 2);
@@ -751,9 +783,16 @@ mod tests {
     #[test]
     fn a_second_run_finds_nothing() {
         let (_dir, conn) = doubled();
-        remove_all(&conn, &plan(&conn).expect("the plan builds")).expect("the removal runs");
+        remove_all(
+            &conn,
+            &plan(&conn, ScopedRegistry::PERSONAL).expect("the plan builds"),
+            ScopedRegistry::PERSONAL,
+        )
+        .expect("the removal runs");
 
-        assert!(plan(&conn).expect("the plan builds").is_empty());
+        assert!(plan(&conn, ScopedRegistry::PERSONAL)
+            .expect("the plan builds")
+            .is_empty());
     }
 
     /// The point of choosing by connection: a duplicate whose account was deleted by hand is the
@@ -765,7 +804,7 @@ mod tests {
         conn.execute("UPDATE expenses SET account_id = NULL WHERE id <= 9", [])
             .expect("the links are lost");
 
-        let removals = plan(&conn).expect("the plan builds");
+        let removals = plan(&conn, ScopedRegistry::PERSONAL).expect("the plan builds");
         let expenses: Vec<&Removal> = removals.iter().filter(|r| r.table == "expenses").collect();
 
         assert_eq!(expenses.len(), 9);
@@ -787,7 +826,9 @@ mod tests {
         }
 
         assert!(
-            plan(&conn).expect("the plan builds").is_empty(),
+            plan(&conn, ScopedRegistry::PERSONAL)
+                .expect("the plan builds")
+                .is_empty(),
             "three coffees on one day, all made by one computer, are three coffees"
         );
     }
@@ -800,7 +841,7 @@ mod tests {
         conn.execute("UPDATE accounts SET name = 'Rainy day' WHERE id = 1", [])
             .expect("the rename applies");
 
-        let removals = plan(&conn).expect("the plan builds");
+        let removals = plan(&conn, ScopedRegistry::PERSONAL).expect("the plan builds");
 
         assert_eq!(
             removals.iter().filter(|r| r.table == "accounts").count(),
@@ -828,9 +869,9 @@ mod tests {
             made_by(&conn, computer, "budget_groups", row, 1_000 + row as u64);
         }
 
-        let removals = plan(&conn).expect("the plan builds");
+        let removals = plan(&conn, ScopedRegistry::PERSONAL).expect("the plan builds");
         assert_eq!(removals.len(), 2);
-        remove_all(&conn, &removals).expect("the removal runs");
+        remove_all(&conn, &removals, ScopedRegistry::PERSONAL).expect("the removal runs");
 
         assert_eq!(rows_of(&conn, "budget_groups"), 1);
     }

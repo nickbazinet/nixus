@@ -266,10 +266,17 @@ pub fn restore_deleted(
     state: State<crate::db::DbState>,
     id: String,
 ) -> Result<RestoreOutcome, AppError> {
-    let key = restore::TombstoneKey::parse(&id)?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
+    // Parsed through the ACTIVE dataset's own classification (HD-7), not the base registry: which
+    // tables can hold a restorable tombstone is a per-scope fact.
+    let key = restore::TombstoneKey::parse(
+        &id,
+        active
+            .scoped_registry()
+            .ok_or(crate::error::AppError::NotConfigured)?,
+    )?;
 
     let outcome = restore::restore(&active, &key)?;
 

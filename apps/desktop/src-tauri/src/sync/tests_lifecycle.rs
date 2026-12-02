@@ -95,7 +95,13 @@ impl Computer {
     }
 
     fn receive(&self, batch: &SegmentBatch) {
-        apply::apply_batch(&self.apply, &self.clock, batch).expect("the batch applies");
+        apply::apply_batch(
+            &self.apply,
+            &self.clock,
+            batch,
+            crate::sync::scope::ScopedRegistry::PERSONAL,
+        )
+        .expect("the batch applies");
     }
 
     fn number(&self, sql: &str) -> i64 {

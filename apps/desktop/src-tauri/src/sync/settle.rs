@@ -30,6 +30,7 @@ use crate::error::AppError;
 use super::adopt;
 use super::reconcile::{self, ROWS_PER_CHUNK};
 use super::registry::{self, MergeKind};
+use super::scope::{ScopedRegistry, ScopedTableRule};
 
 /// Where a pass has got to, so a chunk can stop anywhere and the next one resumes.
 #[derive(Debug, Default)]
@@ -70,12 +71,16 @@ impl SettleReport {
 /// is what numbers identical records the same way on every computer (`adopt`). A parent that has
 /// not been reached yet is adopted when its first child asks for it, so the order of TABLES is not
 /// load-bearing; the order of ROWS within a table is.
-pub(crate) fn step(conn: &Connection, cursor: &mut Cursor) -> Result<SettleReport, AppError> {
+pub(crate) fn step(
+    conn: &Connection,
+    cursor: &mut Cursor,
+    registry: ScopedRegistry,
+) -> Result<SettleReport, AppError> {
     if cursor.done {
         return Ok(SettleReport::default());
     }
 
-    let tables = reconcile::travelling();
+    let tables = reconcile::travelling(registry);
     let Some(rule) = tables.get(cursor.table).copied() else {
         cursor.done = true;
         return Ok(SettleReport::default());
@@ -94,7 +99,7 @@ pub(crate) fn step(conn: &Connection, cursor: &mut Cursor) -> Result<SettleRepor
 
         for row_id in &ids {
             after_row_id = *row_id;
-            report.add(settle_row(conn, rule, *row_id, &mut ordinals)?);
+            report.add(settle_row(conn, rule, *row_id, &mut ordinals, registry)?);
         }
 
         // Counted from the table and not from the rows visited: a parent is adopted the moment its
@@ -121,9 +126,10 @@ pub(crate) fn step(conn: &Connection, cursor: &mut Cursor) -> Result<SettleRepor
 
 fn settle_row(
     conn: &Connection,
-    rule: &'static registry::TableRule,
+    rule: ScopedTableRule,
     row_id: i64,
     ordinals: &mut adopt::Ordinals,
+    registry: ScopedRegistry,
 ) -> Result<SettleReport, AppError> {
     // A plain surrogate table is the overwhelming majority of rows (every audit entry, chat message
     // and snapshot) and nothing about such a row can make it local-only or natural-keyed, so it goes
@@ -138,7 +144,8 @@ fn settle_row(
     };
     if by_facts {
         return Ok(
-            match adopt::legacy_identity(conn, rule.table, row_id, None, Some(ordinals))? {
+            match adopt::legacy_identity(conn, rule.table, row_id, None, Some(ordinals), registry)?
+            {
                 Some(_) => SettleReport::default(),
                 None => SettleReport {
                     adopted: 0,
@@ -148,7 +155,8 @@ fn settle_row(
         );
     }
 
-    let columns: Vec<&'static str> = registry::columns_of(rule.table)
+    let columns: Vec<&'static str> = registry
+        .columns_of(rule.table)
         .filter(|column| !matches!(column.merge, MergeKind::Excluded))
         .map(|column| column.column)
         .collect();
@@ -156,7 +164,7 @@ fn settle_row(
 
     // Gone between the id scan and this read, or a setting that describes THIS computer (AD-5's
     // deny list): neither may acquire an identity.
-    if values.is_empty() || reconcile::row_is_local_only(rule.table, &values) {
+    if values.is_empty() || reconcile::row_is_local_only(rule.table, &values, registry) {
         return Ok(SettleReport {
             adopted: 0,
             skipped: 1,
@@ -164,7 +172,7 @@ fn settle_row(
     }
 
     Ok(
-        match reconcile::identity_for(conn, rule.table, row_id, &values)? {
+        match reconcile::identity_for(conn, rule.table, row_id, &values, registry)? {
             Some(_) => SettleReport::default(),
             None => SettleReport {
                 adopted: 0,
@@ -178,14 +186,22 @@ fn settle_row(
 /// yields, so the write lock is never held for a whole scan.
 #[cfg(test)]
 pub(crate) fn settle_all(conn: &Connection) -> Result<SettleReport, AppError> {
+    settle_all_scoped(conn, ScopedRegistry::PERSONAL)
+}
+
+#[cfg(test)]
+pub(crate) fn settle_all_scoped(
+    conn: &Connection,
+    registry: ScopedRegistry,
+) -> Result<SettleReport, AppError> {
     let mut cursor = Cursor::default();
     let mut report = SettleReport::default();
 
-    for _ in 0..(reconcile::travelling().len() + 2) * 1_000 {
+    for _ in 0..(reconcile::travelling(registry).len() + 2) * 1_000 {
         if cursor.done() {
             break;
         }
-        report.add(step(conn, &mut cursor)?);
+        report.add(step(conn, &mut cursor, registry)?);
     }
 
     Ok(report)
@@ -207,7 +223,7 @@ mod tests {
 
     fn rows_without_identity(conn: &Connection) -> i64 {
         let mut missing = 0;
-        for rule in reconcile::travelling() {
+        for rule in reconcile::travelling(ScopedRegistry::PERSONAL) {
             missing += reconcile_db::unmapped_row_ids(conn, rule.table, 0, usize::MAX >> 1)
                 .expect("the scan reads")
                 .len() as i64;
@@ -318,7 +334,7 @@ mod tests {
 
         let mut cursor = Cursor::default();
         while !cursor.done() {
-            step(&conn, &mut cursor).expect("a chunk runs");
+            step(&conn, &mut cursor, ScopedRegistry::PERSONAL).expect("a chunk runs");
         }
 
         assert_eq!(sync_identity::count(&conn).expect("the count reads"), 1_500);
@@ -350,7 +366,7 @@ mod tests {
         let mut steps = 0;
         let mut adopted = 0;
         while !cursor.done() {
-            let report = step(&conn, &mut cursor).expect("a chunk runs");
+            let report = step(&conn, &mut cursor, ScopedRegistry::PERSONAL).expect("a chunk runs");
             assert!(
                 report.adopted <= ROWS_PER_CHUNK,
                 "a chunk never reads past its bound"
@@ -361,7 +377,7 @@ mod tests {
 
         assert_eq!(adopted, ROWS_PER_CHUNK + 20);
         assert!(
-            steps > reconcile::travelling().len(),
+            steps > reconcile::travelling(ScopedRegistry::PERSONAL).len(),
             "a table larger than one chunk takes more than one step"
         );
     }

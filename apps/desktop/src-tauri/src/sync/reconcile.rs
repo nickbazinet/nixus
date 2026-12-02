@@ -48,6 +48,7 @@ use super::capture::{payload, ROW_COLUMN_MARKER};
 use super::clock::Clock;
 use super::identity;
 use super::registry::{self, MergeKind, RowIdentity, TableClass};
+use super::scope::{ScopedRegistry, ScopedTableRule};
 
 /// How many rows one [`step`] looks at (AD-16).
 ///
@@ -172,12 +173,14 @@ impl Cursor {
     }
 }
 
-/// Every table whose rows travel, in a fixed order so a cursor means the same thing twice.
-pub(crate) fn travelling() -> Vec<&'static registry::TableRule> {
-    registry::TABLES
-        .iter()
-        .filter(|rule| !matches!(rule.class, TableClass::LocalOnly))
-        .collect()
+/// Every table whose rows travel IN THIS SCOPE, in a fixed order so a cursor means the same thing
+/// twice.
+///
+/// HD-7, threaded rather than read off the base registry: a household's private chat is
+/// `LocalOnly` in the overlay only, so a reconcile pass that walked `registry::TABLES` would be
+/// the one path that still shipped it (36.7 review finding 2).
+pub(crate) fn travelling(registry: ScopedRegistry) -> Vec<ScopedTableRule> {
+    registry.travelling()
 }
 
 /// One bounded chunk of a reconcile pass, in ONE transaction.
@@ -186,12 +189,13 @@ pub(crate) fn step(
     clock: &Clock,
     install: &str,
     cursor: &mut Cursor,
+    registry: ScopedRegistry,
 ) -> Result<ReconcileReport, AppError> {
     if cursor.done {
         return Ok(ReconcileReport::default());
     }
 
-    let tables = travelling();
+    let tables = travelling(registry);
     let Some(rule) = tables.get(cursor.table).copied() else {
         cursor.done = true;
         return Ok(ReconcileReport::default());
@@ -199,8 +203,8 @@ pub(crate) fn step(
 
     let mut next = cursor.clone();
     let report = in_transaction(conn, |conn| match next.phase {
-        Phase::Live => live_chunk(conn, clock, install, rule, &mut next),
-        Phase::Deleted => deleted_chunk(conn, clock, install, rule, &mut next),
+        Phase::Live => live_chunk(conn, clock, install, rule, &mut next, registry),
+        Phase::Deleted => deleted_chunk(conn, clock, install, rule, &mut next, registry),
     })?;
 
     *cursor = next;
@@ -221,17 +225,18 @@ pub(crate) fn reconcile_all(
     conn: &Connection,
     clock: &Clock,
     install: &str,
+    registry: ScopedRegistry,
 ) -> Result<ReconcileReport, AppError> {
     let mut cursor = Cursor::default();
     let mut report = ReconcileReport::default();
 
     // Bounded rather than `while !done`: the cursor advances on every step by construction, and a
     // loop that trusted that would hang instead of failing if it ever stopped being true.
-    for _ in 0..(travelling().len() * 2 + 2) * 1_000 {
+    for _ in 0..(travelling(registry).len() * 2 + 2) * 1_000 {
         if cursor.done() {
             break;
         }
-        report.add(step(conn, clock, install, &mut cursor)?);
+        report.add(step(conn, clock, install, &mut cursor, registry)?);
     }
 
     Ok(report)
@@ -241,15 +246,18 @@ fn live_chunk(
     conn: &Connection,
     clock: &Clock,
     install: &str,
-    rule: &'static registry::TableRule,
+    rule: ScopedTableRule,
     cursor: &mut Cursor,
+    registry: ScopedRegistry,
 ) -> Result<ReconcileReport, AppError> {
     let mut report = ReconcileReport::default();
     let ids = reconcile_db::live_row_ids(conn, rule.table, cursor.after_row_id, ROWS_PER_CHUNK)?;
 
     for row_id in &ids {
         cursor.after_row_id = *row_id;
-        report.add(reconcile_row(conn, clock, install, rule, *row_id)?);
+        report.add(reconcile_row(
+            conn, clock, install, rule, *row_id, registry,
+        )?);
     }
 
     if ids.len() < ROWS_PER_CHUNK {
@@ -264,8 +272,9 @@ fn deleted_chunk(
     conn: &Connection,
     clock: &Clock,
     install: &str,
-    rule: &'static registry::TableRule,
+    rule: ScopedTableRule,
     cursor: &mut Cursor,
+    registry: ScopedRegistry,
 ) -> Result<ReconcileReport, AppError> {
     let mut report = ReconcileReport::default();
     let mapped = reconcile_db::mapped_rows(conn, rule.table, &cursor.after_uuid, ROWS_PER_CHUNK)?;
@@ -282,7 +291,7 @@ fn deleted_chunk(
 
         report.rows += 1;
         report.add(reconcile_delete(
-            conn, clock, install, rule, *row_id, &row_uuid,
+            conn, clock, install, rule, *row_id, &row_uuid, registry,
         )?);
     }
 
@@ -302,10 +311,12 @@ fn reconcile_delete(
     conn: &Connection,
     clock: &Clock,
     install: &str,
-    rule: &'static registry::TableRule,
+    rule: ScopedTableRule,
     row_id: i64,
     row_uuid: &RowUuid,
+    registry: ScopedRegistry,
 ) -> Result<ReconcileReport, AppError> {
+    let _ = registry;
     let mut report = ReconcileReport::default();
 
     // AD-5: `audit_log` is append-only, so a locally pruned entry is a local decision and a
@@ -365,15 +376,17 @@ fn reconcile_row(
     conn: &Connection,
     clock: &Clock,
     install: &str,
-    rule: &'static registry::TableRule,
+    rule: ScopedTableRule,
     row_id: i64,
+    registry: ScopedRegistry,
 ) -> Result<ReconcileReport, AppError> {
     let mut report = ReconcileReport {
         rows: 1,
         ..ReconcileReport::default()
     };
 
-    let columns: Vec<&'static str> = registry::columns_of(rule.table)
+    let columns: Vec<&'static str> = registry
+        .columns_of(rule.table)
         .filter(|column| !matches!(column.merge, MergeKind::Excluded))
         .map(|column| column.column)
         .collect();
@@ -386,11 +399,11 @@ fn reconcile_row(
 
     // AD-5's per-ROW exclusion, answered BEFORE any identity exactly as capture answers it: a
     // deny-listed `config` key must not even acquire a `sync_uuid` row.
-    if row_is_local_only(rule.table, &values) {
+    if row_is_local_only(rule.table, &values, registry) {
         return Ok(report);
     }
 
-    let Some(row_uuid) = identity_for(conn, rule.table, row_id, &values)? else {
+    let Some(row_uuid) = identity_for(conn, rule.table, row_id, &values, registry)? else {
         report.deferred += 1;
         return Ok(report);
     };
@@ -414,7 +427,7 @@ fn reconcile_row(
     let mut deferred = false;
 
     for (column, value) in &values {
-        let Some(declared) = registry::column_rule(rule.table, column) else {
+        let Some(declared) = registry.column_rule(rule.table, column) else {
             continue;
         };
 
@@ -439,7 +452,7 @@ fn reconcile_row(
                 let Some(parent) = registry::fk_parent(rule.table, declared.column) else {
                     continue;
                 };
-                match parent_reference(conn, parent, value)? {
+                match parent_reference(conn, parent, value, registry)? {
                     Some(reference) => {
                         let encoded = payload::encode(&reference);
                         if hash_differs(state_of(column), &encoded) {
@@ -625,6 +638,7 @@ fn parent_reference(
     conn: &Connection,
     parent: &'static str,
     value: &Value,
+    registry: ScopedRegistry,
 ) -> Result<Option<Value>, AppError> {
     let parent_row = match value {
         Value::Null => return Ok(Some(Value::Null)),
@@ -632,20 +646,23 @@ fn parent_reference(
         _ => return Ok(None),
     };
 
-    let values = parent_values(conn, parent, parent_row)?;
+    let values = parent_values(conn, parent, parent_row, registry)?;
     if values.is_empty() {
         return Ok(None);
     }
 
-    Ok(identity_for(conn, parent, parent_row, &values)?.map(|uuid| Value::Blob(uuid.to_vec())))
+    Ok(identity_for(conn, parent, parent_row, &values, registry)?
+        .map(|uuid| Value::Blob(uuid.to_vec())))
 }
 
 pub(crate) fn parent_values(
     conn: &Connection,
     table: &'static str,
     row_id: i64,
+    registry: ScopedRegistry,
 ) -> Result<Vec<(&'static str, Value)>, AppError> {
-    let columns: Vec<&'static str> = registry::columns_of(table)
+    let columns: Vec<&'static str> = registry
+        .columns_of(table)
         .filter(|column| !matches!(column.merge, MergeKind::Excluded))
         .map(|column| column.column)
         .collect();
@@ -665,12 +682,17 @@ pub(crate) fn identity_for(
     table: &'static str,
     row_id: i64,
     values: &[(&'static str, Value)],
+    registry: ScopedRegistry,
 ) -> Result<Option<RowUuid>, AppError> {
     if let Some(found) = sync_identity::lookup(conn, table, row_id)? {
         return Ok(Some(found));
     }
 
-    let Some(rule) = registry::table(table) else {
+    // THIS SCOPE's classification, not the base registry's: `net_worth_snapshots` is `Surrogate`
+    // for an account and `Natural` over `(snapshot_date)` in a household (HD-7), and a reconcile
+    // pass that adopted a surrogate there would give one date two rows and double the household's
+    // net worth (36.7 review finding 2).
+    let Some(rule) = registry.table(table) else {
         return Ok(None);
     };
 
@@ -680,14 +702,16 @@ pub(crate) fn identity_for(
         // computer gives it (`adopt`), never a random one — a random identity is what made two
         // computers holding the same records give each of them two.
         Some(RowIdentity::Surrogate) => {
-            return adopt::legacy_identity(conn, table, row_id, None, None)
+            return adopt::legacy_identity(conn, table, row_id, None, None, registry)
         }
-        Some(RowIdentity::SurrogateOrTemplate) => match template_identity(conn, table, values)? {
-            Some(derived) => derived,
-            // A hand-entered row: adopted like any other record, from its creation facts (AD-2).
-            None => return adopt::legacy_identity(conn, table, row_id, None, None),
-        },
-        Some(RowIdentity::Natural) => match natural_identity(conn, table, values)? {
+        Some(RowIdentity::SurrogateOrTemplate) => {
+            match template_identity(conn, table, values, registry)? {
+                Some(derived) => derived,
+                // A hand-entered row: adopted like any other record, from its creation facts (AD-2).
+                None => return adopt::legacy_identity(conn, table, row_id, None, None, registry),
+            }
+        }
+        Some(RowIdentity::Natural) => match natural_identity(conn, table, values, registry)? {
             Some(derived) => derived,
             None => return Ok(None),
         },
@@ -715,17 +739,18 @@ pub(crate) fn existing_identity(
     conn: &Connection,
     table: &str,
     row_id: i64,
+    registry: ScopedRegistry,
 ) -> Result<Option<RowUuid>, AppError> {
-    let Some(rule) = registry::table(table) else {
+    let Some(rule) = registry.table(table) else {
         return Ok(None);
     };
 
-    let values = parent_values(conn, rule.table, row_id)?;
+    let values = parent_values(conn, rule.table, row_id, registry)?;
     if values.is_empty() {
         return Ok(None);
     }
 
-    identity_for(conn, rule.table, row_id, &values)
+    identity_for(conn, rule.table, row_id, &values, registry)
 }
 
 /// The derived identity of each of AD-2's four natural-key tables, computed from the row itself.
@@ -733,16 +758,27 @@ fn natural_identity(
     conn: &Connection,
     table: &str,
     values: &[(&'static str, Value)],
+    registry: ScopedRegistry,
 ) -> Result<Option<RowUuid>, AppError> {
     let derived = match table {
         "config" => text_of(values, "key").map(|key| identity::config_key(&key)),
-        "project_images" => parent_uuid(conn, values, "project_id", "projects")?
+        // HD-7: `Natural` only in household scope, and derived from the DATE alone so two
+        // members' computers computing net worth for the same day agree on one row
+        // (`identity::net_worth_snapshot`, pinned byte-for-byte in 36.7). The arm is
+        // unconditional because the table is `Surrogate` in account scope, so `identity_for`
+        // never reaches it there.
+        "net_worth_snapshots" => {
+            text_of(values, "snapshot_date").map(|date| identity::net_worth_snapshot(&date))
+        }
+        "project_images" => parent_uuid(conn, values, "project_id", "projects", registry)?
             .map(|project| identity::project_image(&project)),
-        "stock_holdings" => parent_uuid(conn, values, "passive_asset_id", "passive_assets")?
-            .map(|asset| identity::stock_holding(&asset)),
+        "stock_holdings" => {
+            parent_uuid(conn, values, "passive_asset_id", "passive_assets", registry)?
+                .map(|asset| identity::stock_holding(&asset))
+        }
         "maintenance_tasks" => {
             match (
-                parent_uuid(conn, values, "vehicle_id", "vehicles")?,
+                parent_uuid(conn, values, "vehicle_id", "vehicles", registry)?,
                 text_of(values, "task_type_key"),
             ) {
                 (Some(vehicle), Some(key)) => Some(identity::maintenance_task(&vehicle, &key)),
@@ -751,7 +787,13 @@ fn natural_identity(
         }
         "merchant_category_hints" => match (
             text_of(values, "merchant"),
-            parent_uuid(conn, values, "budget_category_id", "budget_categories")?,
+            parent_uuid(
+                conn,
+                values,
+                "budget_category_id",
+                "budget_categories",
+                registry,
+            )?,
         ) {
             (Some(merchant), Some(category)) => {
                 Some(identity::merchant_category_hint(&merchant, &category))
@@ -776,17 +818,19 @@ pub(crate) fn identity_of_existing(
     table: &str,
     row_id: i64,
     observed: Option<&adopt::Observed>,
+    registry: ScopedRegistry,
 ) -> Result<Option<RowUuid>, AppError> {
     if let Some(found) = sync_identity::lookup(conn, table, row_id)? {
         return Ok(Some(found));
     }
-    let Some(rule) = registry::table(table) else {
+    let Some(rule) = registry.table(table) else {
         return Ok(None);
     };
 
     if can_derive_from_template(rule.table) {
-        let live = parent_values(conn, rule.table, row_id)?;
-        let values: Vec<(&'static str, Value)> = registry::columns_of(rule.table)
+        let live = parent_values(conn, rule.table, row_id, registry)?;
+        let values: Vec<(&'static str, Value)> = registry
+            .columns_of(rule.table)
             .filter(|column| !matches!(column.merge, MergeKind::Excluded))
             .filter_map(|column| {
                 observed
@@ -801,7 +845,7 @@ pub(crate) fn identity_of_existing(
             })
             .collect();
 
-        if let Some(derived) = template_identity(conn, rule.table, &values)? {
+        if let Some(derived) = template_identity(conn, rule.table, &values, registry)? {
             let mapping = identity::ensure_derived(conn, rule.table, row_id, &derived)?;
             if mapping.row_id == row_id {
                 return Ok(Some(mapping.uuid));
@@ -815,7 +859,7 @@ pub(crate) fn identity_of_existing(
         }
     }
 
-    adopt::legacy_identity(conn, rule.table, row_id, observed, None)
+    adopt::legacy_identity(conn, rule.table, row_id, observed, None, registry)
 }
 
 /// A table whose generated rows keep a reference to the recurring template that produced them.
@@ -862,12 +906,19 @@ fn template_identity(
     conn: &Connection,
     table: &str,
     values: &[(&'static str, Value)],
+    registry: ScopedRegistry,
 ) -> Result<Option<RowUuid>, AppError> {
     let Some(link) = template_link(table) else {
         return Ok(None);
     };
 
-    let template = parent_uuid(conn, values, link.template_column, link.template_table)?;
+    let template = parent_uuid(
+        conn,
+        values,
+        link.template_column,
+        link.template_table,
+        registry,
+    )?;
 
     let Some(template) = template else {
         return Ok(None);
@@ -913,6 +964,7 @@ fn parent_uuid(
     values: &[(&'static str, Value)],
     column: &str,
     parent: &'static str,
+    registry: ScopedRegistry,
 ) -> Result<Option<RowUuid>, AppError> {
     let row_id = values.iter().find_map(|(name, value)| match value {
         Value::Integer(row_id) if *name == column => Some(*row_id),
@@ -922,18 +974,27 @@ fn parent_uuid(
         return Ok(None);
     };
 
-    let parent_values = parent_values(conn, parent, row_id)?;
+    let parent_values = parent_values(conn, parent, row_id, registry)?;
     if parent_values.is_empty() {
         return Ok(None);
     }
 
-    identity_for(conn, parent, row_id, &parent_values)
+    identity_for(conn, parent, row_id, &parent_values, registry)
 }
 
-/// AD-5's per-ROW exclusion inside `config`.
-pub(crate) fn row_is_local_only(table: &str, values: &[(&'static str, Value)]) -> bool {
+/// AD-5's per-ROW exclusion inside `config`, asked of THIS SCOPE.
+///
+/// The one row-level exclusion there is: every other table travels or does not travel as a whole.
+/// Account scope is AD-5's deny-list; a household is HD-7's allow-list with default deny, so a
+/// reconcile pass that asked the base registry would re-emit every non-allow-listed key of mine
+/// onto my partner's computer (36.7 review finding 2).
+pub(crate) fn row_is_local_only(
+    table: &str,
+    values: &[(&'static str, Value)],
+    registry: ScopedRegistry,
+) -> bool {
     table == "config"
-        && text_of(values, "key").is_some_and(|key| registry::config_key_is_local_only(&key))
+        && text_of(values, "key").is_some_and(|key| !registry.config_key_travels(&key))
 }
 
 /// One chunk's transaction (AD-16: short, and one per chunk).
@@ -980,7 +1041,10 @@ mod tests {
     /// The cursor is an index into this list, so the list has to be stable and complete.
     #[test]
     fn every_travelling_table_is_scanned_and_no_local_only_one_is() {
-        let scanned: Vec<&str> = travelling().iter().map(|rule| rule.table).collect();
+        let scanned: Vec<&str> = travelling(ScopedRegistry::PERSONAL)
+            .iter()
+            .map(|rule| rule.table)
+            .collect();
 
         assert!(scanned.len() > 20, "got {scanned:?}");
         assert!(scanned.contains(&"accounts"));

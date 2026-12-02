@@ -352,6 +352,10 @@ struct TableShape {
     /// shape because the hook closure holds the shapes and nothing else, and the `config` row
     /// exclusion has to be decided inside it — before any identity is resolved.
     config_keys: ConfigKeyPolicy,
+    /// This dataset's whole classification (HD-7), carried for the same reason `config_keys` is:
+    /// the surrogate-adoption path runs inside the hook closure, and it has to name a parent's
+    /// identity through the scope that classifies it.
+    registry: ScopedRegistry,
     /// `false` for a `WITHOUT ROWID` table, whose hook row id is meaningless.
     has_rowid: bool,
     columns: Vec<ColumnShape>,
@@ -622,6 +626,10 @@ impl Capture {
         match kind {
             DatasetKind::Local => Ok(None),
             DatasetKind::CloudLinked => Ok(Some(Self::new(ScopedRegistry::PERSONAL, conn)?)),
+            // HD-7: the household's classification overlay, resolved by the scope into a value.
+            // Threaded here rather than at the hook, so a household dataset can never capture a
+            // row the overlay makes LocalOnly (FR-16's private chat above all).
+            DatasetKind::Household { .. } => Ok(Some(Self::new(ScopedRegistry::HOUSEHOLD, conn)?)),
         }
     }
 
@@ -672,6 +680,12 @@ impl Capture {
         Ok(capture)
     }
 
+    /// HD-7's classification this capture state was built with. The one source every other
+    /// consumer reads, so the hook and they cannot disagree about what travels.
+    pub fn registry(&self) -> ScopedRegistry {
+        self.inner.registry
+    }
+
     /// The shapes of this dataset, re-read from the live schema.
     fn resolve_shapes(&self, conn: &Connection) -> Result<Shapes, AppError> {
         #[cfg_attr(not(test), allow(unused_mut))]
@@ -686,6 +700,7 @@ impl Capture {
                     class: TableClass::Synced,
                     identity: extra.identity,
                     config_keys: self.inner.registry.config_keys(),
+                    registry: self.inner.registry,
                     has_rowid: sync_capture::table_has_rowid(conn, extra.table)?,
                     columns: sync_capture::table_columns(conn, extra.table)?
                         .into_iter()
@@ -1392,6 +1407,7 @@ fn identity_of(
                     shape.table,
                     row_id,
                     memo.before.get(&(shape.table, row_id)),
+                    shape.registry,
                 )? {
                     Some(adopted) => adopted,
                     None => identity::uuid_for(conn, shape.table, row_id)?,
@@ -1765,10 +1781,15 @@ fn resolve_shapes(scoped: ScopedRegistry, conn: &Connection) -> Result<Shapes, A
         let columns = names
             .into_iter()
             .map(|name| {
+                // The SCOPE's merge kind: `net_worth_snapshots.snapshot_date` is the row's
+                // IDENTITY in a household (HD-7), so it is `Immutable` there and `Lww` for an
+                // account, and the hook must stamp the one its own classification declares.
                 let merge =
-                    registry::merge_kind(rule.table, &name).ok_or_else(|| AppError::Database {
-                        message: format!("{}.{} is not classified (AD-5)", rule.table, name),
-                    })?;
+                    scoped
+                        .merge_kind(rule.table, &name)
+                        .ok_or_else(|| AppError::Database {
+                            message: format!("{}.{} is not classified (AD-5)", rule.table, name),
+                        })?;
 
                 Ok(ColumnShape {
                     parent: registry::fk_parent(rule.table, &name),
@@ -1785,6 +1806,7 @@ fn resolve_shapes(scoped: ScopedRegistry, conn: &Connection) -> Result<Shapes, A
                 class: rule.class,
                 identity,
                 config_keys: scoped.config_keys(),
+                registry: scoped,
                 has_rowid: sync_capture::table_has_rowid(conn, rule.table)?,
                 columns,
             },

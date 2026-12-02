@@ -1483,6 +1483,35 @@ pub struct SuggestedAllocationResponse {
 pub enum DatasetKind {
     Local,
     CloudLinked,
+    /// The shared household ledger (household HD-1), one dataset per household on this computer.
+    ///
+    /// ADDITIVE: every entry a shipped version wrote still reads as `"local"` / `"cloud-linked"`,
+    /// and this variant serializes as `{"household":{"household_id":"…"}}` — a shape no older
+    /// build can produce, so a downgrade skips the entry (`load_registry_entries` drops what it
+    /// cannot parse) rather than mistaking it for a personal profile it would start account sync
+    /// for.
+    ///
+    /// The household id is carried IN the kind rather than beside it: it is the only thing that
+    /// says which mailbox this dataset syncs against (`SyncScope::household`), and a nullable
+    /// sibling column would let a household dataset exist without one.
+    Household {
+        household_id: String,
+    },
+}
+
+impl DatasetKind {
+    /// Which household this dataset is, if it is one. The single reader of the variant's payload,
+    /// so a caller never has to match on the kind to answer "is this the household?".
+    pub fn household_id(&self) -> Option<&str> {
+        match self {
+            Self::Household { household_id } => Some(household_id),
+            Self::Local | Self::CloudLinked => None,
+        }
+    }
+
+    pub fn is_household(&self) -> bool {
+        self.household_id().is_some()
+    }
 }
 
 // One entry in the dataset registry, the sole source of truth for which datasets
