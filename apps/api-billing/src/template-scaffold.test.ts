@@ -6,6 +6,7 @@ import {
 } from "@nixus/shared";
 
 import { UNAUTHENTICATED_ROUTE_KEYS } from "./functions/api.ts";
+import { ENTITLEMENT_EVENT_BUS_NAME } from "./lib/events.ts";
 import { BILLING_METRIC_NAMES } from "./lib/metrics.ts";
 import {
   getAtt,
@@ -13,6 +14,7 @@ import {
   readRepoFile,
   ref,
   resourcesOfType,
+  statementsOf,
 } from "./lib/testing/cfn.ts";
 
 /*
@@ -695,7 +697,7 @@ describe("AD-7 / AD-15 the Lambda", () => {
 });
 
 describe("AD-15 cost and error controls", () => {
-  it("declares all six alarms on one topic, none breaching on missing data", () => {
+  it("declares all seven alarms on one topic, none breaching on missing data", () => {
     const alarms = resourcesOfType(TEMPLATE, "AWS::CloudWatch::Alarm");
 
     expect(
@@ -704,6 +706,7 @@ describe("AD-15 cost and error controls", () => {
       "5XXError",
       "CatalogMetadataMalformed",
       "DuplicateSubscription",
+      "EntitlementAnnounceFailure",
       "Errors",
       "Throttles",
       "WebhookFailure",
@@ -717,11 +720,11 @@ describe("AD-15 cost and error controls", () => {
     }
   });
 
-  /* Both are DEDICATED alarms rather than a share of the Lambda error rate: a
-   * webhook that never converged and a Product whose metadata silently granted
-   * nothing are each invisible in a 5xx count, and the second is exactly how a
-   * metadata typo revokes a paying customer's capability. */
-  it("alarms on the two custom metrics in this stack's own namespace", () => {
+  /* Each is a DEDICATED alarm rather than a share of the Lambda error rate: a
+   * webhook that never converged, a Product whose metadata silently granted
+   * nothing, and an announcement that never left the stack are each invisible in
+   * a 5xx count. */
+  it("alarms on every custom metric in this stack's own namespace", () => {
     const custom = resourcesOfType(TEMPLATE, "AWS::CloudWatch::Alarm").filter(
       ([, alarm]) => alarm.Properties.Namespace === METRIC_NAMESPACE,
     );
@@ -752,12 +755,15 @@ describe("AD-15 cost and error controls", () => {
     expect(budget.TimeUnit).toBe("MONTHLY");
     expect(budget.BudgetLimit).toEqual({ Amount: 10, Unit: "USD" });
 
-    // The four services this stack actually uses.
+    // The five services this stack actually uses. EventBridge is billed per
+    // PutEvents call (HD-9's announcement), so leaving it out would put real
+    // spend outside the ceiling.
     expect(budget.CostFilters.Service.sort()).toEqual([
       "AWS Key Management Service",
       "AWS Lambda",
       "Amazon API Gateway",
       "Amazon DynamoDB",
+      "Amazon EventBridge",
     ]);
 
     const notifications = props("BillingMonthlyBudget")
@@ -772,6 +778,44 @@ describe("AD-15 cost and error controls", () => {
     for (const entry of notifications) {
       expect(entry.Notification.NotificationType).toBe("ACTUAL");
     }
+  });
+});
+
+describe("HD-9 the entitlement announcement", () => {
+  /* The bus name is a code constant rather than a stack parameter, because "the
+   * default bus" is fixed by AWS - so the one thing that CAN drift is the IAM
+   * resource naming a different bus than the code publishes to. */
+  it("grants PutEvents on the same bus the code names, and on no other", () => {
+    const statement = statementsOf(TEMPLATE, "BillingExecutionRole").find(
+      (entry) => entry.Sid === "AnnounceEntitlementChangesOnTheDefaultBus",
+    )!;
+
+    expect(statement.Action).toEqual(["events:PutEvents"]);
+    expect(statement.Resource).toEqual({
+      __cfn: "Sub",
+      value: `arn:\${AWS::Partition}:events:\${AWS::Region}:\${AWS::AccountId}:event-bus/${ENTITLEMENT_EVENT_BUS_NAME}`,
+    });
+    expect(statement.Condition).toBeUndefined();
+  });
+
+  /* A bus, a rule or a target declared here would make billing own the delivery
+   * it deliberately knows nothing about (HD-9). */
+  it("declares no bus, rule, target or archive of its own", () => {
+    expect(resourcesOfType(TEMPLATE, "AWS::Events::EventBus")).toEqual([]);
+    expect(resourcesOfType(TEMPLATE, "AWS::Events::Rule")).toEqual([]);
+    expect(resourcesOfType(TEMPLATE, "AWS::Events::Archive")).toEqual([]);
+    expect(resourcesOfType(TEMPLATE, "AWS::Events::EventBusPolicy")).toEqual(
+      [],
+    );
+  });
+
+  it("alarms on the announcement failure like every other custom metric", () => {
+    const alarm = props("BillingEntitlementAnnounceFailureAlarm");
+
+    expect(alarm.Namespace).toBe(METRIC_NAMESPACE);
+    expect(alarm.MetricName).toBe("EntitlementAnnounceFailure");
+    expect(alarm.Threshold).toBe(1);
+    expect(alarm.AlarmActions).toEqual([ref("BillingAlertTopic")]);
   });
 });
 

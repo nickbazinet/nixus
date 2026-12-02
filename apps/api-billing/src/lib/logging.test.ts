@@ -232,6 +232,7 @@ describe("the anomaly channel is closed and allow-listed", () => {
       "admin_override_precedence",
       "converged_by_newer_event",
       "duplicate_live_subscription",
+      "entitlement_announce_failed",
       "free_statement_rate_limited",
       "livemode_mismatch",
       "signature_rejected",

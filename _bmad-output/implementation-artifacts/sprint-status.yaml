@@ -318,11 +318,11 @@ development_status:
   epic-36-retrospective: optional
 
   # Epic 37: Leave, remove, and plan lapse — safely
-  epic-37: backlog
+  epic-37: in-progress
   37-1-leave-or-remove-a-member-service: backlog
   37-2-keep-a-private-copy-when-i-leave-or-am-removed: backlog
   37-3-leave-and-remove-from-settings: backlog
-  37-4-billing-announces-entitlement-changes: backlog
+  37-4-billing-announces-entitlement-changes: done
   37-5-grace-and-removal-lifecycle-service: backlog
   37-6-read-only-grace-experience-on-the-desktop: backlog
   37-7-keep-sync-on-while-in-a-household: backlog

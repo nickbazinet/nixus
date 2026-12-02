@@ -9,6 +9,7 @@ import {
   type DerivedEntitlement,
 } from "../lib/entitlement.ts";
 import { BillingFailureError } from "../lib/errors.ts";
+import { announceEntitlementChanged } from "../lib/events.ts";
 import { logBillingAnomaly } from "../lib/logging.ts";
 import { emitBillingMetric } from "../lib/metrics.ts";
 import { signStatement } from "../lib/signing.ts";
@@ -41,6 +42,10 @@ import {
  *
  * A signing failure fails the whole event, which Stripe then retries; the handler
  * never writes an entitlement it could not sign.
+ *
+ * HD-9 appends ONE step after the acknowledgement decision: a committed change is
+ * announced on the default EventBridge bus, best-effort. It is additive and this
+ * service learns nothing about who consumes it (src/lib/events.ts).
  */
 
 export interface WebhookAck {
@@ -507,6 +512,7 @@ async function converge(args: {
   });
 
   const timestamp = now.toISOString();
+  const version = (record?.version ?? 0) + 1;
   const item = entitlementItem({
     sub,
     effective,
@@ -514,12 +520,14 @@ async function converge(args: {
     statement: signed.statement,
     statementIat: signed.claims.iat,
     statementExp: signed.claims.exp,
-    version: (record?.version ?? 0) + 1,
+    version,
     watermark,
     createdAt:
       readStoredString(stored, ENTITLEMENT_ATTRIBUTES.createdAt) ?? timestamp,
     updatedAt: timestamp,
   });
+
+  let committed = false;
 
   try {
     const outcome = await writeEntitlementStateAdvance({
@@ -530,8 +538,9 @@ async function converge(args: {
       eventWatermark: watermark,
       eventMarkerExpiresAt: nowSeconds + EVENT_MARKER_RETENTION_SECONDS,
     });
-    // `duplicate_event` is a replay that raced the dedupe read above.
-    void outcome;
+    // `duplicate_event` is a replay that raced the dedupe read above: it committed
+    // nothing, so there is nothing to announce.
+    committed = outcome === "written";
   } catch (error) {
     if (!isVersionConflict(error)) throw error;
 
@@ -549,6 +558,19 @@ async function converge(args: {
       return ACK;
     }
     throw error;
+  }
+
+  if (committed) {
+    // HD-9, and strictly AFTER the transaction committed. Outside the try above
+    // so a throw from here could never be read as a version conflict, and its
+    // result is deliberately discarded: announcing is best-effort, failing it
+    // would make Stripe retry an event that already converged, and the emitter
+    // logs and alarms its own failures.
+    await announceEntitlementChanged({
+      detail: { sub, capabilities: effective.state.capabilities, version },
+      now,
+      requestId,
+    });
   }
 
   return ACK;

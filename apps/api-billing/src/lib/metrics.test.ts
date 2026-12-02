@@ -47,11 +47,12 @@ afterEach(() => {
 });
 
 describe("the metric set is closed", () => {
-  it("carries exactly the three metrics the alarms watch", () => {
+  it("carries exactly the four metrics the alarms watch", () => {
     expect([...BILLING_METRIC_NAMES]).toEqual([
       "WebhookFailure",
       "CatalogMetadataMalformed",
       "DuplicateSubscription",
+      "EntitlementAnnounceFailure",
     ]);
   });
 });

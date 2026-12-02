@@ -110,15 +110,15 @@ describe("the admin override replaces the manual put-item grant", () => {
   });
 });
 
-describe("the three custom metrics and three metadata keys are named off the exported constants", () => {
+describe("the four custom metrics and three metadata keys are named off the exported constants", () => {
   it("names every metric BILLING_METRIC_NAMES exports", () => {
-    expect(BILLING_METRIC_NAMES.length).toBe(3);
+    expect(BILLING_METRIC_NAMES.length).toBe(4);
     for (const name of BILLING_METRIC_NAMES) {
       expect(RUNBOOK, `metric ${name} must be documented`).toContain(name);
     }
   });
 
-  it("gives a response subsection for each of the three alarm metrics", () => {
+  it("gives a response subsection for each of the four alarm metrics", () => {
     const section = sectionOf(
       "## 6. Alarm response",
       "## 7. Duplicate-subscription",
@@ -179,11 +179,29 @@ describe("the three custom metrics and three metadata keys are named off the exp
 
     const duplicateSection = sectionOf(
       "### `DuplicateSubscription`",
-      "## 7. Duplicate-subscription",
+      "### `EntitlementAnnounceFailure`",
     );
     expect(duplicateSection).toMatch(/defect/i);
     expect(duplicateSection).toMatch(/grants the \*\*union\*\*/i);
     expect(duplicateSection).toMatch(/operator reconciles|reconcile by hand/i);
+  });
+
+  /* HD-9's announcement is best-effort by design, so the one thing an operator
+   * must NOT conclude from this alarm is that an entitlement is wrong. */
+  it("states EntitlementAnnounceFailure as a dropped announcement, not a stale entitlement", () => {
+    const section = sectionOf(
+      "### `EntitlementAnnounceFailure`",
+      "## 7. Duplicate-subscription",
+    );
+    const prose = proseOf(section);
+
+    expect(prose).toMatch(/nothing was lost and nothing is stale/i);
+    expect(prose).toMatch(/best-effort/i);
+    expect(prose).toMatch(/entitlement\.changed/);
+    expect(prose).toMatch(/events:PutEvents/);
+    expect(prose).toMatch(/entitlement_announce_failed/);
+    // The reason it is paged separately at all.
+    expect(prose).toMatch(/invisible in every other signal/i);
   });
 });
 
@@ -471,7 +489,7 @@ describe("runbook structure", () => {
     }
   });
 
-  it("the closing table names the two SSM paths and the three custom metrics", () => {
+  it("the closing table names the two SSM paths and every custom metric", () => {
     const section = sectionOf("## 14. Closing table");
     expect(section).toContain("/nixus-billing/stripe-secret-key");
     expect(section).toContain("/nixus-billing/stripe-webhook-secret");

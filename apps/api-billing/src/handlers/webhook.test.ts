@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetCatalogCacheForTesting } from "../lib/catalog.ts";
 import { BillingFailureError } from "../lib/errors.ts";
+import {
+  setEventTransportForTesting,
+  type EventTransportRequest,
+} from "../lib/events.ts";
 import { setCloudWatchClientForTesting } from "../lib/metrics.ts";
 import { setKmsClientForTesting } from "../lib/signing.ts";
 import {
@@ -78,6 +82,24 @@ let stripe: FakeStripe;
 let kms: FakeKms;
 let metricNames: string[];
 let captured: string[];
+let announced: EventTransportRequest[];
+
+/** The `detail` of every announcement this call made, decoded from the signed
+ * PutEvents body (HD-9). */
+function announcedDetails(): Record<string, unknown>[] {
+  return announced.map((request) => {
+    const entries = JSON.parse(request.body).Entries as {
+      Source: string;
+      DetailType: string;
+      Detail: string;
+    }[];
+    return {
+      source: entries[0]!.Source,
+      detail_type: entries[0]!.DetailType,
+      ...(JSON.parse(entries[0]!.Detail) as Record<string, unknown>),
+    };
+  });
+}
 
 function partitionKey(sub: string): string {
   return `USER#${sub}`;
@@ -191,6 +213,15 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(capture);
   vi.spyOn(console, "error").mockImplementation(capture);
 
+  announced = [];
+  process.env.AWS_ACCESS_KEY_ID = "ASIAEXAMPLE";
+  process.env.AWS_SECRET_ACCESS_KEY = "secret";
+  process.env.AWS_REGION = "us-east-1";
+  setEventTransportForTesting(async (request) => {
+    announced.push(request);
+    return { status: 200, body: JSON.stringify({ FailedEntryCount: 0 }) };
+  });
+
   resetStripeSecretsForTesting();
   resetCatalogCacheForTesting();
 });
@@ -201,6 +232,10 @@ afterEach(() => {
   setStripeClientForTesting(undefined);
   setKmsClientForTesting(undefined);
   setCloudWatchClientForTesting(undefined);
+  setEventTransportForTesting(undefined);
+  delete process.env.AWS_ACCESS_KEY_ID;
+  delete process.env.AWS_SECRET_ACCESS_KEY;
+  delete process.env.AWS_REGION;
   resetStripeSecretsForTesting();
   resetCatalogCacheForTesting();
   vi.restoreAllMocks();
@@ -835,3 +870,98 @@ describe("the failure metric and the error vocabulary", () => {
     expect(metricNames).not.toContain("WebhookFailure");
   });
 });
+
+describe("HD-9: a committed entitlement change is announced", () => {
+  it("announces { sub, capabilities, version } once the transaction committed", async () => {
+    seedEvent({});
+
+    expect(await call()).toEqual({ received: true });
+    expect(announcedDetails()).toEqual([
+      {
+        source: "nixus.billing",
+        detail_type: "entitlement.changed",
+        sub: SUB_A,
+        capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+        version: 1,
+      },
+    ]);
+  });
+
+  /* The version is the one the transaction WROTE, so a consumer ordering two
+   * announcements is ordering the same values the authority holds. */
+  it("carries the version and capabilities of the committed record", async () => {
+    seedEvent({});
+    await call();
+
+    seedEvent({ id: "evt_2", created: NOW_SECONDS + 1, product: CLASSIC });
+    await call();
+
+    const stored = entitlementOf(SUB_A)!;
+    const latest = announcedDetails()[1]!;
+    expect(latest.version).toBe(2);
+    expect(latest.version).toBe(stored.version);
+    expect(latest.capabilities).toEqual(stored.capabilities);
+  });
+
+  /* Nothing is announced before the write, because the announcement asserts that
+   * the change IS durable. */
+  it("announces nothing when the transaction never commits", async () => {
+    seedEvent({});
+    dynamo.queueError(new Error("ServiceUnavailable"));
+
+    await expect(call()).rejects.toThrow();
+    expect(announced).toHaveLength(0);
+  });
+
+  it("announces nothing for a replay, which committed nothing", async () => {
+    seedEvent({});
+    await call();
+    expect(announced).toHaveLength(1);
+
+    expect(await call()).toEqual({ received: true });
+    expect(announced).toHaveLength(1);
+  });
+
+  it("announces nothing for an older event that lost to a newer one", async () => {
+    seedEvent({ id: "evt_new", created: NOW_SECONDS + 10 });
+    await call();
+    announced = [];
+
+    seedEvent({ id: "evt_old", created: NOW_SECONDS });
+    expect(await call()).toEqual({ received: true });
+    expect(announced).toHaveLength(0);
+  });
+
+  /* THE acceptance criterion: a failure to emit is logged and alarmed, but the
+   * webhook still acknowledges and the entitlement still stands - so Stripe never
+   * retries an event that converged. */
+  it("acknowledges, keeps the entitlement, logs and alarms when the emit fails", async () => {
+    setEventTransportForTesting(async () => {
+      throw new Error("ECONNRESET");
+    });
+    seedEvent({});
+
+    expect(await call()).toEqual({ received: true });
+    expect(entitlementOf(SUB_A)).toBeDefined();
+    expect(dynamo.stored(partitionKey(SUB_A), "EVENT#evt_1")).toBeDefined();
+
+    expect(metricNames).toContain("EntitlementAnnounceFailure");
+    expect(metricNames).not.toContain("WebhookFailure");
+    expect(
+      captured.filter((line) => line.includes("entitlement_announce_failed")),
+    ).toHaveLength(1);
+  });
+
+  it("does not retry a failed emit", async () => {
+    let attempts = 0;
+    setEventTransportForTesting(async () => {
+      attempts += 1;
+      return { status: 500, body: "{}" };
+    });
+    seedEvent({});
+
+    expect(await call()).toEqual({ received: true });
+    expect(attempts).toBe(1);
+  });
+});
+

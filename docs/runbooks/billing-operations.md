@@ -394,12 +394,13 @@ supplies at run time, or is read back from the deployed stack's own outputs.
 
 ## 6. Alarm response
 
-Six CloudWatch alarms exist against log group `/aws/lambda/nixus-billing-api`
+Seven CloudWatch alarms exist against log group `/aws/lambda/nixus-billing-api`
 (14-day retention): `nixus-billing-api-5xx`, `nixus-billing-function-errors`,
 `nixus-billing-function-throttles`, `nixus-billing-webhook-failures`,
-`nixus-billing-catalog-metadata-malformed`, and
-`nixus-billing-duplicate-subscription`. A monthly budget of **$10** alerts at
-80% and 100%; the budget only notifies, it never stops traffic.
+`nixus-billing-catalog-metadata-malformed`,
+`nixus-billing-duplicate-subscription`, and
+`nixus-billing-entitlement-announce-failures`. A monthly budget of **$10** alerts
+at 80% and 100%; the budget only notifies, it never stops traffic.
 
 ### API 5XX / Lambda Errors / Lambda Throttles
 
@@ -459,6 +460,34 @@ loses nothing while it is unresolved, but they are very likely being charged
 twice.
 
 **What to do:** reconcile by hand — see §7.
+
+### `EntitlementAnnounceFailure`
+
+**Means:** an entitlement change was committed, and the
+`nixus.billing` / `entitlement.changed` announcement for it could not be put on
+the account's default EventBridge bus.
+
+**What actually happened:** nothing was lost and nothing is stale. The webhook
+acknowledged Stripe and the entitlement record is correct — announcing is
+best-effort on purpose, because failing the webhook would make Stripe retry an
+event that already converged. What changed is that a consumer of the event did
+not hear about this change and will only notice it on its next periodic
+reconciliation, which is slower than the event path.
+
+**Why it has its own alarm:** a dropped announcement is invisible in every
+other signal this stack has — no API 5XX, no Lambda error, no `WebhookFailure`.
+
+**What to check:** the function log group around the failure window for
+`"anomaly":"entitlement_announce_failed"` and the `sub` on that line. Then
+confirm the grant is intact: the execution role's `billing-events` policy must
+hold `events:PutEvents` on
+`arn:aws:events:us-east-1:<account>:event-bus/default` and nothing else. A
+burst of these at once usually means the grant, not the bus.
+
+**What to do:** nothing by hand to the entitlement record — it is already
+correct. If the failures persist, fix the cause (most often a missing or
+narrowed IAM grant after a template edit) and let the next entitlement change
+announce normally; the consumer's own sweep covers the gap in the meantime.
 
 ---
 
@@ -894,7 +923,8 @@ public pricing page no matter how long is waited.
 | `FunctionName` | stack output | `nixus-billing-api` | deployed |
 | `nixus-api/billing` | Cognito scope | user pool `us-east-1_7gfGQ0emg`, resource server `nixus-api` | set |
 | `nixus-billing-admin` | Cognito group claim | user pool `us-east-1_7gfGQ0emg` | required for `/admin/override` |
-| `WebhookFailure`, `CatalogMetadataMalformed`, `DuplicateSubscription` | custom CloudWatch metrics | namespace `Nixus/Billing` | emitting |
+| `WebhookFailure`, `CatalogMetadataMalformed`, `DuplicateSubscription`, `EntitlementAnnounceFailure` | custom CloudWatch metrics | namespace `Nixus/Billing` | emitting |
+| `nixus.billing` / `entitlement.changed` | EventBridge event on the **default** bus | emitted by the webhook after a committed entitlement change; `detail = { sub, capabilities, version }` | emitting |
 | `/aws/lambda/nixus-billing-api` | log group | CloudFormation-managed, 14-day retention | deployed |
 | `nixus-billing-monthly` budget | AWS Budget | $10/month, 80%/100% alerts | configured |
 </content>

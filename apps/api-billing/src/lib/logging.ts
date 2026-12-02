@@ -135,6 +135,10 @@ export function logDroppedCapability(args: {
  * override out-ranking a converging webhook, and AD-9's free-statement rate
  * limit biting.
  *
+ * `entitlement_announce_failed` is HD-9's best-effort announcement failing after
+ * the transaction already committed: the webhook is acknowledged either way, so
+ * this line and `EntitlementAnnounceFailure` are the only record of it.
+ *
  * The union is closed for the same reason the request serializer's field list
  * is: an anomaly name supplied by a caller would be a free-text channel into
  * CloudWatch, and a free-text channel is how a customer identifier gets logged
@@ -150,6 +154,7 @@ export const BILLING_ANOMALIES = [
   "livemode_mismatch",
   "signature_rejected",
   "converged_by_newer_event",
+  "entitlement_announce_failed",
 ] as const;
 export type BillingAnomaly = (typeof BILLING_ANOMALIES)[number];
 

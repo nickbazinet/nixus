@@ -24,6 +24,13 @@ export const BILLING_METRIC_NAMES = [
    * only way an operator learns a reconciliation is owed.
    */
   "DuplicateSubscription",
+  /**
+   * A committed entitlement change could not be announced on the default
+   * EventBridge bus (HD-9). The webhook still acknowledged - announcing is
+   * best-effort by design - so this counter is the ONLY signal that a consumer
+   * is now relying on its own sweep instead of on the event.
+   */
+  "EntitlementAnnounceFailure",
 ] as const;
 export type BillingMetricName = (typeof BILLING_METRIC_NAMES)[number];
 

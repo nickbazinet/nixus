@@ -34,6 +34,27 @@ const BILLING_TABLE = "BillingTable";
 
 const SRC_ROOT = fileURLToPath(new URL("./", import.meta.url));
 
+/** The whole package, not only `src/`: HD-9's "no household concept in a billing
+ * file" covers the template, the Makefile and the operator scripts too. */
+const PACKAGE_ROOT = fileURLToPath(new URL("../", import.meta.url));
+
+const SCANNED_EXTENSIONS = [".ts", ".yaml", ".toml", ".json", ".js"];
+
+function packageFiles(dir: string, found: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) packageFiles(path, found);
+    else if (
+      entry.name === "Makefile" ||
+      SCANNED_EXTENSIONS.some((extension) => entry.name.endsWith(extension))
+    ) {
+      found.push(path);
+    }
+  }
+  return found;
+}
+
 function sourceFiles(dir: string, found: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
@@ -84,6 +105,7 @@ describe("the billing role's grant is exactly the enumerated set", () => {
       "dynamodb:Query",
       "dynamodb:TransactWriteItems",
       "dynamodb:UpdateItem",
+      "events:PutEvents",
       "kms:Decrypt",
       "kms:Sign",
       "logs:CreateLogStream",
@@ -92,7 +114,7 @@ describe("the billing role's grant is exactly the enumerated set", () => {
     ]);
   });
 
-  it("reaches only the five services the spine names", () => {
+  it("reaches only the six services the spine names", () => {
     const services = actionsOf(TEMPLATE, BILLING_ROLE).map(
       (action) => action.split(":")[0],
     );
@@ -100,6 +122,7 @@ describe("the billing role's grant is exactly the enumerated set", () => {
     expect([...new Set(services)].sort()).toEqual([
       "cloudwatch",
       "dynamodb",
+      "events",
       "kms",
       "logs",
       "ssm",
@@ -301,6 +324,40 @@ describe("the metric grant is bounded to one namespace", () => {
   });
 });
 
+describe("HD-9 the event grant publishes and nothing more", () => {
+  /* The ONE action this story adds, anywhere. PutEvents takes a bus ARN, so the
+   * bound here is a real resource bound rather than a condition: this grant
+   * cannot read the bus, list its rules, create a target, or publish to any other
+   * bus in the account. */
+  it("grants events:PutEvents on the default bus alone", () => {
+    const events = statementsOf(TEMPLATE, BILLING_ROLE).filter((statement) =>
+      actionsIn(statement).some((action) => action.startsWith("events:")),
+    );
+
+    expect(events).toHaveLength(1);
+    expect(actionsIn(events[0]!)).toEqual(["events:PutEvents"]);
+    expect(JSON.stringify(events[0]!.Resource)).toContain("event-bus/default");
+  });
+
+  it("grants no rule, target, bus or replay management", () => {
+    for (const forbidden of [
+      "events:PutRule",
+      "events:PutTargets",
+      "events:DeleteRule",
+      "events:RemoveTargets",
+      "events:CreateEventBus",
+      "events:DescribeEventBus",
+      "events:ListRules",
+      "events:StartReplay",
+    ]) {
+      expect(
+        actionsOf(TEMPLATE, BILLING_ROLE),
+        `must not grant ${forbidden}`,
+      ).not.toContain(forbidden);
+    }
+  });
+});
+
 describe("every resource the role names belongs to this stack", () => {
   /* The complete allow-list of resources. A `*` is permitted ONLY where the
    * action accepts no ARN at all, and only with a bounding Condition - which is
@@ -312,6 +369,10 @@ describe("every resource the role names belongs to this stack", () => {
       "StatementSigningKey.Arn",
       "StripeSecretKeyParameterName",
       "StripeWebhookSecretParameterName",
+      // The account's default EventBridge bus (HD-9). Not this stack's resource
+      // and deliberately not declared by it: billing publishes a fact onto the
+      // bus the account already has, and owning a bus would be owning delivery.
+      "event-bus/default",
     ];
 
     for (const statement of statementsOf(TEMPLATE, BILLING_ROLE)) {
@@ -436,5 +497,84 @@ describe("the billing Lambda's code reaches only its own three sort keys", () =>
       file.code.includes("console."),
     );
     expect(logging.map((file) => file.path)).toEqual(["lib/logging.ts"]);
+  });
+});
+
+describe("HD-9 billing never learns a household concept", () => {
+  /*
+   * HD-9 lets billing ANNOUNCE an entitlement change and nothing else: the
+   * announcement carries `capabilities`, the opaque list this service already
+   * owns, and no consumer is named. So the word "household" may appear in this
+   * package in exactly one shape - the capability token `household_net_worth` of
+   * the shared closed union, which billing reads out of Stripe metadata and
+   * passes through without interpreting - plus the buyer-facing plan copy that
+   * advertises it, which is marketing text rather than a concept this code holds.
+   *
+   * Comments are NOT stripped for this one: a comment explaining what a household
+   * IS would be this service learning the concept just as surely as code would.
+   * The one exemption is THIS file, which has to name what it forbids.
+   */
+  const ASSERTING_FILE = "src/iam-isolation.test.ts";
+
+  const PACKAGE_FILES = packageFiles(PACKAGE_ROOT)
+    .map((path) => ({
+      path: path.slice(PACKAGE_ROOT.length),
+      text: readFileSync(path, "utf8"),
+    }))
+    .filter((file) => file.path !== ASSERTING_FILE);
+
+  it("scans every committed file of the package", () => {
+    const paths = PACKAGE_FILES.map((file) => file.path);
+
+    expect(paths).toContain("template.yaml");
+    expect(paths).toContain("src/handlers/webhook.ts");
+    expect(paths).toContain("src/lib/events.ts");
+    expect(paths).toContain("scripts/stripe-sandbox-setup.ts");
+    expect(paths).not.toContain(ASSERTING_FILE);
+    expect(paths.some((path) => path.includes("node_modules"))).toBe(false);
+  });
+
+  it("mentions household only as the opaque capability token or its plan copy", () => {
+    const allowedMentions = [
+      // The capability token of the shared closed union, passed through
+      // uninterpreted.
+      "household_net_worth",
+      // The deliberate misspelling in src/lib/validation.test.ts, which asserts an
+      // unrecognised capability is dropped rather than granted.
+      "household_net_wroth",
+      // Buyer-facing Stripe plan copy in scripts/stripe-sandbox-setup.ts.
+      "household net worth",
+    ];
+
+    for (const file of PACKAGE_FILES) {
+      let residue = file.text.toLowerCase();
+      for (const allowed of allowedMentions) {
+        residue = residue.split(allowed).join("");
+      }
+
+      expect(residue, `${file.path} carries a household concept`).not.toContain(
+        "household",
+      );
+    }
+  });
+
+  /* And the concrete vocabulary of the household service, by name, so a future
+   * edit cannot smuggle one in under a different spelling of the word. */
+  it("names no household identifier, membership state or route", () => {
+    for (const file of PACKAGE_FILES) {
+      const text = file.text.toLowerCase();
+      for (const forbidden of [
+        "household_id",
+        "nixus-api/household",
+        "nixus-household",
+        "grace_ends_at",
+        "membership",
+        "hh/",
+      ]) {
+        expect(text, `${file.path} references ${forbidden}`).not.toContain(
+          forbidden,
+        );
+      }
+    }
   });
 });
