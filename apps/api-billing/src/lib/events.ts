@@ -199,7 +199,11 @@ export function signedPutEventsRequest(args: {
 }
 
 /** A PutEvents call can answer 200 and still have rejected the entry, which is why
- * the status alone is not the success condition. */
+ * the status alone is not the success condition. An answer with no
+ * `FailedEntryCount` at all is not a success either: the field is always present
+ * in a real response, so its absence means the body is not the answer this reads
+ * - and claiming the announcement landed is the one thing that must not follow
+ * from a body nobody understood. */
 function entryAccepted(response: EventTransportResponse): boolean {
   if (response.status !== 200) return false;
 
@@ -209,7 +213,7 @@ function entryAccepted(response: EventTransportResponse): boolean {
       typeof parsed === "object" && parsed !== null
         ? (parsed as { FailedEntryCount?: unknown }).FailedEntryCount
         : undefined;
-    return failed === 0 || failed === undefined;
+    return failed === 0;
   } catch {
     return false;
   }

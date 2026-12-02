@@ -264,6 +264,16 @@ describe("a failure to emit is logged and alarmed, and never raised", () => {
     await expectSwallowedFailure();
   });
 
+  /* A real PutEvents answer always carries the count, so a 200 without one is a
+   * body this does not understand - never a landed announcement. */
+  it("treats a 200 with no FailedEntryCount as a failure", async () => {
+    setEventTransportForTesting(async () => ({
+      status: 200,
+      body: JSON.stringify({ Entries: [{}] }),
+    }));
+    await expectSwallowedFailure();
+  });
+
   it("swallows an absent signing identity", async () => {
     installCredentials({ AWS_SECRET_ACCESS_KEY: undefined });
     await expectSwallowedFailure();
