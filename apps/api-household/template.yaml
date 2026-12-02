@@ -499,6 +499,61 @@ Resources:
                   - ''
                   - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
                     - '/hh/*/owner'
+        - PolicyName: household-removal-cleanup
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Story 37.1, HD-9: when a member leaves or is removed, the broker
+              # deletes THAT member's own published projection and their
+              # undelivered inbox - the single exception billing AD-11 declares.
+              # The household's log, snapshots, blobs, head pointers, roster,
+              # acks and owner pin are never deleted (FR-40), and no resource
+              # here can reach them: the two patterns end in `/members/*` and
+              # `/inbox/*` and match nothing else.
+              #
+              # The member's sub cannot be pinned at deploy time, so this grant
+              # covers any member's two namespaces in any household rather than
+              # one. That is the residual width, and it is bounded by the fact
+              # that src/lib/objects.ts is the only module that composes these
+              # keys and composes them only from the sub the removal
+              # transaction just tombstoned. The alternative - no server-side
+              # cleanup - leaves a departed member's published copy of their own
+              # data in the household for ever.
+              - Sid: DeleteARemovedMembersOwnProjectionAndInboxOnly
+                Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                Resource:
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/*/members/*'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/*/inbox/*'
+              # The cleanup has to discover what to delete, and an inbox is one
+              # object per delivered message. ListBucket takes the BUCKET as its
+              # resource - there is no object to scope it to - so the bound is
+              # the s3:prefix condition, which admits ONLY the two per-member
+              # namespaces. A listing of `hh/`, of a household root, of `log/`
+              # or of the bucket root carries no matching prefix and is denied,
+              # so this grant cannot be used to enumerate household data.
+              #
+              # StringLike rather than StringLikeIfExists, as everywhere else in
+              # this stack: the IfExists form would let a prefix-less
+              # whole-bucket listing through.
+              - Sid: ListOnlyThePerMemberNamespacesBeingCleanedUp
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource:
+                  Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                Condition:
+                  StringLike:
+                    's3:prefix':
+                      - 'hh/*/members/*'
+                      - 'hh/*/inbox/*'
         - PolicyName: household-broker
           PolicyDocument:
             Version: '2012-10-17'
@@ -791,6 +846,22 @@ Resources:
             RestApiId: !Ref HouseholdApi
             Path: /invites/{invite_id}/decline
             Method: post
+        # Story 37.1. Leaving is a POST because it is a state CHANGE on the
+        # caller's own membership, not a deletion of a resource they name - and
+        # `DELETE /` would read as deleting the household, which leaving never
+        # does (the other member keeps it; FR-40).
+        LeaveHousehold:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /leave
+            Method: post
+        RemoveMember:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /members/{member_sub}
+            Method: delete
 
   # ---------------------------------------------------------------------------
   # Alerting and budget. They notify; they never stop traffic.

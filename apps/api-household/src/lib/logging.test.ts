@@ -177,6 +177,9 @@ describe("an anomaly is a closed name, never free text", () => {
       "dangling_membership",
       "malformed_record",
       "invite_lookup_unavailable",
+      // Story 37.1: a removal that committed but whose object cleanup did not
+      // finish. The only anomaly that is not a contradiction OR an outage.
+      "member_objects_not_deleted",
     ]);
   });
 

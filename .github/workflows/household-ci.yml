@@ -679,3 +679,14 @@ jobs:
           NIXUS_HOUSEHOLD_TEST_USER_C_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_C_PASSWORD }}
           NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME }}
           NIXUS_HOUSEHOLD_TEST_USER_D_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_D_PASSWORD }}
+          # Story 37.1's removed-member case (FR-42): a user whose MEMBER# row in
+          # H1 is a `removed` tombstone. A pre-existing fixture like the others -
+          # the matrix still forms no household, sends no invite and removes
+          # nobody, so a run cannot change membership.
+          NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME }}
+          NIXUS_HOUSEHOLD_TEST_USER_E_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_E_PASSWORD }}
+          # The 900-second expiry proof holds the job for a quarter of an hour, so
+          # it is opt-in rather than on every deploy. It stays in THIS step: the
+          # matrix is pinned as the last step of the job (src/deploy-pipeline.test.ts),
+          # and a second step after it would break that invariant.
+          NIXUS_HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY: ${{ vars.HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY }}

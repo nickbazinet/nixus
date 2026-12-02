@@ -15,6 +15,11 @@ import {
   handleRevokeInvite,
 } from "../handlers/invites.ts";
 import {
+  MEMBER_SUB_PATH_PARAMETER,
+  handleLeaveHousehold,
+  handleRemoveMember,
+} from "../handlers/members.ts";
+import {
   HouseholdFailureError,
   errorBodyFor,
   failUnstated,
@@ -51,6 +56,8 @@ export const INVITES_ROUTE = "/invites";
 export const INVITE_ROUTE = `/invites/{${INVITE_ID_PATH_PARAMETER}}`;
 export const INVITE_ACCEPT_ROUTE = `${INVITE_ROUTE}/accept`;
 export const INVITE_DECLINE_ROUTE = `${INVITE_ROUTE}/decline`;
+export const LEAVE_ROUTE = "/leave";
+export const MEMBER_ROUTE = `/members/{${MEMBER_SUB_PATH_PARAMETER}}`;
 
 /**
  * The CLOSED set of routes this build serves. A request for anything else is an
@@ -67,6 +74,8 @@ export const ROUTE_KEYS: readonly string[] = [
   `DELETE ${INVITE_ROUTE}`,
   `POST ${INVITE_ACCEPT_ROUTE}`,
   `POST ${INVITE_DECLINE_ROUTE}`,
+  `POST ${LEAVE_ROUTE}`,
+  `DELETE ${MEMBER_ROUTE}`,
 ];
 
 interface RouteOutcome {
@@ -130,8 +139,9 @@ async function runRoute(args: {
   readonly requestId: string;
   readonly body: string | null;
   readonly inviteId: string | undefined;
+  readonly memberSub: string | undefined;
 }): Promise<RouteOutcome> {
-  const { routeKey, sub, requestId, body, inviteId } = args;
+  const { routeKey, sub, requestId, body, inviteId, memberSub } = args;
 
   // One success status for every route, deliberately. A `201` on create and a
   // `204` on delete would give the desktop three success shapes to branch on for
@@ -154,6 +164,10 @@ async function runRoute(args: {
       return ok(await handleAcceptInvite({ sub, requestId, inviteId, body }));
     case `POST ${INVITE_DECLINE_ROUTE}`:
       return ok(await handleDeclineInvite({ sub, requestId, inviteId }));
+    case `POST ${LEAVE_ROUTE}`:
+      return ok(await handleLeaveHousehold({ sub, requestId }));
+    case `DELETE ${MEMBER_ROUTE}`:
+      return ok(await handleRemoveMember({ sub, requestId, memberSub }));
     default:
       failUnstated("unknown_route");
   }
@@ -186,6 +200,7 @@ export async function dispatch(
       requestId,
       body: bodyOf(event),
       inviteId: event.pathParameters?.[INVITE_ID_PATH_PARAMETER] ?? undefined,
+      memberSub: event.pathParameters?.[MEMBER_SUB_PATH_PARAMETER] ?? undefined,
     });
   } catch (error) {
     failure = failureFromUnknown(error);

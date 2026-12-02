@@ -1,4 +1,9 @@
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 
 /*
  * The ONE object this service may write (HD-3, HD-5): the owner pin of a
@@ -129,4 +134,131 @@ function isPreconditionFailed(error: unknown): boolean {
     error as unknown as { $metadata?: { httpStatusCode?: number } }
   ).$metadata?.httpStatusCode;
   return error.name === "PreconditionFailed" || status === 412;
+}
+
+/* ------------------------------------------------------------------------- *
+ * Removal cleanup (Story 37.1) - the ONE delete this service may make
+ * ------------------------------------------------------------------------- */
+
+/** S3's own cap on a single `DeleteObjects` request. */
+const DELETE_BATCH_SIZE = 1000;
+
+/**
+ * The two namespaces a departing member takes with them, and the ONLY keys this
+ * service may ever delete (HD-9, FR-39, FR-40).
+ *
+ * `members/<sub>/` is that member's published projection of their own shared
+ * items, and `inbox/<sub>/` their undelivered messages to the household. Both are
+ * theirs alone to write (HD-8's single-writer rule, which the member role
+ * enforces with the `member_sub` session tag), so deleting them removes one
+ * person's published copy of their own data and nothing of anybody else's - the
+ * single exception billing AD-11 declares.
+ *
+ * NOT here, and never deleted: `log/`, `snap/`, `blob/`, `head/`, `roster`,
+ * `acks/` and `owner`. That is the shared history, which the remaining member
+ * keeps and which the departing member's local copy is made from (HD-10). An
+ * enumerated pair rather than a prefix with exclusions, for the same reason the
+ * member role enumerates its shared prefixes: there is no way to express "this
+ * subtree except…" against object keys, and the enumeration fails by leaving
+ * something behind rather than by deleting something irreplaceable.
+ */
+export function householdMemberObjectPrefixes(
+  householdId: string,
+  memberSub: string,
+): readonly string[] {
+  const root = householdPrefix(householdId);
+  return [`${root}members/${memberSub}/`, `${root}inbox/${memberSub}/`];
+}
+
+export interface MemberObjectCleanup {
+  /** Every listed key was deleted. `false` means a re-run still has work. */
+  readonly complete: boolean;
+  readonly deleted: number;
+}
+
+/**
+ * Deletes everything under one member's two namespaces, after the membership
+ * transaction has committed (see lib/removal.ts for why that order).
+ *
+ * PAGINATED on both halves: a projection is one object but an inbox is one object
+ * per delivered message, so a single `ListObjectsV2` page is not a bound on the
+ * work and a single `DeleteObjects` call takes at most 1000 keys. A truncated
+ * listing silently left behind is exactly the leftover this exists to prevent.
+ *
+ * It NEVER THROWS, and that is a deliberate asymmetry with the rest of the
+ * service. By the time it runs, the member is already removed by an authority
+ * that committed; raising would answer "you could not leave" to somebody who
+ * has left, and their device would keep the household dataset it must now
+ * convert to a local copy (HD-10). An incomplete run is reported instead, the
+ * caller logs the `member_objects_not_deleted` anomaly (runbook §6), and the next
+ * run - a retried request, or Story 37.5's daily sweep - finishes the job,
+ * because listing again is how the remaining work is discovered.
+ */
+export async function deleteMemberObjects(args: {
+  readonly householdId: string;
+  readonly memberSub: string;
+}): Promise<MemberObjectCleanup> {
+  let complete = true;
+  let deleted = 0;
+
+  for (const prefix of householdMemberObjectPrefixes(
+    args.householdId,
+    args.memberSub,
+  )) {
+    const outcome = await deletePrefix(prefix);
+    complete = complete && outcome.complete;
+    deleted += outcome.deleted;
+  }
+
+  return { complete, deleted };
+}
+
+async function deletePrefix(prefix: string): Promise<MemberObjectCleanup> {
+  let continuationToken: string | undefined;
+  let complete = true;
+  let deleted = 0;
+
+  try {
+    do {
+      const listed = await getClient().send(
+        new ListObjectsV2Command({
+          Bucket: objectBucket(),
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+
+      const keys = (listed.Contents ?? [])
+        .map((entry) => entry.Key)
+        .filter((key): key is string => typeof key === "string");
+
+      for (let at = 0; at < keys.length; at += DELETE_BATCH_SIZE) {
+        const batch = keys.slice(at, at + DELETE_BATCH_SIZE);
+        const result = await getClient().send(
+          new DeleteObjectsCommand({
+            Bucket: objectBucket(),
+            Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
+          }),
+        );
+        // `DeleteObjects` answers 200 with a per-key error list: a batch can
+        // partly fail, and counting it as done would lose exactly the keys that
+        // did not go.
+        const failed = result.Errors?.length ?? 0;
+        if (failed > 0) complete = false;
+        deleted += batch.length - failed;
+      }
+
+      continuationToken = listed.IsTruncated
+        ? listed.NextContinuationToken
+        : undefined;
+    } while (continuationToken !== undefined);
+  } catch {
+    // The reason is deliberately not logged: an S3 error message carries the
+    // bucket and the key, which HD-12 forbids in a log line. The anomaly the
+    // caller emits carries the sub and the household id, which is what an
+    // operator needs to re-run the cleanup.
+    return { complete: false, deleted };
+  }
+
+  return { complete, deleted };
 }

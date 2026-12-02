@@ -116,6 +116,11 @@ export class FakeS3 {
   readonly calls: CapturedCall[] = [];
   private readonly objects = new Set<string>();
   private error: Error | undefined;
+  private listError: Error | undefined;
+  private deleteError: Error | undefined;
+  private unDeletable = new Set<string>();
+  /** Forces pagination, so the cleanup's own listing loop is exercised. */
+  private listPageSize = Number.POSITIVE_INFINITY;
 
   seedObject(key: string): this {
     this.objects.add(key);
@@ -127,23 +132,61 @@ export class FakeS3 {
     return this;
   }
 
+  /** Fails the LISTING only, so a spec can test a cleanup that never started. */
+  failListingWith(error: Error): this {
+    this.listError = error;
+    return this;
+  }
+
+  /** Fails the DELETE only, so a spec can test a cleanup that started and did not finish. */
+  failDeleteWith(error: Error): this {
+    this.deleteError = error;
+    return this;
+  }
+
+  /** Reports these keys in `DeleteObjects.Errors` - S3's partial failure. */
+  refusingToDelete(...keys: string[]): this {
+    this.unDeletable = new Set(keys);
+    return this;
+  }
+
+  paginateListingsEvery(size: number): this {
+    this.listPageSize = size;
+    return this;
+  }
+
   get putKeys(): string[] {
     return this.calls
       .filter((call) => call.name === "PutObjectCommand")
       .map((call) => String(call.input.Key));
   }
 
+  /** Every key still in the bucket, so a spec asserts what SURVIVED a cleanup. */
+  get keys(): string[] {
+    return [...this.objects].sort();
+  }
+
+  /** Every prefix a listing was asked for, in order. */
+  get listedPrefixes(): string[] {
+    return this.calls
+      .filter((call) => call.name === "ListObjectsV2Command")
+      .map((call) => String(call.input.Prefix));
+  }
+
   async send(command: any): Promise<Record<string, unknown>> {
     const input = command.input as Record<string, unknown>;
-    this.calls.push({ name: command.constructor.name, input });
+    const name = command.constructor.name;
+    this.calls.push({ name, input });
     if (this.error) throw this.error;
 
-    if (command.constructor.name !== "PutObjectCommand") {
-      throw new Error(
-        `FakeS3 received an unsupported command: ${command.constructor.name}`,
-      );
-    }
+    if (name === "PutObjectCommand") return this.put(input);
+    if (name === "ListObjectsV2Command") return this.list(input);
+    if (name === "DeleteObjectsCommand") return this.deleteObjects(input);
 
+    throw new Error(`FakeS3 received an unsupported command: ${name}`);
+  }
+
+  private put(input: Record<string, unknown>): Record<string, unknown> {
     const key = String(input.Key);
     // `If-None-Match: *` is create-only, exactly as S3 enforces it.
     if (input.IfNoneMatch === "*" && this.objects.has(key)) {
@@ -151,6 +194,43 @@ export class FakeS3 {
     }
     this.objects.add(key);
     return {};
+  }
+
+  private list(input: Record<string, unknown>): Record<string, unknown> {
+    if (this.listError) throw this.listError;
+
+    const prefix = String(input.Prefix ?? "");
+    const matching = [...this.objects].filter((key) => key.startsWith(prefix)).sort();
+    const token = input.ContinuationToken;
+    const from =
+      typeof token === "string" ? matching.indexOf(token) + 1 : 0;
+    const page = matching.slice(from, from + this.listPageSize);
+    const truncated = from + page.length < matching.length;
+
+    return {
+      Contents: page.map((Key) => ({ Key })),
+      IsTruncated: truncated,
+      NextContinuationToken: truncated ? page[page.length - 1] : undefined,
+    };
+  }
+
+  private deleteObjects(input: Record<string, unknown>): Record<string, unknown> {
+    if (this.deleteError) throw this.deleteError;
+
+    const requested = (
+      (input.Delete as { Objects?: { Key?: string }[] }).Objects ?? []
+    ).map((entry) => String(entry.Key));
+    const errors: { Key: string; Code: string }[] = [];
+
+    for (const key of requested) {
+      if (this.unDeletable.has(key)) {
+        errors.push({ Key: key, Code: "AccessDenied" });
+        continue;
+      }
+      this.objects.delete(key);
+    }
+
+    return errors.length > 0 ? { Errors: errors } : {};
   }
 
   asS3Client(): S3Client {

@@ -369,6 +369,8 @@ What it proves, with real logins and real S3:
 | Claim | Why it is the one that matters |
 |---|---|
 | a non-member is refused `credentials` (403 `not_member`), with no credential material in the body | isolation starts at the broker, before S3 is involved (HD-3) |
+| a **removed** member is refused `credentials` (403 `not_member`) and `GET /me` reports no membership, while the household still shows their tombstone | Story 37.1 / FR-42, and the signal HD-10 turns into the departing member's local copy |
+| a brokered session's `expires_at` is at most 900 s away — and, with `NIXUS_HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY=true`, the same session really is denied once it is up | FR-42's bound on how long a removed member keeps reading |
 | a member of H1 cannot read, write or list H2 | guessing another household's UUID must buy nothing |
 | member A cannot write or delete `members/B/*` or `inbox/B/*` | HD-8's single-writer rule, enforced by the `member_sub` session tag |
 | no household session can read `acct/`, list `hh/`, or list the bucket root | the personal side of the one shared bucket stays personal |
@@ -405,14 +407,22 @@ credentials in the production pool):
 | `NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME` / `..._B_PASSWORD` | the other member of H1 |
 | `NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME` / `..._C_PASSWORD` | member of a different household, H2 |
 | `NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME` / `..._D_PASSWORD` | in no household at all |
+| `NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME` / `..._E_PASSWORD` | a **removed** member of H1 — their `MEMBER#` row is a `removed` tombstone and their `USER#/MEMBERSHIP` pointer is gone (Story 37.1) |
 
-The two households and the three memberships are **pre-existing fixtures**: the
-script forms no household and sends no invite, so a run cannot change
-membership. It writes only run-tagged keys inside each household's own prefix.
+One optional repository **variable**, not a secret, because it holds no
+credential: `HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY=true` also runs the 900-second
+expiry proof, which holds the deploy job for a quarter of an hour. Leave it
+unset for ordinary deploys; set it when the credential duration, the member role
+or the session policy has changed.
 
-Epic 37 extends the same script with the `grace` (read-only) and removed-member
-(denied within 900 s, FR-42) cases; `EPIC_37_PLACEHOLDERS` at its foot says
-exactly where they go.
+The two households and the four memberships are **pre-existing fixtures**: the
+script forms no household, sends no invite and removes nobody, so a run cannot
+change membership. It writes only run-tagged keys inside each household's own
+prefix.
+
+Epic 37's grace case (`grace_member_is_read_only`, read-only access, FR-41) is
+Story 37.5's and is named in `EPIC_37_PLACEHOLDERS` at the script's foot;
+`removed_member_denied_after_900s` is Story 37.1's and is implemented.
 
 ### Reading a failure
 
@@ -466,8 +476,9 @@ and **nothing else is ever emitted** (HD-12's allow-list serializer):
   An exception message can carry an email address or a composed key, so the
   message, the stack and the cause are all dropped.
 - `household_anomaly` — a closed name (`dangling_membership`,
-  `malformed_record`, `invite_lookup_unavailable`), the `request_id`, the `sub`
-  and the `household_id`.
+  `malformed_record`, `invite_lookup_unavailable`,
+  `member_objects_not_deleted`), the `request_id`, the `sub` and the
+  `household_id`.
 
 The third anomaly is the one that is **not** a contradiction.
 `invite_lookup_unavailable` means `GET /v1/household/me` could not resolve the
@@ -480,6 +491,19 @@ the SecureString still exists and is still `SecureString` (§1.2), the Lambda's
 `ssm:GetParameter` and `kms:Decrypt` grants are intact, and the Cognito pool is
 healthy. A burst of these alongside `nixus-household-function-errors` is a
 permissions regression; a steady trickle is Cognito throttling.
+
+`member_objects_not_deleted` (Story 37.1) means a member really was removed —
+the transaction committed, the roster and `GET /me` already agree — but deleting
+their `hh/<hid>/members/<sub>/*` or `hh/<hid>/inbox/<sub>/*` objects did not
+finish. **Nothing is wrong with the membership**; what is left is the departed
+member's own published projection or undelivered inbox sitting in the bucket. The
+household's log, snapshots, blobs, roster and acks are never deleted by this path
+and are not involved. Re-running the removal finishes the job (the operation is
+idempotent and the cleanup rediscovers its work by listing), so the fix is to
+call the same removal again, or wait for Story 37.5's daily sweep. If it repeats,
+check the Lambda's `DeleteARemovedMembersOwnProjectionAndInboxOnly` and
+`ListOnlyThePerMemberNamespacesBeingCleanedUp` grants and the bucket's own
+policy: an `AccessDenied` here is the expected shape of a regression in either.
 
 ```bash
 set -euo pipefail

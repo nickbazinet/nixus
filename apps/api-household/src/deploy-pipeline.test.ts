@@ -521,6 +521,9 @@ describe("post-deploy gates", () => {
         "NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME",
         "NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME",
         "NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME",
+        // Story 37.1's removed-member fixture (FR-42).
+        "NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME",
+        "NIXUS_HOUSEHOLD_TEST_USER_E_PASSWORD",
       ]) {
         expect(env, `${name} is not wired`).toContain(name);
         expect(env, `${name} must come from secrets`).toContain(

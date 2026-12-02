@@ -122,6 +122,10 @@ describe("every route needs an identity", () => {
       "DELETE /invites/{invite_id}",
       "POST /invites/{invite_id}/accept",
       "POST /invites/{invite_id}/decline",
+      // Story 37.1. Leaving is a POST on the caller's own membership; removing
+      // the other member is a DELETE on the member resource.
+      "POST /leave",
+      "DELETE /members/{member_sub}",
     ]);
   });
 

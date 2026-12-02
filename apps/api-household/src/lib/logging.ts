@@ -148,6 +148,13 @@ export const HOUSEHOLD_ANOMALIES = [
   "dangling_membership",
   "malformed_record",
   "invite_lookup_unavailable",
+  /**
+   * A removal committed, but the departing member's `members/<sub>/*` or
+   * `inbox/<sub>/*` objects were not all deleted (Story 37.1). The membership
+   * change is already true, so this is leftover storage rather than a failed
+   * removal - and re-running the removal, or Story 37.5's sweep, finishes it.
+   */
+  "member_objects_not_deleted",
 ] as const;
 export type HouseholdAnomaly = (typeof HOUSEHOLD_ANOMALIES)[number];
 

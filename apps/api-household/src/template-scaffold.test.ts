@@ -6,6 +6,7 @@ import {
 
 import { ME_ROUTE, ROUTE_KEYS } from "./functions/api.ts";
 import { INVITE_ID_PATH_PARAMETER } from "./handlers/invites.ts";
+import { MEMBER_SUB_PATH_PARAMETER } from "./handlers/members.ts";
 import {
   getAtt,
   loadTemplate,
@@ -153,14 +154,26 @@ describe("template conventions", () => {
     );
     expect([...exportNames]).toEqual(["${SyncStackName}-bucket-arn"]);
 
-    // The one object key the BROKER may name, and only inside its own grant.
+    // The only object keys the BROKER may name, each inside its own grant: the
+    // owner pin (HD-3's single exception to "never in the data path") and -
+    // from Story 37.1 - the two per-member namespaces a removal deletes. A
+    // household is still never named literally: the wildcard stands for the id.
     expect(DECLARED).toContain("/hh/*/owner");
-    expect([...DECLARED.matchAll(/hh\/\*/g)]).toHaveLength(1);
-    // Every other `hh/` mention is a member-role resource conditioned on the
-    // household session tag: no household is ever named literally.
+    expect(DECLARED).toContain("/hh/*/members/*");
+    expect(DECLARED).toContain("/hh/*/inbox/*");
+    const BROKER_KEYS = ["*/owner", "*/members/*", "*/inbox/*"];
     for (const [, path] of DECLARED.matchAll(/"\/hh\/([^"]*)"/g)) {
       const named = path ?? "";
-      expect(named === "*/owner" || named.startsWith("$"), named).toBe(true);
+      // Everything else is a member-role resource conditioned on the household
+      // session tag, which starts with the policy variable.
+      expect(
+        BROKER_KEYS.includes(named) || named.startsWith("$"),
+        named,
+      ).toBe(true);
+    }
+    // And the listing condition's prefixes, which take no leading slash.
+    for (const [, prefix] of DECLARED.matchAll(/"hh\/\*\/([^"]*)"/g)) {
+      expect(["members/*", "inbox/*"], prefix).toContain(prefix);
     }
   });
 
@@ -264,7 +277,7 @@ describe("the edge and the authorizer", () => {
    * by that exact name: API Gateway supplies `pathParameters` keyed by the name in
    * the resource path, so a rename here makes the handler see `undefined` and
    * answer "malformed request" for a perfectly good id. */
-  it("names its one path parameter the way the dispatcher reads it", () => {
+  it("names its path parameters the way the dispatcher reads them", () => {
     const parameters = new Set(
       Object.values(events()).flatMap((event) =>
         [...event.Properties.Path.matchAll(/\{([^}]+)\}/g)].map(
@@ -273,7 +286,9 @@ describe("the edge and the authorizer", () => {
       ),
     );
 
-    expect([...parameters]).toEqual([INVITE_ID_PATH_PARAMETER]);
+    expect([...parameters].sort()).toEqual(
+      [INVITE_ID_PATH_PARAMETER, MEMBER_SUB_PATH_PARAMETER].sort(),
+    );
   });
 
   /* Request and response bodies carry display names, household names and - from

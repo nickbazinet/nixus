@@ -191,22 +191,73 @@ describe("the function role reaches nothing but what it has a caller for", () =>
     expect(cognito[0]?.Resource).toEqual(ref("CognitoUserPoolArn"));
   });
 
-  /* The single declared exception to "never in the data path" (HD-3): the owner
-   * pin of a household this service just created. PutObject only, and the
-   * resource names the `owner` key itself - no projection, inbox, ack or log
-   * object is reachable, in any household. */
-  it("may write the owner pin and no other object", () => {
+  /* The S3 grants, which are the declared exceptions to "never in the data path"
+   * (HD-3, HD-9): the owner pin of a household this service just created, and -
+   * from Story 37.1 - the deletion of a REMOVED member's own projection and
+   * inbox. The three statements between them reach `owner`, `members/` and
+   * `inbox/` and nothing else: no log, snapshot, blob, head pointer, roster or
+   * ack object is reachable from this Lambda, in any household. */
+  it("may write the owner pin and delete only per-member namespaces", () => {
     const s3 = statementsOf(TEMPLATE, FUNCTION_ROLE).filter((statement) =>
       JSON.stringify(statement.Action).includes("s3:"),
     );
 
-    expect(s3).toHaveLength(1);
-    expect(s3[0]?.Action).toEqual(["s3:PutObject"]);
-    expect(JSON.stringify(s3[0]?.Resource)).toContain("/hh/*/owner");
-    expect(JSON.stringify(s3[0]?.Resource)).toContain("bucket-arn");
+    expect(s3.map((statement) => statement.Sid)).toEqual([
+      "WriteTheOwnerPinOfANewHouseholdOnly",
+      "DeleteARemovedMembersOwnProjectionAndInboxOnly",
+      "ListOnlyThePerMemberNamespacesBeingCleanedUp",
+    ]);
 
+    const pin = s3[0];
+    expect(pin?.Action).toEqual(["s3:PutObject"]);
+    expect(JSON.stringify(pin?.Resource)).toContain("/hh/*/owner");
+    expect(JSON.stringify(pin?.Resource)).toContain("bucket-arn");
+
+    /* The delete is the ONE destructive grant in the stack. Its resources must
+     * end in the two per-member namespaces: `hh/*` alone would reach the shared
+     * history FR-40 says is never deleted. */
+    const remove = s3[1];
+    expect(remove?.Action).toEqual(["s3:DeleteObject"]);
+    const resources = JSON.stringify(remove?.Resource);
+    expect(resources).toContain("/hh/*/members/*");
+    expect(resources).toContain("/hh/*/inbox/*");
+    for (const forbidden of [
+      "/log/",
+      "/snap/",
+      "/blob/",
+      "/head/",
+      "/acks/",
+      "/roster",
+      "/owner",
+    ]) {
+      expect(resources, `delete reaches ${forbidden}`).not.toContain(forbidden);
+    }
+    // And no broader pattern that would reach all of them.
+    for (const pattern of JSON.parse(resources) as unknown[]) {
+      expect(JSON.stringify(pattern)).toMatch(/\/(members|inbox)\/\*/);
+    }
+
+    /* The listing is how the cleanup discovers what to delete. It takes the
+     * bucket, so the bound is the prefix condition - and it must admit ONLY the
+     * per-member namespaces, or this grant becomes a way to enumerate household
+     * data. */
+    const list = s3[2];
+    expect(list?.Action).toEqual(["s3:ListBucket"]);
+    expect(list?.Condition?.StringLike?.["s3:prefix"]).toEqual([
+      "hh/*/members/*",
+      "hh/*/inbox/*",
+    ]);
+    expect(JSON.stringify(list?.Condition)).not.toContain("IfExists");
+
+    /* The Lambda still READS nothing in the bucket: the data path is device ->
+     * S3 with brokered credentials, and a GetObject here would put this stack
+     * back in it. */
     const actions = actionsOf(TEMPLATE, FUNCTION_ROLE);
-    for (const forbidden of ["s3:GetObject", "s3:DeleteObject", "s3:ListBucket"]) {
+    for (const forbidden of [
+      "s3:GetObject",
+      "s3:DeleteObjectVersion",
+      "s3:PutObjectAcl",
+    ]) {
       expect(actions, `must not grant ${forbidden}`).not.toContain(forbidden);
     }
   });
@@ -557,6 +608,13 @@ describe("the HD-5 keys are composed in the storage boundary alone", () => {
     // module spells `hh/`, so the IAM grant, the session policy and the `prefix`
     // the desktop builds keys under cannot drift apart.
     "hh/": ["lib/objects.ts"],
+    // Story 37.1's removal cleanup. The literal is the object-key COMPOSITION
+    // (`${root}members/`), not the word: `functions/api.ts` names the route path
+    // `/members/{member_sub}`, which is a URL and not a key. `lib/objects.ts`
+    // composing these is what keeps the IAM resource patterns, the prefix
+    // condition and the listing actually issued the same three strings.
+    "}members/": ["lib/objects.ts"],
+    "}inbox/": ["lib/objects.ts"],
     // HD-3's broker: the session policy is the one place an S3 action is named,
     // and it is a pure builder with no client of its own.
     "s3:": ["lib/sts.ts"],

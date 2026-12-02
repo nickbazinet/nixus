@@ -5,6 +5,8 @@ import {
   type Household,
   type HouseholdMembership,
   type Member,
+  type MemberRemovalReason,
+  type MemberStatus,
 } from "@nixus/shared";
 
 import {
@@ -271,6 +273,14 @@ export const HOUSEHOLD_EVENT_ACTIONS = [
   "invite_revoked",
   "invite_declined",
   "member_joined",
+  /**
+   * Leaving, being removed by the other member and being removed for a lapse are
+   * ONE action with a `reason` from the contract's `MEMBER_REMOVAL_REASONS`
+   * (`left`, `removed_by_member`, `lapsed`), not three actions. The reason is
+   * also the member row's own `removal_reason`, so the audit entry and the
+   * tombstone cannot disagree about why somebody is gone.
+   */
+  "member_removed",
 ] as const;
 export type HouseholdEventAction = (typeof HOUSEHOLD_EVENT_ACTIONS)[number];
 
@@ -333,6 +343,10 @@ export function newEventRecord(args: {
   readonly eventId: string;
   readonly action: HouseholdEventAction;
   readonly actorSub: string;
+  /** Who the action was done TO, when that is not the actor (a removal). */
+  readonly subjectSub?: string;
+  /** Closed vocabulary (contract), present on a removal only. */
+  readonly reason?: MemberRemovalReason;
   readonly instant: RequestInstant;
 }): Record<string, unknown> {
   return {
@@ -341,7 +355,59 @@ export function newEventRecord(args: {
     event_id: args.eventId,
     action: args.action,
     actor_sub: args.actorSub,
+    // OMITTED, not null, when there is no distinct subject or reason: an event
+    // about the actor alone should read as the record it was before removal
+    // existed, rather than carrying two empty members for an operator to
+    // wonder about.
+    ...(args.subjectSub === undefined ? {} : { subject_sub: args.subjectSub }),
+    ...(args.reason === undefined ? {} : { reason: args.reason }),
     at: args.instant.iso,
+  };
+}
+
+/**
+ * The member row's transition to `removed` (FR-38..FR-42, HD-9).
+ *
+ * Built here, beside the record builders, rather than in `lib/removal.ts`: the
+ * tombstone's attributes are the same ones `newMemberRecord` writes as nulls, and
+ * the reader in `lib/records.ts` is held to both - so one module owning the
+ * shape is what keeps the three in step.
+ *
+ * `grace_ends_at` is CLEARED. A removed member has no grace window left to run:
+ * the `removal_reason` already says `lapsed` when that is why they are gone, and
+ * a tombstone still advertising a deadline is what a surface would render as "in
+ * grace until…" for somebody who is no longer a member at all.
+ *
+ * The condition pins the status this request READ, so a second concurrent
+ * removal of the same member is cancelled rather than overwriting the first one's
+ * `removed_at`, and pins `household_id` for the reason every other guard does: a
+ * write that commits against another household's partition is the shape a
+ * cross-household mutation would take.
+ */
+export function removedMemberUpdate(args: {
+  readonly reason: MemberRemovalReason;
+  readonly instant: RequestInstant;
+  readonly expectedStatus: MemberStatus;
+  readonly householdId: string;
+}): {
+  readonly UpdateExpression: string;
+  readonly ConditionExpression: string;
+  readonly ExpressionAttributeNames: Record<string, string>;
+  readonly ExpressionAttributeValues: Record<string, unknown>;
+} {
+  return {
+    UpdateExpression:
+      "SET #status = :removed, removed_at = :at, removal_reason = :reason, grace_ends_at = :none",
+    ConditionExpression: "#status = :expected AND household_id = :household_id",
+    ExpressionAttributeNames: { "#status": "status" },
+    ExpressionAttributeValues: {
+      ":removed": "removed",
+      ":at": args.instant.iso,
+      ":reason": args.reason,
+      ":none": null,
+      ":expected": args.expectedStatus,
+      ":household_id": args.householdId,
+    },
   };
 }
 
@@ -434,22 +500,34 @@ export async function requireMembershipContext(args: {
  * alone would miss an operator raising the cap by hand, and a transaction that
  * commits against a different household's `META` is the shape a cross-household
  * write would take.
+ *
+ * `archive` is the ONE transition this update may make to `status` (FR-40): the
+ * last live member has been removed, so the household becomes terminal in the
+ * same transaction that removed them. It still CONDITIONS on `active`, so a
+ * household cannot be archived twice and cannot be archived by a request that
+ * read it before somebody else archived it.
  */
 export function metaGuardAndBump(args: {
   readonly householdId: string;
   readonly version: number;
   readonly maxMembers: number;
   readonly name?: string;
+  readonly archive?: boolean;
 }): TransactItem {
   const renaming = args.name !== undefined;
+  const archiving = args.archive === true;
+
+  const assignments = [
+    "#version = #version + :one",
+    ...(renaming ? ["#name = :name"] : []),
+    ...(archiving ? ["#status = :archived"] : []),
+  ];
 
   return {
     Update: {
       TableName: tableName(),
       Key: householdMetaKey(args.householdId),
-      UpdateExpression: renaming
-        ? "SET #version = #version + :one, #name = :name"
-        : "SET #version = #version + :one",
+      UpdateExpression: `SET ${assignments.join(", ")}`,
       ConditionExpression:
         "#version = :version AND max_members = :max_members AND #status = :active AND household_id = :household_id",
       ExpressionAttributeNames: {
@@ -464,6 +542,7 @@ export function metaGuardAndBump(args: {
         ":active": "active",
         ":household_id": args.householdId,
         ...(renaming ? { ":name": args.name } : {}),
+        ...(archiving ? { ":archived": "archived" } : {}),
       },
     },
   };

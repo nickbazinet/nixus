@@ -20,17 +20,23 @@ Required environment (all of them, or the run skips):
   NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME   / ..._B_PASSWORD   member of H1
   NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME   / ..._C_PASSWORD   member of H2
   NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME   / ..._D_PASSWORD   member of no household
+  NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME   / ..._E_PASSWORD   REMOVED member of H1
 
-The three users and two households are PRE-EXISTING fixtures: this script forms
-no household and sends no invite, so a run cannot change membership. It writes
-only under a run-tagged key inside each household's own prefix and deletes
-nothing it did not write.
+Optional:
+  NIXUS_HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY=true  also run the 900-second expiry
+                                               proof, which holds the job for a
+                                               quarter of an hour (FR-42)
+
+The households and memberships are PRE-EXISTING fixtures: this script forms no
+household, sends no invite and removes nobody, so a run cannot change
+membership. It writes only under a run-tagged key inside each household's own
+prefix and deletes nothing it did not write.
 
 Epic 37 extends the matrix rather than rewriting it: `CASES` below is a list of
 (claim, callable) pairs built from `Principal`s, so the removed-member case
-(FR-42: denied after credential expiry, <= 900 s) and the grace-member case
-(read-only) are new entries plus one more test user each - see
-`EPIC_37_PLACEHOLDERS` at the bottom for exactly where they go.
+(FR-42: denied after credential expiry, <= 900 s) is a new entry plus one more
+test user - see `removed_member_denied_after_900s`. The grace-member case
+(read-only) is Story 37.5's and is named in `EPIC_37_PLACEHOLDERS` at the bottom.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 import boto3
 from botocore.exceptions import ClientError
@@ -55,8 +62,16 @@ API_BASE = os.environ.get(
 USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "")
 
 # Every label this matrix signs in. A label with no household is still required:
-# "a non-member is denied" is the claim that cannot be proven by any member.
-LABELS = ("A", "B", "C", "D")
+# "a non-member is denied" is the claim that cannot be proven by any member. `E`
+# is a REMOVED member of H1 (Story 37.1): without it, "a removed member is
+# refused" could only be asserted against someone who was never a member.
+LABELS = ("A", "B", "C", "D", "E")
+
+# The credential lifetime the broker mints, from the shared contract
+# (HOUSEHOLD_CREDENTIALS_DURATION_SECONDS). FR-42's bound on how long a removed
+# member keeps reading IS this number, so the matrix asserts it rather than
+# trusting it.
+CREDENTIALS_DURATION_SECONDS = 900
 
 REQUIRED = ("NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID",) + tuple(
     f"NIXUS_HOUSEHOLD_TEST_USER_{label}_{field}"
@@ -201,7 +216,7 @@ def main() -> int:
             f"access={payload.get('access')} prefix={payload.get('prefix')}"
         )
 
-    a, b, c, d = (principals[label] for label in LABELS)
+    a, b, c, d, e = (principals[label] for label in LABELS)
 
     # ---------------------------------------------------------------- the broker
     # 1. A non-member is refused by the BROKER, with no credential at all. This is
@@ -224,6 +239,9 @@ def main() -> int:
             f"{member.label} is brokered a read-write session",
             f"HTTP {member.status} access={member.access}",
         )
+
+    # ------------------------------------------------- Story 37.1, FR-42: removal
+    removed_member_denied_after_900s(e, a, bucket)
 
     record(
         a.household_prefix == b.household_prefix,
@@ -440,21 +458,129 @@ def personal_session(identity_pool: str, principal: Principal):
         return None
 
 
-# Epic 37 adds these two cases HERE, as entries in `cases` built from two more
-# pre-existing test users, with no change to anything above:
+def seconds_until(rfc3339: str) -> float | None:
+    """Seconds from now until an RFC 3339 UTC instant, or None if unparseable.
+
+    The contract's `expires_at` is RFC 3339 to the millisecond; `datetime` is
+    used rather than `time.strptime` because the latter cannot read `%f`, and a
+    silently unparseable timestamp would make FR-42's bound pass vacuously.
+    """
+    try:
+        parsed = datetime.strptime(rfc3339, "%Y-%m-%dT%H:%M:%S.%f%z")
+    except ValueError:
+        try:
+            parsed = datetime.strptime(rfc3339, "%Y-%m-%dT%H:%M:%S%z")
+        except ValueError:
+            return None
+    return (parsed - datetime.now(timezone.utc)).total_seconds()
+
+
+def removed_member_denied_after_900s(
+    removed: Principal, member: Principal, bucket: str
+) -> None:
+    """Story 37.1 / FR-42: a removed member is denied, and within 900 seconds.
+
+    Two halves, because "denied after credential expiry" is two claims:
+
+      1. the BROKER refuses them now. A removed member's `USER#/MEMBERSHIP`
+         pointer was deleted by the removal transaction, so `credentials` answers
+         403 `not_member` and `/me` reports no membership - which is exactly the
+         signal HD-10 turns into a local copy. The claim is non-vacuous because
+         the household's remaining member still sees E's tombstone in their own
+         roster: E really was a member of H1, and really is not now.
+      2. any session minted BEFORE a removal stops working within
+         HOUSEHOLD_CREDENTIALS_DURATION_SECONDS. That is the whole of FR-42's
+         bound, and it is a property of the credential the broker mints rather
+         than of the removal - so it is proven against a LIVE member's session,
+         and the matrix still removes nobody.
+
+    The second half's wait is opt-in (`NIXUS_HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY`):
+    it holds the job for a quarter of an hour, which is not something every
+    deploy should pay. The `expires_at` assertion runs on every deploy regardless,
+    and it is the half that can regress from a code change.
+    """
+    record(
+        removed.status == 403,
+        "a REMOVED member is refused credentials",
+        f"HTTP {removed.status}",
+    )
+    record(
+        removed.refused_code == "not_member",
+        "and the refusal is not_member, which HD-10 turns into a local copy",
+        str(removed.refused_code),
+    )
+    record(
+        "access_key_id" not in removed.body and "session_token" not in removed.body,
+        "a removed member's refusal carries no credential material",
+        ",".join(sorted(removed.body.keys())) or "empty",
+    )
+
+    status, payload = call_api("/me", removed.token, method="GET")
+    record(
+        status == 200 and (payload or {}).get("membership") is None,
+        "and GET /me reports no membership for them",
+        f"HTTP {status} membership={(payload or {}).get('membership')}",
+    )
+
+    # Non-vacuity: the fixture has to be a REMOVED member rather than a user who
+    # was never in a household, or this whole case would pass against D.
+    status, payload = call_api("/me", member.token, method="GET")
+    roster = ((payload or {}).get("membership") or {}).get("members") or []
+    tombstones = [m for m in roster if m.get("status") == "removed"]
+    record(
+        status == 200 and len(tombstones) >= 1,
+        "the household still shows a removed tombstone, so the fixture is real",
+        f"HTTP {status} removed_rows={len(tombstones)}",
+    )
+
+    # FR-42's bound, from the credential the broker actually minted.
+    expires_at = member.body.get("expires_at")
+    remaining = seconds_until(str(expires_at))
+    record(
+        remaining is not None and remaining <= CREDENTIALS_DURATION_SECONDS,
+        f"a brokered session expires within {CREDENTIALS_DURATION_SECONDS}s",
+        f"expires_at={expires_at} remaining={remaining}",
+    )
+
+    if os.environ.get("NIXUS_HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY") != "true":
+        print(
+            "  (skipping the 900-second expiry hold: set "
+            "NIXUS_HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY=true to run it)"
+        )
+        return
+
+    probe = member.s3()
+    key = f"{member.household_prefix}owner"
+    # Prove the session works NOW, so the denial below is about expiry and not
+    # about a key that was never readable.
+    try:
+        probe.get_object(Bucket=bucket, Key=key)
+    except ClientError as error:
+        record(
+            False,
+            "the session under test can read before it expires",
+            error.response.get("Error", {}).get("Code", "?"),
+        )
+        return
+    record(True, "the session under test can read before it expires", key)
+
+    time.sleep(CREDENTIALS_DURATION_SECONDS + 30)
+    expect_denied(
+        "the same session is denied once its 900 seconds are up (FR-42)",
+        lambda: probe.get_object(Bucket=bucket, Key=key),
+    )
+
+
+# Story 37.5 adds this case HERE, as an entry built from one more pre-existing
+# test user, with no change to anything above:
 #
-#   E: a member whose status is `grace`
+#   F: a member whose status is `grace`
 #      - `credentials` answers 200 with access == "read_only";
 #      - its session can Get and List inside hh/<hid>/ but every PutObject and
 #        DeleteObject under that prefix is denied (FR-41).
-#   F: a member who was REMOVED
-#      - `credentials` answers 403 `not_member`; and
-#      - a session minted for F BEFORE removal stops working within
-#        HOUSEHOLD_CREDENTIALS_DURATION_SECONDS (900 s), which is FR-42's bound.
-#        That case needs the only wait in this script: mint, remove, sleep past
-#        the expiry, then assert the denial - so it belongs in its own CI step
-#        with its own timeout, not inside the loop above.
-EPIC_37_PLACEHOLDERS = ("grace_member_is_read_only", "removed_member_denied_after_900s")
+#
+# `removed_member_denied_after_900s` above is Story 37.1's and is DONE.
+EPIC_37_PLACEHOLDERS = ("grace_member_is_read_only",)
 
 
 if __name__ == "__main__":
