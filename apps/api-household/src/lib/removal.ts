@@ -90,6 +90,13 @@ export async function removeMember(args: {
   readonly targetSub: string;
   readonly reason: MemberRemovalReason;
   readonly instant: RequestInstant;
+  /**
+   * Who the audit record names, when that is not the caller. Story 37.5's
+   * lifecycle passes `LIFECYCLE_ACTOR_SUB`: a lapse removal is performed by the
+   * schedule, and recording the departing member as their own actor would say
+   * they left.
+   */
+  readonly actorSub?: string;
 }): Promise<RemovalOutcome> {
   const { context, snapshot, targetSub, reason, instant } = args;
   const target = callerMember(snapshot, targetSub);
@@ -114,6 +121,7 @@ export async function removeMember(args: {
       targetSub,
       reason,
       instant,
+      actorSub: args.actorSub ?? context.sub,
       currentStatus: target.status,
       archive: archived,
     });
@@ -137,6 +145,7 @@ export async function removeMember(args: {
       targetSub,
       reason,
       archived,
+      committed: !alreadyRemoved,
     }),
     archived,
     alreadyRemoved,
@@ -230,15 +239,22 @@ async function snapshotAfterRemoval(args: {
   readonly targetSub: string;
   readonly reason: MemberRemovalReason;
   readonly archived: boolean;
+  /** `false` on an idempotent re-run, which committed no transaction at all. */
+  readonly committed: boolean;
 }): Promise<HouseholdSnapshot> {
   try {
     return await readHouseholdSnapshot(args.context, args.instant);
   } catch {
-    const { before, targetSub, reason, instant, archived } = args;
+    const { before, targetSub, reason, instant, archived, committed } = args;
+    if (!committed) return before;
+
     return {
       household: {
         ...before.household,
         status: archived ? "archived" : before.household.status,
+        // Only when a transaction really ran: an idempotent re-run returns above,
+        // because projecting a bump nothing performed would hand the caller a
+        // version their next conditional write would be cancelled against.
         version: before.household.version + 1,
       },
       members: before.members.map((member) =>
@@ -274,6 +290,7 @@ async function commitRemoval(args: {
   readonly targetSub: string;
   readonly reason: MemberRemovalReason;
   readonly instant: RequestInstant;
+  readonly actorSub: string;
   readonly currentStatus: "active" | "grace";
   readonly archive: boolean;
 }): Promise<void> {
@@ -319,7 +336,7 @@ async function commitRemoval(args: {
             householdId,
             eventId: randomUUID(),
             action: "member_removed",
-            actorSub: context.sub,
+            actorSub: args.actorSub,
             subjectSub: targetSub,
             reason,
             instant,

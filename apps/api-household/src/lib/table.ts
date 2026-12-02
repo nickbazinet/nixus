@@ -88,6 +88,110 @@ export const EXPIRES_AT_ATTRIBUTE = "expires_at";
  */
 export const OBJECTS_CLEANED_ATTRIBUTE = "objects_cleaned";
 
+/* ------------------------------------------------------------------------- *
+ * The lifecycle's discovery index (Story 37.5, HD-9)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * The attribute that puts a `MEMBER#` row into the lifecycle index, and the
+ * whole of what that index means: **this member row still owes the lifecycle
+ * work**.
+ *
+ * It is NOT a copy of the member's status. It is present while there is
+ * something for `functions/lifecycle.ts` to do, and ABSENT the moment there is
+ * not:
+ *
+ *   `active`   - re-read their entitlement; a lost capability starts grace.
+ *   `grace`    - re-read it; a regained capability ends grace, an elapsed
+ *                `grace_ends_at` removes them.
+ *   `removed`  - their objects were not provably deleted yet (Story 37.1's
+ *                review finding: a removed member's brokered session can
+ *                re-create them for up to 900 s), so a re-clean is owed.
+ *   (absent)   - a tombstone whose cleanup is proven. Nothing is ever owed
+ *                again, so the row leaves the index for good.
+ *
+ * Maintained on the member row itself rather than in a separate index item, and
+ * that is the point: a marker item can disagree with the row it describes - a
+ * live member with no item is a member the sweep never looks at - while an
+ * attribute of the row cannot.
+ */
+export const LIFECYCLE_STATUS_ATTRIBUTE = "lifecycle_status";
+
+/** The index this service queries to FIND work, never to decide anything. */
+export const LIFECYCLE_INDEX_NAME = "member-lifecycle-index";
+
+/**
+ * Every value the index is queried for. A partition key takes one value, so the
+ * sweep runs one query per entry - three bounded queries rather than a Scan,
+ * which is the access pattern this index exists to avoid.
+ */
+export const LIFECYCLE_INDEX_STATUSES = ["active", "grace", "removed"] as const;
+export type LifecycleIndexStatus = (typeof LIFECYCLE_INDEX_STATUSES)[number];
+
+/** One member row the lifecycle owes work on, as the index projects it. */
+export interface LifecycleCandidate {
+  readonly householdId: string;
+  readonly memberSub: string;
+}
+
+/**
+ * The member rows owing the lifecycle work, for one index value.
+ *
+ * EVENTUALLY CONSISTENT, and that is safe only because of how the caller uses
+ * it: this is DISCOVERY. Every decision the lifecycle makes is taken from a
+ * strongly-consistent `readHouseholdSnapshot` of the household the candidate
+ * names, so a stale index entry costs one wasted read and a missing one is
+ * picked up by the next day's sweep. It is never an authorization input and
+ * never the source of a status.
+ *
+ * The projection is `household_id` and `member_sub` and nothing else - no
+ * display name, no household name, no grace deadline (NFR-5): an index is a
+ * second copy of whatever it projects, and the two identifiers are all that is
+ * needed to go and read the authority.
+ *
+ * Paginated, for the reason every read here is: a page is not a bound on a
+ * correct answer, and a silently truncated one would leave a lapsed member in a
+ * household for ever.
+ */
+export async function readLifecycleCandidates(
+  status: LifecycleIndexStatus,
+): Promise<LifecycleCandidate[]> {
+  const candidates: LifecycleCandidate[] = [];
+  let startKey: Record<string, unknown> | undefined;
+
+  do {
+    const page = await getDocumentClient().send(
+      new QueryCommand({
+        TableName: tableName(),
+        IndexName: LIFECYCLE_INDEX_NAME,
+        KeyConditionExpression: "#lifecycle_status = :status",
+        ExpressionAttributeNames: {
+          "#lifecycle_status": LIFECYCLE_STATUS_ATTRIBUTE,
+        },
+        ExpressionAttributeValues: { ":status": status },
+        // Deliberately absent: a global secondary index cannot be read
+        // consistently at all, which is why the caller re-reads the table.
+        ExclusiveStartKey: startKey,
+      }),
+    );
+
+    for (const item of page.Items ?? []) {
+      const householdId = item.household_id;
+      const memberSub = item.member_sub;
+      // A projected identifier that is not identifier-shaped is our own defect
+      // as the table's single writer, and composing a key from it is exactly
+      // what must not happen. Skipped rather than thrown on: one unreadable
+      // index entry must not stop the sweep from reaching every other member.
+      if (typeof householdId !== "string" || !isUuidShaped(householdId)) continue;
+      if (typeof memberSub !== "string" || !isUuidShaped(memberSub)) continue;
+      candidates.push({ householdId, memberSub });
+    }
+    startKey = page.LastEvaluatedKey;
+  } while (startKey !== undefined);
+
+  return candidates;
+}
+
 /**
  * The claim must look like a Cognito `sub`, and a household id like the
  * server-generated UUIDv4 it is, BEFORE either becomes half of a key.

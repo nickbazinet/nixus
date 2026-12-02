@@ -685,6 +685,14 @@ jobs:
           # nobody, so a run cannot change membership.
           NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME }}
           NIXUS_HOUSEHOLD_TEST_USER_E_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_E_PASSWORD }}
+          # Story 37.5's grace case (FR-41): a member of a THIRD household whose
+          # MEMBER# row is `grace` with a `grace_ends_at` still in the future.
+          # Also a pre-existing fixture - the lifecycle Lambda is what sets a
+          # `grace` status, and the matrix holds no table access at all, so a run
+          # neither creates nor consumes this state. Its household is deliberately
+          # not H1 or H2: this case probes keys under its own prefix.
+          NIXUS_HOUSEHOLD_TEST_USER_F_USERNAME: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_F_USERNAME }}
+          NIXUS_HOUSEHOLD_TEST_USER_F_PASSWORD: ${{ secrets.NIXUS_HOUSEHOLD_TEST_USER_F_PASSWORD }}
           # The 900-second expiry proof holds the job for a quarter of an hour, so
           # it is opt-in rather than on every deploy. It stays in THIS step: the
           # matrix is pinned as the last step of the job (src/deploy-pipeline.test.ts),

@@ -34,26 +34,62 @@ describe("the runbook names what the template actually declares", () => {
         ),
     );
 
-    expect(alarms.length).toBe(4);
+    // Six from Story 37.5: the four on the API plus the lifecycle's errors and
+    // its dead-letter queue.
+    expect(alarms.length).toBe(6);
     for (const name of alarms) {
       expect(RUNBOOK, `${name} is undocumented`).toContain(name);
     }
   });
 
-  it("names the log group, its retention and the three event names", () => {
+  it("names both log groups, their retention and the five event names", () => {
     expect(RUNBOOK).toContain("/aws/lambda/nixus-household-api");
+    expect(RUNBOOK).toContain("/aws/lambda/nixus-household-lifecycle");
     expect(RUNBOOK).toContain("14-day retention");
     expect(TEMPLATE.resources.HouseholdLogGroup.Properties.RetentionInDays).toBe(
       14,
     );
+    expect(
+      TEMPLATE.resources.HouseholdLifecycleLogGroup.Properties.RetentionInDays,
+    ).toBe(14);
 
     for (const event of [
       "household_request",
       "household_unhandled_error",
       "household_anomaly",
+      // Story 37.5's two, which an operator greps during a lapse incident.
+      "household_lifecycle",
+      "household_lifecycle_sweep",
     ]) {
       expect(RUNBOOK, `${event} is undocumented`).toContain(event);
     }
+  });
+
+  /* Story 37.5, 5: the lifecycle's triggers and its discovery index are what an
+   * operator has to reason about when a grace window never starts, and none of
+   * them is visible from a log line. A renamed schedule, index or queue has to
+   * fail here. */
+  it("documents the lifecycle's triggers, index and dead letter by name", () => {
+    const lifecycle = TEMPLATE.resources.HouseholdLifecycleFunction.Properties;
+    /* eslint-disable @typescript-eslint/no-explicit-any */
+    const events = lifecycle.Events as Record<string, any>;
+    /* eslint-enable @typescript-eslint/no-explicit-any */
+
+    expect(RUNBOOK).toContain("nixus-household-lifecycle");
+    expect(RUNBOOK).toContain(String(events.DailySweep.Properties.Schedule));
+    expect(RUNBOOK).toContain("entitlement.changed");
+    expect(RUNBOOK).toContain(
+      String(
+        TEMPLATE.resources.HouseholdTable.Properties
+          .GlobalSecondaryIndexes[0].IndexName,
+      ),
+    );
+    expect(RUNBOOK).toContain("LifecycleDeadLetterQueueUrl");
+    // The retry bound, so "it is on the DLQ already" is checkable against the
+    // template rather than remembered.
+    expect(RUNBOOK).toContain(
+      `${String(lifecycle.EventInvokeConfig.MaximumRetryAttempts)} retries`,
+    );
   });
 
   /* An anomaly name is what an operator greps for; a name added without a line in

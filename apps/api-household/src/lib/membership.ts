@@ -1,5 +1,6 @@
 import {
   HOUSEHOLD_DEFAULT_MAX_MEMBERS,
+  HOUSEHOLD_GRACE_DAYS,
   HOUSEHOLD_INVITE_TTL_DAYS,
   HOUSEHOLD_MAX_PENDING_INVITES,
   type Household,
@@ -27,6 +28,7 @@ import {
 } from "./records.ts";
 import {
   EXPIRES_AT_ATTRIBUTE,
+  LIFECYCLE_STATUS_ATTRIBUTE,
   OBJECTS_CLEANED_ATTRIBUTE,
   VERSION_ATTRIBUTE,
   getItem,
@@ -300,8 +302,29 @@ export const HOUSEHOLD_EVENT_ACTIONS = [
    * tombstone cannot disagree about why somebody is gone.
    */
   "member_removed",
+  /**
+   * Story 37.5, HD-9. The lifecycle moved a member into or out of the 7-day
+   * read-only grace window, with no client involved. They carry the member as
+   * `subject_sub` and `LIFECYCLE_ACTOR_SUB` as the actor, and no `reason`: the
+   * only thing that starts or ends grace is the entitlement authority's answer,
+   * so a reason member could only ever hold one value.
+   */
+  "member_grace_started",
+  "member_grace_ended",
 ] as const;
 export type HouseholdEventAction = (typeof HOUSEHOLD_EVENT_ACTIONS)[number];
+
+/**
+ * The actor recorded on an `EVENT#` nobody performed (Story 37.5).
+ *
+ * Deliberately NOT sub-shaped: grace and lapse-removal are decided by the
+ * entitlement authority and applied by a scheduled Lambda, so putting a member's
+ * own sub in the actor position would record the lapsed member as having removed
+ * themselves - which is `left`, a different fact with a different meaning for
+ * FR-39's one-time note. `isUuidShaped` refuses this value everywhere a sub is
+ * used as half of a key, so it cannot become one by accident.
+ */
+export const LIFECYCLE_ACTOR_SUB = "system:lifecycle";
 
 export function newMetaRecord(args: {
   readonly householdId: string;
@@ -334,6 +357,10 @@ export function newMemberRecord(args: {
     display_name: args.displayName,
     status: "active",
     joined_at: args.instant.iso,
+    // Puts the row in the lifecycle's discovery index from the moment it exists
+    // (Story 37.5): a member whose entitlement is never re-read is a member whose
+    // lapse nobody notices.
+    [LIFECYCLE_STATUS_ATTRIBUTE]: "active",
     // Written as explicit nulls rather than omitted: the reader treats absent and
     // null alike, and a stored null says "this member has no grace window" out
     // loud in a record an operator reads during a lapse incident.
@@ -416,7 +443,8 @@ export function removedMemberUpdate(args: {
 } {
   return {
     UpdateExpression:
-      "SET #status = :removed, removed_at = :at, removal_reason = :reason, grace_ends_at = :none",
+      "SET #status = :removed, removed_at = :at, removal_reason = :reason, grace_ends_at = :none, " +
+      `${LIFECYCLE_STATUS_ATTRIBUTE} = :removed`,
     ConditionExpression: "#status = :expected AND household_id = :household_id",
     ExpressionAttributeNames: { "#status": "status" },
     ExpressionAttributeValues: {
@@ -428,6 +456,59 @@ export function removedMemberUpdate(args: {
       ":household_id": args.householdId,
     },
   };
+}
+
+/**
+ * The 7-day grace window opening or closing (FR-41, FR-42, HD-9).
+ *
+ * One builder for both directions, because they are the same write with the
+ * deadline set or cleared, and because the two have to stay exact mirrors: a
+ * member restored to `active` while still carrying a `grace_ends_at` is somebody
+ * every surface renders as "in grace until…" and whom 36.5's `/credentials`
+ * refuses outright once that date passes.
+ *
+ * It also moves `lifecycle_status`, which is what keeps the discovery index and
+ * the member's real status from drifting - they are set by the same expression,
+ * in the same conditional write, or neither is.
+ *
+ * The condition pins the status this run READ plus the household, exactly as the
+ * tombstone's does. That is the whole of this story's idempotence: a re-delivered
+ * `entitlement.changed` event finds the member already in the target status, the
+ * condition fails, and the re-read that follows says the transition is done - so
+ * no second `EVENT#` and no second deadline are written.
+ */
+export function graceTransitionUpdate(args: {
+  readonly to: "grace" | "active";
+  readonly instant: RequestInstant;
+  readonly graceEndsAt: string | null;
+  readonly expectedStatus: MemberStatus;
+  readonly householdId: string;
+}): {
+  readonly UpdateExpression: string;
+  readonly ConditionExpression: string;
+  readonly ExpressionAttributeNames: Record<string, string>;
+  readonly ExpressionAttributeValues: Record<string, unknown>;
+} {
+  return {
+    UpdateExpression:
+      `SET #status = :to, grace_ends_at = :ends, ${LIFECYCLE_STATUS_ATTRIBUTE} = :to`,
+    ConditionExpression: "#status = :expected AND household_id = :household_id",
+    ExpressionAttributeNames: { "#status": "status" },
+    ExpressionAttributeValues: {
+      ":to": args.to,
+      // `null` when grace ENDS: a restored member has no deadline at all.
+      ":ends": args.graceEndsAt,
+      ":expected": args.expectedStatus,
+      ":household_id": args.householdId,
+    },
+  };
+}
+
+/** FR-41's 7 days, from the contract, as the deadline a grace window carries. */
+export function graceEndsAt(instant: RequestInstant): string {
+  return new Date(
+    instant.epochMs + HOUSEHOLD_GRACE_DAYS * 24 * 60 * 60 * 1000,
+  ).toISOString();
 }
 
 /**
@@ -449,6 +530,10 @@ export function removedMemberUpdate(args: {
  * Conditioned on the row being a `removed` tombstone of this household: a marker
  * on a LIVE member's row would claim their published projection had been
  * deleted, which is the one thing it must never say.
+ *
+ * It also REMOVES `lifecycle_status`, which takes the row out of the lifecycle's
+ * discovery index for good (Story 37.5): a proven cleanup is the one state in
+ * which nothing is ever owed again.
  */
 export function memberObjectsCleanedUpdate(args: {
   readonly instant: RequestInstant;
@@ -460,7 +545,7 @@ export function memberObjectsCleanedUpdate(args: {
   readonly ExpressionAttributeValues: Record<string, unknown>;
 } {
   return {
-    UpdateExpression: `SET ${OBJECTS_CLEANED_ATTRIBUTE} = :at`,
+    UpdateExpression: `SET ${OBJECTS_CLEANED_ATTRIBUTE} = :at REMOVE ${LIFECYCLE_STATUS_ATTRIBUTE}`,
     ConditionExpression: "#status = :removed AND household_id = :household_id",
     ExpressionAttributeNames: { "#status": "status" },
     ExpressionAttributeValues: {

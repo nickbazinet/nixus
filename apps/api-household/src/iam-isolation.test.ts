@@ -33,7 +33,10 @@ const TEMPLATE = loadTemplate("apps/api-household/template.yaml");
 
 const FUNCTION_ROLE = "HouseholdApiFunctionRole";
 const MEMBER_ROLE = "HouseholdMemberRole";
+const LIFECYCLE_ROLE = "HouseholdLifecycleFunctionRole";
 const HOUSEHOLD_TABLE = "HouseholdTable";
+/** Story 37.5's discovery index, named once here and once in the template. */
+const LIFECYCLE_INDEX_NAME = "member-lifecycle-index";
 
 const SRC_ROOT = fileURLToPath(new URL("./", import.meta.url));
 
@@ -376,12 +379,214 @@ describe("no role in the stack falls outside the bootstrap's grant", () => {
   /* HD-3's outer bound. The role never names a household: every statement is
    * conditioned on `${aws:PrincipalTag/household_id}`, which only the broker can
    * set, so a session policy bug alone cannot widen access past this document. */
-  it("declares exactly the broker's role beside the function role", () => {
+  it("declares exactly the three roles this stack has a principal for", () => {
     expect(
       resourcesOfType(TEMPLATE, "AWS::IAM::Role")
         .map(([name]) => name)
         .sort(),
-    ).toEqual([FUNCTION_ROLE, MEMBER_ROLE]);
+    ).toEqual([FUNCTION_ROLE, LIFECYCLE_ROLE, MEMBER_ROLE].sort());
+  });
+});
+
+/*
+ * The lapse lifecycle's role (Story 37.5, HD-9).
+ *
+ * It is a SEPARATE role from the API function's, and the point of asserting it
+ * separately is that it must be SMALLER. The lifecycle has no caller to
+ * authenticate, no invitee to resolve and no credential to mint, so every grant
+ * that exists for those is absent here - and the one thing it holds that the API
+ * role does not is a query on the discovery index.
+ */
+describe("the lifecycle role is smaller than the API role (HD-9)", () => {
+  it("exists, so this guard is not vacuous", () => {
+    expect(TEMPLATE.resources).toHaveProperty(LIFECYCLE_ROLE);
+    expect(TEMPLATE.resources).toHaveProperty("HouseholdLifecycleFunction");
+  });
+
+  /* No sts:, so it can mint no session and reach no household object as a
+   * member; no cognito-idp:, so it can read no address; no ssm:/kms:, so it
+   * cannot read the invite HMAC key. The lifecycle needs none of them, and a
+   * scheduled function that holds them is a scheduled function that can be
+   * turned into the broker. */
+  it("holds permissions on exactly the services the sweep has a caller for", () => {
+    const services = actionsOf(TEMPLATE, LIFECYCLE_ROLE).map(
+      (action) => action.split(":")[0],
+    );
+
+    expect([...new Set(services)].sort()).toEqual([
+      "dynamodb",
+      "logs",
+      "s3",
+      "sqs",
+    ]);
+    for (const forbidden of [
+      "sts:AssumeRole",
+      "sts:TagSession",
+      "cognito-idp:AdminGetUser",
+      "ssm:GetParameter",
+      "kms:Decrypt",
+      // The owner pin is the API function's single write. The lifecycle writes
+      // NO object at all - it only deletes a removed member's own two
+      // namespaces.
+      "s3:PutObject",
+      "s3:GetObject",
+    ]) {
+      expect(
+        actionsOf(TEMPLATE, LIFECYCLE_ROLE),
+        `must not grant ${forbidden}`,
+      ).not.toContain(forbidden);
+    }
+  });
+
+  /* The index EXISTS so that no enumeration primitive is needed: a Scan over the
+   * table is the alternative access pattern for "every member who owes work",
+   * and it is granted nowhere, on the table or on the index. */
+  it("queries the discovery index and never scans anything", () => {
+    const dynamo = actionsOf(TEMPLATE, LIFECYCLE_ROLE)
+      .filter((action) => action.startsWith("dynamodb:"))
+      .sort();
+
+    expect(dynamo).toContain("dynamodb:Query");
+    expect(dynamo).toContain("dynamodb:TransactWriteItems");
+    for (const forbidden of [
+      "dynamodb:Scan",
+      "dynamodb:DeleteTable",
+      "dynamodb:BatchWriteItem",
+      "dynamodb:UpdateTable",
+    ]) {
+      expect(dynamo, `must not grant ${forbidden}`).not.toContain(forbidden);
+    }
+
+    const index = statementsOf(TEMPLATE, LIFECYCLE_ROLE).find(
+      (statement) => statement.Sid === "QueryTheLifecycleDiscoveryIndexOnly",
+    );
+    expect(index?.Action).toEqual(["dynamodb:Query"]);
+    expect(index?.Resource).toEqual({
+      __cfn: "Sub",
+      value: `\${${HOUSEHOLD_TABLE}.Arn}/index/${LIFECYCLE_INDEX_NAME}`,
+    });
+    // The index resource is ONE index, and it is the one the table declares.
+    expect(
+      TEMPLATE.resources[HOUSEHOLD_TABLE].Properties.GlobalSecondaryIndexes,
+    ).toHaveLength(1);
+  });
+
+  /* The lifecycle reads no invite, so the namespace that indexes invites by
+   * hashed email is not in its bound at all - unlike the API role's. */
+  it("bounds the partition key to the two namespaces, never INVITEE#", () => {
+    const bounded = statementsOf(TEMPLATE, LIFECYCLE_ROLE).filter(
+      (statement) =>
+        JSON.stringify(statement.Resource) === `"${HOUSEHOLD_TABLE}.Arn"` ||
+        JSON.stringify(statement.Resource).includes(
+          `{"__cfn":"GetAtt","value":"${HOUSEHOLD_TABLE}.Arn"}`,
+        ),
+    );
+
+    expect(bounded.length).toBeGreaterThan(1);
+    for (const statement of bounded) {
+      expect(
+        statement.Condition?.["ForAllValues:StringLike"]?.[
+          "dynamodb:LeadingKeys"
+        ],
+        statement.Sid,
+      ).toEqual(["HOUSEHOLD#*", "USER#*"]);
+    }
+  });
+
+  /* The same destructive grant as the API role's, with the same two patterns:
+   * a lapse removal deletes the departing member's own projection and inbox and
+   * nothing else, so FR-40's shared history is unreachable from here too. */
+  it("deletes only a removed member's own two namespaces", () => {
+    const s3 = statementsOf(TEMPLATE, LIFECYCLE_ROLE).filter((statement) =>
+      JSON.stringify(statement.Action).includes("s3:"),
+    );
+
+    expect(s3.map((statement) => statement.Sid)).toEqual([
+      "DeleteARemovedMembersOwnProjectionAndInboxOnly",
+      "ListOnlyThePerMemberNamespacesBeingCleanedUp",
+    ]);
+    expect(s3[0]?.Action).toEqual(["s3:DeleteObject"]);
+
+    const resources = JSON.stringify(s3[0]?.Resource);
+    for (const forbidden of [
+      "/log/",
+      "/snap/",
+      "/blob/",
+      "/head/",
+      "/acks/",
+      "/roster",
+      "/owner",
+    ]) {
+      expect(resources, `delete reaches ${forbidden}`).not.toContain(forbidden);
+    }
+    for (const pattern of JSON.parse(resources) as unknown[]) {
+      expect(JSON.stringify(pattern)).toMatch(/\/(members|inbox)\/\*/);
+    }
+    expect(s3[1]?.Condition?.StringLike?.["s3:prefix"]).toEqual([
+      "hh/*/members/*",
+      "hh/*/inbox/*",
+    ]);
+    expect(JSON.stringify(s3[1]?.Condition)).not.toContain("IfExists");
+  });
+
+  /* The DLQ is written BY THIS ROLE when a delivery exhausts its retries, so
+   * the grant lives here - on one queue, with one action. */
+  it("sends only to its own dead-letter queue", () => {
+    const sqs = statementsOf(TEMPLATE, LIFECYCLE_ROLE).filter((statement) =>
+      JSON.stringify(statement.Action).includes("sqs:"),
+    );
+
+    expect(sqs).toHaveLength(1);
+    expect(sqs[0]?.Action).toEqual(["sqs:SendMessage"]);
+    expect(sqs[0]?.Resource).toEqual(
+      getAtt("HouseholdLifecycleDeadLetterQueue.Arn"),
+    );
+  });
+
+  it("writes to its own log group and attaches no managed policy", () => {
+    expect(
+      TEMPLATE.resources[LIFECYCLE_ROLE].Properties.ManagedPolicyArns,
+    ).toBeUndefined();
+
+    const logs = actionsOf(TEMPLATE, LIFECYCLE_ROLE)
+      .filter((action) => action.startsWith("logs:"))
+      .sort();
+    expect(logs).toEqual(["logs:CreateLogStream", "logs:PutLogEvents"]);
+    expect(JSON.stringify(statementsOf(TEMPLATE, LIFECYCLE_ROLE))).toContain(
+      "HouseholdLifecycleLogGroup.Arn",
+    );
+  });
+
+  it("gives every statement a Sid, a scoped resource and no wildcard action", () => {
+    for (const statement of statementsOf(TEMPLATE, LIFECYCLE_ROLE)) {
+      expect(statement.Sid, JSON.stringify(statement.Action)).toBeDefined();
+      expect(statement.Resource, statement.Sid).not.toBe("*");
+      for (const action of Array.isArray(statement.Action)
+        ? statement.Action
+        : [statement.Action]) {
+        expect(action, `grants ${action}`).not.toMatch(/\*/);
+      }
+    }
+  });
+
+  it("lets only the Lambda service assume it", () => {
+    const trust =
+      TEMPLATE.resources[LIFECYCLE_ROLE].Properties.AssumeRolePolicyDocument
+        .Statement;
+
+    expect(trust).toHaveLength(1);
+    expect(trust[0].Principal).toEqual({ Service: "lambda.amazonaws.com" });
+    expect(trust[0].Action).toBe("sts:AssumeRole");
+  });
+
+  /* The member role trusts the API function's role ALONE. A second Lambda in the
+   * stack is exactly the way that could quietly become two principals. */
+  it("is not a principal of the member role", () => {
+    expect(
+      JSON.stringify(
+        TEMPLATE.resources[MEMBER_ROLE].Properties.AssumeRolePolicyDocument,
+      ),
+    ).not.toContain(LIFECYCLE_ROLE);
   });
 });
 

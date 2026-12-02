@@ -5,6 +5,10 @@ import {
 } from "@nixus/shared";
 
 import { ME_ROUTE, ROUTE_KEYS } from "./functions/api.ts";
+import {
+  BILLING_EVENT_DETAIL_TYPE,
+  BILLING_EVENT_SOURCE,
+} from "./functions/lifecycle.ts";
 import { INVITE_ID_PATH_PARAMETER } from "./handlers/invites.ts";
 import { MEMBER_SUB_PATH_PARAMETER } from "./handlers/members.ts";
 import {
@@ -265,8 +269,10 @@ describe("the edge and the authorizer", () => {
       expect(event.Properties.RestApiId).toEqual(ref("HouseholdApi"));
     }
 
+    // TWO functions from Story 37.5 on: the API, and the lapse lifecycle, which
+    // serves no route at all (asserted below).
     expect(resourcesOfType(TEMPLATE, "AWS::Serverless::Function")).toHaveLength(
-      1,
+      2,
     );
     expect(resourcesOfType(TEMPLATE, "AWS::Lambda::Function")).toEqual([]);
     expect(resourcesOfType(TEMPLATE, "AWS::Lambda::Url")).toEqual([]);
@@ -430,6 +436,9 @@ describe("HD-5 household storage", () => {
     expect(table.Properties.AttributeDefinitions).toEqual([
       { AttributeName: "pk", AttributeType: "S" },
       { AttributeName: "sk", AttributeType: "S" },
+      // Story 37.5's sparse index key. Declared even though only SOME items
+      // carry it, which is what makes the index sparse.
+      { AttributeName: "lifecycle_status", AttributeType: "S" },
     ]);
   });
 
@@ -456,11 +465,39 @@ describe("HD-5 household storage", () => {
     });
   });
 
-  /* An index over membership would be a second, eventually consistent copy of who
-   * belongs to which household - and every access path here is a key lookup or a
-   * query of one household's partition. */
-  it("declares no global secondary index", () => {
-    expect(table.Properties).not.toHaveProperty("GlobalSecondaryIndexes");
+  /* ONE index, added by Story 37.5, and deliberately NOT an index over
+   * membership: `lifecycle_status` is on a MEMBER# row exactly while that row
+   * owes the lifecycle work, so this is a sparse WORK QUEUE the daily sweep
+   * reads instead of scanning the table (the lifecycle role grants no Scan).
+   *
+   * It projects the two IDENTIFIERS and nothing else. An index is a second copy
+   * of whatever it projects, so a display name, a household name or a grace
+   * deadline in here would be membership data duplicated into an eventually
+   * consistent store (NFR-5). */
+  it("declares one sparse discovery index projecting no personal data", () => {
+    const indexes = table.Properties.GlobalSecondaryIndexes as {
+      IndexName: string;
+      KeySchema: { AttributeName: string; KeyType: string }[];
+      Projection: { ProjectionType: string; NonKeyAttributes: string[] };
+    }[];
+
+    expect(indexes).toHaveLength(1);
+    expect(indexes[0]!.IndexName).toBe("member-lifecycle-index");
+    expect(indexes[0]!.KeySchema).toEqual([
+      { AttributeName: "lifecycle_status", KeyType: "HASH" },
+      { AttributeName: "sk", KeyType: "RANGE" },
+    ]);
+    expect(indexes[0]!.Projection.ProjectionType).toBe("INCLUDE");
+    expect(indexes[0]!.Projection.NonKeyAttributes.sort()).toEqual([
+      "household_id",
+      "member_sub",
+    ]);
+    for (const forbidden of ["display_name", "name", "grace_ends_at"]) {
+      expect(
+        indexes[0]!.Projection.NonKeyAttributes,
+        `projects ${forbidden}`,
+      ).not.toContain(forbidden);
+    }
   });
 
   it("names the table under the stack's own prefix", () => {
@@ -488,8 +525,12 @@ describe("the Lambda", () => {
     expect(MAKEFILE).toContain("exports no handler");
     expect(MAKEFILE).toContain("exports no dispatcher");
 
+    // Exactly TWO entry points, one per function, each built the same way: a
+    // third would be a Lambda the template does not declare.
     const entryPoints = [...MAKEFILE.matchAll(/src\/functions\/\S+\.ts/g)];
-    expect(new Set(entryPoints.map((match) => match[0])).size).toBe(1);
+    expect(new Set(entryPoints.map((match) => match[0]))).toEqual(
+      new Set(["src/functions/api.ts", "src/functions/lifecycle.ts"]),
+    );
   });
 
   it("reserves function-level concurrency with a floor of one", () => {
@@ -596,7 +637,16 @@ describe("cost and error controls", () => {
 
     expect(
       alarms.map(([, alarm]) => alarm.Properties.MetricName).sort(),
-    ).toEqual(["4XXError", "5XXError", "Errors", "Throttles"]);
+    ).toEqual([
+      "4XXError",
+      "5XXError",
+      "ApproximateNumberOfMessagesVisible",
+      // One per function: the API's and - from Story 37.5 - the lifecycle's,
+      // which fails DELIBERATELY so EventBridge retries it.
+      "Errors",
+      "Errors",
+      "Throttles",
+    ]);
 
     for (const [name, alarm] of alarms) {
       expect(alarm.Properties.TreatMissingData, name).toBe("notBreaching");
@@ -640,6 +690,10 @@ describe("cost and error controls", () => {
       "AWS Lambda",
       "Amazon API Gateway",
       "Amazon DynamoDB",
+      // Story 37.5: the lifecycle's two triggers are billed per event and its
+      // dead letter per request, so the ceiling has to cover both.
+      "Amazon EventBridge",
+      "Amazon Simple Queue Service",
     ]);
     expect(budget.CostFilters.Service).not.toContain("Amazon Simple Storage Service");
 
@@ -669,6 +723,8 @@ describe("outputs and committed config", () => {
       "HouseholdMemberRoleArn",
       "HouseholdTableArn",
       "HouseholdTableName",
+      "LifecycleDeadLetterQueueUrl",
+      "LifecycleFunctionName",
     ]);
 
     expect(TEMPLATE.outputs.ApiEndpoint.Value).toEqual({
@@ -715,5 +771,142 @@ describe("outputs and committed config", () => {
     ]);
     expect(JSON.stringify(scripts)).not.toContain("sam deploy");
     expect(JSON.stringify(scripts)).not.toContain("aws ");
+  });
+});
+
+/*
+ * Story 37.5 - the lapse lifecycle, which is infrastructure almost entirely:
+ * two triggers, a retry bound, a dead-letter queue and a schedule. None of it is
+ * reachable from a unit test, and a rule whose pattern does not match what the
+ * handler dispatches on, or a schedule that silently stopped being declared,
+ * fails nowhere else.
+ */
+describe("the lapse lifecycle function (HD-9)", () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const lifecycle = () => props("HouseholdLifecycleFunction");
+  const lifecycleEvents = () =>
+    lifecycle().Events as Record<string, { Type: string; Properties: any }>;
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+
+  it("builds its own entry point and runs as its own role", () => {
+    expect(
+      TEMPLATE.resources.HouseholdLifecycleFunction.Metadata.BuildMethod,
+    ).toBe("makefile");
+    expect(lifecycle().Handler).toBe("lifecycle.handler");
+    expect(lifecycle().Role).toEqual(
+      getAtt("HouseholdLifecycleFunctionRole.Arn"),
+    );
+    expect(MAKEFILE).toContain("build-HouseholdLifecycleFunction");
+    expect(MAKEFILE).toContain(
+      "LIFECYCLE_ENTRY_POINT := src/functions/lifecycle.ts",
+    );
+  });
+
+  /* THE assertion that no client can reach it. The API's authorizer is the gate
+   * on every household route; a lifecycle function with an Api event would be a
+   * route that removes members, reachable from the internet. */
+  it("serves no HTTP route at all", () => {
+    for (const [name, event] of Object.entries(lifecycleEvents())) {
+      expect(event.Type, `${name} is an HTTP trigger`).not.toBe("Api");
+      expect(event.Properties).not.toHaveProperty("RestApiId");
+      expect(event.Properties).not.toHaveProperty("Path");
+    }
+    expect(resourcesOfType(TEMPLATE, "AWS::Serverless::HttpApi")).toEqual([]);
+    expect(lifecycle()).not.toHaveProperty("FunctionUrlConfig");
+  });
+
+  /* Story 37.4's announcement, on the DEFAULT bus and matched by source AND
+   * detail-type - the two values src/functions/lifecycle.ts dispatches on. A
+   * pattern wider than this delivers events the handler can only acknowledge as
+   * unrecognised; narrower, and a lapse never starts. */
+  it("consumes nixus.billing/entitlement.changed and declares no bus of its own", () => {
+    const rule = lifecycleEvents().EntitlementChanged!;
+
+    expect(rule.Type).toBe("EventBridgeRule");
+    expect(rule.Properties.Pattern).toEqual({
+      source: [BILLING_EVENT_SOURCE],
+      "detail-type": [BILLING_EVENT_DETAIL_TYPE],
+    });
+    // No EventBusName: the default bus is where billing puts it (Story 37.4),
+    // and a bus declared here would be a bus nothing publishes to.
+    expect(rule.Properties).not.toHaveProperty("EventBusName");
+    expect(resourcesOfType(TEMPLATE, "AWS::Events::EventBus")).toEqual([]);
+  });
+
+  /* HD-9's missed-event safety net. Daily, because a dropped announcement must
+   * not need a human to notice it (Story 37.4: emitting is best-effort). */
+  it("runs a daily sweep on a cron schedule", () => {
+    const schedule = lifecycleEvents().DailySweep!;
+
+    expect(schedule.Type).toBe("Schedule");
+    expect(String(schedule.Properties.Schedule)).toMatch(/^cron\(/);
+    // Once a DAY: a `rate(...)` or an hourly cron would re-read every member's
+    // entitlement far more often than a 7-day window needs.
+    expect(schedule.Properties.Schedule).toBe("cron(15 3 * * ? *)");
+    expect(typeof schedule.Properties.Description).toBe("string");
+  });
+
+  /* The retry and the DLQ are the recovery path for an evaluation that fails,
+   * and the handler throws deliberately to use them. The bound is short because
+   * the daily sweep is the real safety net: an event that cannot be applied
+   * belongs where an operator sees it, not in a 24-hour retry loop. */
+  it("bounds its retries and dead-letters what never succeeds", () => {
+    expect(lifecycle().DeadLetterQueue).toEqual({
+      Type: "SQS",
+      TargetArn: getAtt("HouseholdLifecycleDeadLetterQueue.Arn"),
+    });
+    expect(lifecycle().EventInvokeConfig.MaximumRetryAttempts).toBe(2);
+    expect(
+      lifecycle().EventInvokeConfig.MaximumEventAgeInSeconds,
+    ).toBeLessThanOrEqual(21600);
+
+    const queue = props("HouseholdLifecycleDeadLetterQueue");
+    // A message body is an EventBridge event carrying a `sub`.
+    expect(queue.SqsManagedSseEnabled).toBe(true);
+    // 14 days: a weekend incident is still inspectable on Monday.
+    expect(queue.MessageRetentionPeriod).toBe(1209600);
+    expect(resourcesOfType(TEMPLATE, "AWS::SQS::Queue")).toHaveLength(1);
+  });
+
+  it("alarms on its own errors and on anything reaching the queue", () => {
+    expect(props("HouseholdLifecycleErrorAlarm").Dimensions).toEqual([
+      { Name: "FunctionName", Value: ref("HouseholdLifecycleFunction") },
+    ]);
+    expect(props("HouseholdLifecycleDeadLetterAlarm").Dimensions).toEqual([
+      {
+        Name: "QueueName",
+        Value: getAtt("HouseholdLifecycleDeadLetterQueue.QueueName"),
+      },
+    ]);
+    // A single message has no benign reading, unlike a single error.
+    expect(props("HouseholdLifecycleDeadLetterAlarm").Threshold).toBe(1);
+  });
+
+  /* Bounded in both directions, as the API function is: the sweep cannot starve
+   * membership reads, and a storm of entitlement changes cannot run away with
+   * the account's shared pool. */
+  it("reserves its own concurrency and takes a sweep-sized timeout", () => {
+    expect(lifecycle().ReservedConcurrentExecutions).toBe(2);
+    expect(lifecycle().Timeout).toBeGreaterThan(29);
+    expect(lifecycle().LoggingConfig.LogGroup).toEqual(
+      ref("HouseholdLifecycleLogGroup"),
+    );
+    expect(props("HouseholdLifecycleLogGroup").RetentionInDays).toBe(14);
+  });
+
+  /* It reads the table, billing's entitlement record and the bucket name, and
+   * NOTHING ELSE: no invite HMAC parameter name, no user pool, no member role -
+   * every one of which its role is also denied. */
+  it("passes only the names the sweep reads", () => {
+    const env = lifecycle().Environment.Variables as Record<string, unknown>;
+
+    expect(Object.keys(env).sort()).toEqual([
+      "BILLING_TABLE_NAME",
+      "DEPLOYMENT_REVISION",
+      "HOUSEHOLD_OBJECT_BUCKET",
+      "HOUSEHOLD_TABLE_NAME",
+    ]);
+    expect(env.HOUSEHOLD_TABLE_NAME).toEqual(ref("HouseholdTable"));
+    expect(env.BILLING_TABLE_NAME).toEqual(ref("BillingTableName"));
   });
 });

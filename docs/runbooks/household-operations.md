@@ -409,6 +409,7 @@ credentials in the production pool):
 | `NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME` / `..._C_PASSWORD` | member of a different household, H2 |
 | `NIXUS_HOUSEHOLD_TEST_USER_D_USERNAME` / `..._D_PASSWORD` | in no household at all |
 | `NIXUS_HOUSEHOLD_TEST_USER_E_USERNAME` / `..._E_PASSWORD` | a **removed** member of H1 — their `MEMBER#` row is a `removed` tombstone and their `USER#/MEMBERSHIP` pointer is gone (Story 37.1) |
+| `NIXUS_HOUSEHOLD_TEST_USER_F_USERNAME` / `..._F_PASSWORD` | a member of a third household H3 whose `MEMBER#` row is **`grace`** with a `grace_ends_at` still in the future (Story 37.5). H3 rather than H1, because this case probes keys under its own prefix |
 
 One optional repository **variable**, not a secret, because it holds no
 credential: `HOUSEHOLD_MATRIX_WAIT_FOR_EXPIRY=true` also runs the 900-second
@@ -416,8 +417,10 @@ expiry proof, which holds the deploy job for a quarter of an hour. Leave it
 unset for ordinary deploys; set it when the credential duration, the member role
 or the session policy has changed.
 
-The two households and the four memberships are **pre-existing fixtures**: the
-script forms no household, sends no invite and removes nobody, so a run cannot
+The three households and the memberships are **pre-existing fixtures**: the
+script forms no household, sends no invite, removes nobody and sets nobody's
+status — a `grace` status is the lifecycle Lambda's to write (5) and the matrix
+holds no table access at all. So a run cannot
 change membership. It writes only run-tagged keys inside each household's own
 prefix.
 
@@ -448,11 +451,112 @@ aws cloudformation describe-stacks --stack-name nixus-household \
   offline.
 - **The skip message.** The accounts are not wired; the gate is not met.
 
-## 5. Lapse, grace and removal — **TO BE WRITTEN (Story 37.5)**
+## 5. Lapse, grace and removal (Story 37.5)
+
+This is the one part of the stack that acts with **no client involved** (FR-41,
+FR-42, HD-9). A member whose plan stops including `household_net_worth` gets a
+7-day read-only grace window; if the capability does not come back, the server
+removes them. The lapsed user never has to open the app, and their partner is
+never punished for it.
+
+### What runs it
+
+| Thing | What it is |
+|---|---|
+| `nixus-household-lifecycle` | The second Lambda. No route, no authorizer, no caller. |
+| `nixus.billing` / `entitlement.changed` | Story 37.4's best-effort announcement on the **default** EventBridge bus. Names a `sub`. |
+| `cron(15 3 * * ? *)` | The daily sweep — HD-9's missed-event safety net. |
+| `member-lifecycle-index` | A **sparse** GSI over `lifecycle_status`: the member rows that still owe the lifecycle work. It is how the sweep finds members without a table Scan (which is granted nowhere). |
+| `nixus-household-lifecycle-dlq` | Where a delivery that exhausted 2 retries lands. |
+
+### The two facts that explain every incident here
+
+1. **The event is a trigger, not data.** The lifecycle reads the `sub` and
+   ignores the payload's `capabilities` and `version`; the answer always comes
+   from a strongly-consistent read of billing's own `ENTITLEMENT` record. So an
+   out-of-order delivery, a duplicate delivery and a **dropped** delivery are all
+   harmless — the worst case is latency, bounded by the next sweep.
+2. **Every step is idempotent.** The member row's update pins the status the run
+   read, so a re-delivery is cancelled and writes no second `EVENT#`. That is why
+   a DLQ message can always be replayed, and why a failed sweep is simply
+   re-driven in full.
+
+### The state machine
+
+| From | The entitlement says | Result |
+|---|---|---|
+| `active` | capability gone | `grace`, `grace_ends_at = now + 7 d`, `EVENT# member_grace_started` |
+| `grace` | capability back | `active`, deadline cleared, `EVENT# member_grace_ended`. **No data step.** |
+| `grace` | still gone, deadline passed | removed with `reason: lapsed`, through the same removal path as `/leave` — one transaction, then their own `members/<sub>/` and `inbox/<sub>/` objects. Last live member out ⇒ `META.status = archived` (FR-40). |
+| `grace` | capability back, deadline already passed | `active`. The **lapse** is the reason for a removal, never the date: a member who has paid is not removed. |
+| `removed`, cleanup unproven, tombstone older than 900 s | — | their two namespaces are re-deleted and the tombstone is marked `objects_cleaned`. Their brokered session could rewrite those objects for up to 900 s after the removal, so this is the only thing that empties them for good. |
+
+The household's `log/`, `snap/`, `blob/`, `head/`, `roster`, `acks/` and `owner`
+are **never** deleted by any of it, and no IAM resource in either role can reach
+them.
+
+### Reading one run
+
+```bash
+set -euo pipefail
+
+# The last sweep, as counts only - no subs, no households.
+aws logs filter-log-events \
+  --log-group-name /aws/lambda/nixus-household-lifecycle \
+  --region us-east-1 \
+  --filter-pattern '{ $.event = "household_lifecycle_sweep" }' \
+  --start-time "$(( ($(date +%s) - 172800) * 1000 ))" \
+  --query 'events[].message' --output text
+```
+
+A healthy sweep finds candidates and changes nothing: `grace_started`,
+`grace_ended`, `removed` and `failed` are all `0` most days. `failed > 0` means
+the handler also **failed the invocation** on purpose, so the whole sweep is
+being re-driven — look at the DLQ next.
+
+```bash
+set -euo pipefail
+
+# Is anything dead-lettered? Every message here is replayable.
+aws sqs get-queue-attributes \
+  --queue-url "$(aws cloudformation describe-stacks --stack-name nixus-household \
+    --region us-east-1 \
+    --query 'Stacks[0].Outputs[?OutputKey==`LifecycleDeadLetterQueueUrl`].OutputValue' \
+    --output text)" \
+  --attribute-names ApproximateNumberOfMessages \
+  --region us-east-1
+```
+
+### If a grace window never started
+
+Work down this list; each step rules out one layer.
+
+1. Did billing announce it? `Nixus/Billing` has no `EntitlementAnnounceFailure`
+   datapoint when the emit succeeded (Story 37.4). If it failed, nothing is
+   broken here — the next sweep catches it.
+2. Did the rule deliver? A `household_anomaly` line with
+   `lifecycle_event_unrecognized` means the rule's pattern and the handler's
+   dispatch disagree; the handler acknowledges such a delivery rather than
+   retrying it, so this line is the only trace.
+3. Did the sweep see the member? A member row missing `lifecycle_status` is
+   invisible to the discovery index. The writers in `src/lib/membership.ts`
+   maintain it on the row itself, so this can only happen to a row written
+   before Story 37.5 shipped — see the OWNER ACTION in the ledger.
+4. `lifecycle_member_unreadable` means the index named a member the household
+   does not have, or a `grace` row carried no deadline. The lifecycle takes the
+   safe branch (nothing, or re-opening the 7-day window) and removes nobody.
+
+### What you never do by hand
+
+Do not edit a member's `status`, `grace_ends_at` or `lifecycle_status` in the
+table. Every transition is a conditional transaction that also bumps
+`META.version` and writes an `EVENT#`; a hand-edited row has no audit entry, and
+the next transaction's guard will cancel against it. To re-drive the lifecycle,
+replay the DLQ message or wait for the daily sweep — both are idempotent.
 
 ## 6. Alarm response (Story 36.3)
 
-Four alarms, all on `nixus-household-alerts` (the `AlertTopicArn` output), all
+Six alarms, all on `nixus-household-alerts` (the `AlertTopicArn` output), all
 `TreatMissingData: notBreaching`. None of them stops traffic.
 
 | Alarm | Means | First thing to do |
@@ -461,11 +565,15 @@ Four alarms, all on `nixus-household-alerts` (the `AlertTopicArn` output), all
 | `nixus-household-function-errors` | ≥ 5 Lambda errors in 5 min | Filter the log group for `household_unhandled_error` (a throw the service did not classify) and `household_anomaly` (a record it refused to trust). See below. |
 | `nixus-household-function-throttles` | ≥ 1 throttle | The stack exhausted its **own** reservation (10), not the account pool. Raise `HouseholdFunctionReservedConcurrency` by a deploy; it cannot starve hosted AI or billing, because the reservation bounds this stack in both directions. |
 | `nixus-household-api-4xx` | ≥ 50 4XX in 5 min | Where a **stage throttle** shows up: a throttled request is answered 429 by API Gateway and reaches no Lambda metric at all. A 401 from an expired session and a 403 from a non-member are ordinary, which is why the threshold is high. |
+| `nixus-household-lifecycle-errors` | ≥ 3 lifecycle Lambda errors in 5 min | The lifecycle fails **deliberately** so EventBridge retries it, so one datapoint is ordinary. A sustained count means grace windows are not starting and lapsed members are not being removed. Read the `household_lifecycle_sweep` line (§5) for how much of the last run got through. |
+| `nixus-household-lifecycle-dlq` | ≥ 1 message on the queue | No benign reading: an entitlement change or a sweep exhausted its retries, so that member's transition was never applied by the event path and is waiting for the daily sweep. Every message is replayable (§5). |
 
 ### Reading the logs
 
-Log group `/aws/lambda/nixus-household-api`, 14-day retention. Three event names,
-and **nothing else is ever emitted** (HD-12's allow-list serializer):
+Two log groups, both with 14-day retention: `/aws/lambda/nixus-household-api` for
+every request, and `/aws/lambda/nixus-household-lifecycle` for the lapse
+lifecycle (§5). Five event names between them, and **nothing else is ever
+emitted** (HD-12's allow-list serializer):
 
 - `household_request` — `request_id`, `sub`, `route`, `method`, `status`,
   `latency_ms`, `error_code`. No email, display name, household name or object key
@@ -478,8 +586,16 @@ and **nothing else is ever emitted** (HD-12's allow-list serializer):
   message, the stack and the cause are all dropped.
 - `household_anomaly` — a closed name (`dangling_membership`,
   `malformed_record`, `invite_lookup_unavailable`,
-  `member_objects_not_deleted`), the `request_id`, the `sub` and the
+  `member_objects_not_deleted`, `lifecycle_event_unrecognized`,
+  `lifecycle_member_unreadable`), the `request_id`, the `sub` and the
   `household_id`.
+- `household_lifecycle` — one member's transition: `request_id`, `sub` and a
+  closed `outcome`. Emitted only when something CHANGED, so a sweep that finds
+  nothing to do writes none of these. It carries no `household_id`, for the
+  reason the request line does not.
+- `household_lifecycle_sweep` — one sweep, as **counts only**: `candidates`,
+  `grace_started`, `grace_ended`, `removed`, `objects_recleaned`, `contended`,
+  `unreadable`, `failed`, `latency_ms`. No subs, no households.
 
 The third anomaly is the one that is **not** a contradiction.
 `invite_lookup_unavailable` means `GET /v1/household/me` could not resolve the

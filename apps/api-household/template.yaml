@@ -302,9 +302,8 @@ Resources:
   # dynamodb:DeleteTable outright, so Retain is also what keeps a rollback from
   # stalling on an authorization failure instead of skipping the delete.
   #
-  # No GSI: every access path is a key lookup or a query of one household's
-  # partition. An index over membership would be a second, eventually consistent
-  # copy of who belongs to which household.
+  # ONE GSI, added by Story 37.5 and documented at the property below: a SPARSE
+  # work queue for the lapse sweep, not an index over membership.
   # ---------------------------------------------------------------------------
   HouseholdTable:
     Type: AWS::DynamoDB::Table
@@ -318,6 +317,11 @@ Resources:
           AttributeType: S
         - AttributeName: sk
           AttributeType: S
+        # Story 37.5's discovery index. A key attribute of a GSI must be declared
+        # here even though only SOME items carry it - which is what makes the
+        # index sparse.
+        - AttributeName: lifecycle_status
+          AttributeType: S
       KeySchema:
         - AttributeName: pk
           KeyType: HASH
@@ -330,6 +334,39 @@ Resources:
       TimeToLiveSpecification:
         AttributeName: expires_at
         Enabled: true
+      # The ONE index (Story 37.5, HD-9), and deliberately not an index over
+      # membership: `lifecycle_status` is present on a MEMBER# row exactly while
+      # that row OWES THE LIFECYCLE WORK - `active`/`grace` (re-read the
+      # entitlement) and `removed` without a proven object cleanup - and is
+      # removed for good once nothing is ever owed again. So this is a sparse
+      # WORK QUEUE, not a second copy of who belongs to which household.
+      #
+      # It exists because the daily sweep has to find every member in the table
+      # and a Scan is the one access pattern this stack refuses (see the role
+      # below: dynamodb:Scan is granted nowhere). Three bounded, paginated
+      # queries - one per index value - replace it.
+      #
+      # EVENTUAL CONSISTENCY is safe here only because of how it is used: the
+      # index DISCOVERS candidates and decides nothing. Every decision is taken
+      # from a strongly-consistent read of the household partition, so a stale
+      # entry costs one wasted read and a missing one is caught by the next
+      # sweep. It is never an authorization input.
+      #
+      # KEYS plus two identifiers, and nothing else: an index is a second copy of
+      # whatever it projects, so no display name, household name or grace
+      # deadline is duplicated into it (NFR-5).
+      GlobalSecondaryIndexes:
+        - IndexName: member-lifecycle-index
+          KeySchema:
+            - AttributeName: lifecycle_status
+              KeyType: HASH
+            - AttributeName: sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - household_id
+              - member_sub
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
       SSESpecification:
@@ -877,6 +914,236 @@ Resources:
             Method: delete
 
   # ---------------------------------------------------------------------------
+  # HD-9 - the lapse lifecycle. A SECOND Lambda, not another route.
+  #
+  # It consumes `nixus.billing` / `entitlement.changed` (Story 37.4's
+  # best-effort announcement) and a daily schedule, and it is the only thing in
+  # this stack that moves a member into grace, out of grace, or out of the
+  # household for a lapse - with NO CLIENT INVOLVED (FR-41, FR-42).
+  #
+  # Separate from the API function because the two share nothing but the table:
+  # this one is invoked asynchronously with no authorizer and no request to
+  # answer, it MUST be able to fail so EventBridge retries it and the DLQ catches
+  # what never succeeds, and its role is correspondingly smaller - no sts:, no
+  # Cognito, no Parameter Store, no owner pin, no API Gateway.
+  # ---------------------------------------------------------------------------
+  HouseholdLifecycleLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-lifecycle'
+      RetentionInDays: 14
+
+  # The dead letter for an evaluation that never succeeds. 14 days of retention
+  # so a weekend incident is still inspectable on Monday, and SSE because a
+  # message body is an EventBridge event carrying a `sub`.
+  HouseholdLifecycleDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-lifecycle-dlq'
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  HouseholdLifecycleFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: household-lifecycle-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteToTheLifecycleLogGroupOnly
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub '${HouseholdLifecycleLogGroup.Arn}:*'
+        - PolicyName: household-lifecycle-table
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # The same two reads the API function holds, minus `INVITEE#`:
+              # the lifecycle never reads an invite, so the namespace that
+              # indexes them by hashed email is not in its bound at all.
+              - Sid: ReadMembershipRecordsOnly
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                Resource: !GetAtt HouseholdTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    'dynamodb:LeadingKeys':
+                      - 'HOUSEHOLD#*'
+                      - 'USER#*'
+              # The grace transitions and the lapse removal are each ONE
+              # TransactWriteItems through the same library the API uses (HD-5),
+              # so the same item-level actions are required for the same reason.
+              - Sid: WriteMembershipOnlyInTransactions
+                Effect: Allow
+                Action:
+                  - dynamodb:TransactWriteItems
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                Resource: !GetAtt HouseholdTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    'dynamodb:LeadingKeys':
+                      - 'HOUSEHOLD#*'
+                      - 'USER#*'
+              # The sweep's discovery index, as its OWN statement on the index
+              # resource - the only way to grant a GSI query, since an index is
+              # a distinct ARN from its table.
+              #
+              # NO dynamodb:LeadingKeys here, deliberately: on an index query
+              # that condition is compared against the INDEX's partition key,
+              # which is the member's lifecycle status and not a `HOUSEHOLD#`
+              # namespace - so the table's condition would deny every query, and
+              # restating `active`/`grace`/`removed` would bound the grant to
+              # the only three values the index can hold. The bound that does
+              # work is this statement reaching ONE index that projects two
+              # identifiers and no personal data, and holding no write action.
+              #
+              # Still no dynamodb:Scan, on the table or on the index: the index
+              # exists precisely so that no enumeration primitive is needed.
+              - Sid: QueryTheLifecycleDiscoveryIndexOnly
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource: !Sub '${HouseholdTable.Arn}/index/member-lifecycle-index'
+        - PolicyName: household-lifecycle-billing-entitlement
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # HD-9's whole mechanism: the lifecycle decides from billing's own
+              # `ENTITLEMENT` record (billing AD-4's canonical read), never from
+              # the event payload - so an out-of-order or dropped announcement
+              # cannot make it wrong. ONE read-only action, as for the API role.
+              - Sid: ReadTheBillingEntitlementAuthority
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${BillingTableName}'
+        - PolicyName: household-lifecycle-removal-cleanup
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # A lapse removal is the SAME removal `/leave` makes, including the
+              # departing member's own projection and inbox (HD-9, the single
+              # exception billing AD-11 declares). The grant is therefore the
+              # same pair of patterns as the API role's, with the same residual
+              # width and the same bound in code: src/lib/objects.ts is the only
+              # module that composes these keys.
+              - Sid: DeleteARemovedMembersOwnProjectionAndInboxOnly
+                Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                Resource:
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/*/members/*'
+                  - !Join
+                    - ''
+                    - - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                      - '/hh/*/inbox/*'
+              - Sid: ListOnlyThePerMemberNamespacesBeingCleanedUp
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource:
+                  Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+                Condition:
+                  StringLike:
+                    's3:prefix':
+                      - 'hh/*/members/*'
+                      - 'hh/*/inbox/*'
+        - PolicyName: household-lifecycle-dead-letter
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Lambda writes the failed event to the queue AS THIS ROLE, so the
+              # grant has to be here. One action, one queue.
+              - Sid: SendAnExhaustedEventToItsOwnDeadLetterQueueOnly
+                Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt HouseholdLifecycleDeadLetterQueue.Arn
+
+  HouseholdLifecycleFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-lifecycle'
+      CodeUri: ./
+      Handler: lifecycle.handler
+      Role: !GetAtt HouseholdLifecycleFunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref HouseholdLifecycleLogGroup
+      # The sweep reads every member who owes work and may remove several, so it
+      # is the one invocation in this stack that is not a single request.
+      Timeout: 300
+      # A reservation of 2 is a bound in both directions, as the API function's
+      # is: the lifecycle cannot starve membership reads, and a storm of
+      # entitlement changes cannot run away with the account's pool. Two rather
+      # than one so the daily sweep and an event delivery can overlap - they are
+      # idempotent and conditional, so an overlap resolves rather than races.
+      ReservedConcurrentExecutions: 2
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt HouseholdLifecycleDeadLetterQueue.Arn
+      EventInvokeConfig:
+        # TWO retries and a six-hour ceiling, not Lambda's two-day default: a
+        # dropped entitlement event is normal (Story 37.4 records that emitting
+        # is best-effort) and the daily sweep is the real safety net, so an event
+        # that cannot be applied belongs on the DLQ where an operator sees it -
+        # not in a 24-hour retry loop that hides it.
+        MaximumRetryAttempts: 2
+        MaximumEventAgeInSeconds: 21600
+      Environment:
+        Variables:
+          HOUSEHOLD_TABLE_NAME: !Ref HouseholdTable
+          BILLING_TABLE_NAME: !Ref BillingTableName
+          HOUSEHOLD_OBJECT_BUCKET: !Select
+            - 5
+            - !Split
+              - ':'
+              - Fn::ImportValue: !Sub '${SyncStackName}-bucket-arn'
+          DEPLOYMENT_REVISION: !Ref DeploymentRevision
+      Events:
+        # Story 37.4's announcement, on the DEFAULT bus. The pattern is the whole
+        # of what reaches the handler, and the handler refuses anything else with
+        # the `lifecycle_event_unrecognized` anomaly rather than retrying it.
+        EntitlementChanged:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source:
+                - nixus.billing
+              detail-type:
+                - entitlement.changed
+        # HD-9's missed-event safety net. Daily, at a fixed off-peak UTC hour:
+        # the window it closes is seven days long, so the hour does not matter -
+        # only that it runs every day without a client.
+        DailySweep:
+          Type: Schedule
+          Properties:
+            Schedule: cron(15 3 * * ? *)
+            Description: >-
+              Re-reads the entitlement of every household member who owes the
+              lifecycle work and removes those past their grace deadline
+              (household HD-9).
+
+  # ---------------------------------------------------------------------------
   # Alerting and budget. They notify; they never stop traffic.
   # ---------------------------------------------------------------------------
   HouseholdAlertTopic:
@@ -985,6 +1252,57 @@ Resources:
       AlarmActions:
         - !Ref HouseholdAlertTopic
 
+  HouseholdLifecycleErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-lifecycle-errors'
+      AlarmDescription: >-
+        Invocation errors on the lapse lifecycle function. It fails DELIBERATELY
+        when a member cannot be evaluated or a sweep could not finish, because
+        that is what makes EventBridge retry it - so a single datapoint is
+        ordinary and a sustained count means grace windows are not starting and
+        lapsed members are not being removed (FR-41, FR-42). The
+        household_lifecycle_sweep log line carries how much of the last run got
+        through.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref HouseholdLifecycleFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref HouseholdAlertTopic
+
+  HouseholdLifecycleDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-lifecycle-dlq'
+      AlarmDescription: >-
+        Anything on the lifecycle dead-letter queue. Unlike the error alarm this
+        has no benign reading: a message here is an entitlement change or a
+        sweep that exhausted its retries, so a member's grace or removal was
+        never applied by the event path and is now waiting for the next daily
+        sweep. Every message is also replayable, because every step of the state
+        machine is idempotent.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt HouseholdLifecycleDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref HouseholdAlertTopic
+
   HouseholdMonthlyBudget:
     Type: AWS::Budgets::Budget
     Properties:
@@ -1006,6 +1324,11 @@ Resources:
             - Amazon DynamoDB
             - Amazon API Gateway
             - AWS Lambda
+            # Story 37.5: the lifecycle's two triggers are billed per event and
+            # its dead letter per request, so both services count here or the
+            # ceiling stops covering what this stack spends.
+            - Amazon EventBridge
+            - Amazon Simple Queue Service
       NotificationsWithSubscribers:
         - Notification:
             NotificationType: ACTUAL
@@ -1046,8 +1369,21 @@ Outputs:
       this stack has any business reading membership.
     Value: !GetAtt HouseholdTable.Arn
   FunctionName:
-    Description: Sole household Lambda.
+    Description: The household API Lambda, serving every route.
     Value: !Ref HouseholdFunction
+  LifecycleFunctionName:
+    Description: >-
+      The lapse lifecycle Lambda (Story 37.5, HD-9), invoked only by EventBridge:
+      `nixus.billing`/`entitlement.changed` and the daily sweep. Published so an
+      operator can reach its log group and its metrics from the stack alone
+      (runbook 5); the pipeline asserts nothing about it, because nothing it does
+      is observable from outside without waiting a day.
+    Value: !Ref HouseholdLifecycleFunction
+  LifecycleDeadLetterQueueUrl:
+    Description: >-
+      Where an entitlement change that exhausted its retries lands. A message
+      here is replayable: every step of the lifecycle is idempotent (runbook 5).
+    Value: !Ref HouseholdLifecycleDeadLetterQueue
   HouseholdMemberRoleArn:
     Description: >-
       The role brokered sessions are minted from (HD-3). Read by the live

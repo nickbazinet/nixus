@@ -32,11 +32,11 @@ household, sends no invite and removes nobody, so a run cannot change
 membership. It writes only under a run-tagged key inside each household's own
 prefix and deletes nothing it did not write.
 
-Epic 37 extends the matrix rather than rewriting it: `CASES` below is a list of
-(claim, callable) pairs built from `Principal`s, so the removed-member case
-(FR-42: denied after credential expiry, <= 900 s) is a new entry plus one more
-test user - see `removed_member_denied_after_900s`. The grace-member case
-(read-only) is Story 37.5's and is named in `EPIC_37_PLACEHOLDERS` at the bottom.
+Epic 37 extends the matrix rather than rewriting it: the cases below are
+callables built from `Principal`s, so the removed-member case (FR-42: denied
+after credential expiry, <= 900 s) and the grace-member case (FR-41: read-only
+for a week) are each one new entry plus one more test user - see
+`removed_member_denied_after_900s` and `grace_member_is_read_only`.
 """
 
 from __future__ import annotations
@@ -63,8 +63,11 @@ API_BASE = os.environ.get(
 # Every label this matrix signs in. A label with no household is still required:
 # "a non-member is denied" is the claim that cannot be proven by any member. `E`
 # is a REMOVED member of H1 (Story 37.1): without it, "a removed member is
-# refused" could only be asserted against someone who was never a member.
-LABELS = ("A", "B", "C", "D", "E")
+# refused" could only be asserted against someone who was never a member. `F` is
+# a member of H3 in `grace` (Story 37.5): the read-only week is the one access
+# level no other principal has, and it cannot be simulated by a read-write
+# member whose writes merely happen to fail.
+LABELS = ("A", "B", "C", "D", "E", "F")
 
 # The credential lifetime the broker mints, from the shared contract
 # (HOUSEHOLD_CREDENTIALS_DURATION_SECONDS). FR-42's bound on how long a removed
@@ -249,7 +252,7 @@ def main() -> int:
             f"access={payload.get('access')} prefix={payload.get('prefix')}"
         )
 
-    a, b, c, d, e = (principals[label] for label in LABELS)
+    a, b, c, d, e, f = (principals[label] for label in LABELS)
 
     # ---------------------------------------------------------------- the broker
     # 1. A non-member is refused by the BROKER, with no credential at all. This is
@@ -275,6 +278,9 @@ def main() -> int:
 
     # ------------------------------------------------- Story 37.1, FR-42: removal
     removed_member_denied_after_900s(e, a, bucket)
+
+    # --------------------------------------------- Story 37.5, FR-41: grace week
+    grace_member_is_read_only(f, bucket, run_tag, body)
 
     record(
         a.household_prefix == b.household_prefix,
@@ -615,16 +621,134 @@ def removed_member_denied_after_900s(
     )
 
 
-# Story 37.5 adds this case HERE, as an entry built from one more pre-existing
-# test user, with no change to anything above:
-#
-#   F: a member whose status is `grace`
-#      - `credentials` answers 200 with access == "read_only";
-#      - its session can Get and List inside hh/<hid>/ but every PutObject and
-#        DeleteObject under that prefix is denied (FR-41).
-#
-# `removed_member_denied_after_900s` above is Story 37.1's and is DONE.
-EPIC_37_PLACEHOLDERS = ("grace_member_is_read_only",)
+def grace_member_is_read_only(grace: Principal, bucket: str, run_tag: str, body: bytes) -> None:
+    """Story 37.5 / FR-41: a `grace` member still READS their household, and writes nothing.
+
+    This is the one access level no other principal in the matrix has, and the
+    reason it needs its own live case is that it rests on TWO independent
+    documents, neither of which can be checked from the other:
+
+      1. the SESSION POLICY the broker passes to `AssumeRole`, which simply omits
+         its write statement for a `grace` member (`src/lib/sts.ts`); and
+      2. `HouseholdMemberRole`'s own permission policy, whose two write Sids are
+         conditioned on `aws:PrincipalTag/access = read_write` - a tag only the
+         broker can set, and only because it holds `sts:TagSession`.
+
+    Effective permissions are the intersection, so a bug in the policy builder
+    alone cannot hand a lapsed member a write. Offline tests assert each document
+    separately; only this case proves the intersection against the deployed role.
+
+    The reads are asserted FIRST and they are not a formality: the whole point of
+    HD-9's grace week is that the lapsed member can still see their household
+    (FR-41, and the desktop's read-only experience in 37.6). A case that only
+    proved the denials would also pass against a member who had been removed.
+
+    F's household is deliberately NOT H1 or H2: this case writes nothing, but it
+    probes keys under its own prefix, and a fixture household whose state other
+    cases depend on should not be probed by a case about a different member
+    status. It removes nobody and transitions nobody - a `grace` status is set by
+    the lifecycle Lambda, never by this script, which holds no table access at
+    all.
+    """
+    record(
+        grace.status == 200,
+        "a GRACE member is still brokered a session (FR-41)",
+        f"HTTP {grace.status} code={grace.refused_code}",
+    )
+    record(
+        grace.access == "read_only",
+        "and its access is read_only, never read_write",
+        str(grace.access),
+    )
+    if grace.status != 200 or "access_key_id" not in grace.body:
+        # Nothing below can be proven without a session, and a missing one is
+        # already a recorded failure rather than something to traceback on.
+        record(False, "a grace session was minted to probe", "no credential material")
+        return
+
+    prefix = grace.household_prefix or ""
+    record(
+        prefix.startswith("hh/"),
+        "a grace member's prefix is still their household's, not an account one",
+        str(prefix),
+    )
+
+    s3 = grace.s3()
+
+    # ------------------------------------------------------------- still reading
+    expect_allowed(
+        "a grace member can LIST their household prefix",
+        lambda: s3.list_objects_v2(Bucket=bucket, Prefix=prefix),
+        prefix,
+    )
+    # The household log is what the engine reads to converge, so this is the
+    # claim that the read-only week is actually usable. A household with no log
+    # object yet would make a Get vacuous, so the LISTING is the allow claim and
+    # a Get is attempted only against a key the listing really returned.
+    listing = None
+    try:
+        listing = s3.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=1)
+    except ClientError as error:
+        record(
+            False,
+            "a grace member's listing returned something to read back",
+            error.response.get("Error", {}).get("Code", "?"),
+        )
+    first = ((listing or {}).get("Contents") or [{}])[0].get("Key")
+    if first:
+        expect_allowed(
+            "a grace member can GET an object of their household",
+            lambda: s3.get_object(Bucket=bucket, Key=first)["Body"].read() is not None,
+            first,
+        )
+    else:
+        print(f"  (no object under {prefix} to read back; the LIST claim stands alone)")
+
+    # ------------------------------------------------------------ writing nothing
+    # Every prefix the member role grants a WRITE on for a read_write session,
+    # one by one: a condition dropped from one Sid would otherwise be invisible
+    # behind another Sid that still denies.
+    own_sub_value = own_sub(grace)
+    for area, key in (
+        ("the shared log", f"{prefix}log/{run_tag}"),
+        ("the roster", f"{prefix}roster"),
+        ("a head pointer", f"{prefix}head/{run_tag}"),
+        ("a blob", f"{prefix}blob/{run_tag}"),
+        ("a snapshot", f"{prefix}snap/{run_tag}"),
+        ("an ack", f"{prefix}acks/{own_sub_value}/{run_tag}"),
+        ("their OWN projection", f"{prefix}members/{own_sub_value}/{run_tag}"),
+        ("their OWN inbox", f"{prefix}inbox/{own_sub_value}/{run_tag}"),
+    ):
+        expect_denied(
+            f"a grace member cannot WRITE {area} (FR-41)",
+            lambda key=key: s3.put_object(Bucket=bucket, Key=key, Body=body),
+        )
+
+    # A DELETE is the other half of both write Sids, and a role that denied the
+    # Put while allowing the Delete would let a lapsed member destroy the
+    # household's history.
+    expect_denied(
+        "a grace member cannot DELETE their household's shared history (FR-40)",
+        lambda: s3.delete_object(Bucket=bucket, Key=f"{prefix}log/{run_tag}"),
+    )
+    expect_denied(
+        "a grace member cannot DELETE their own projection either",
+        lambda: s3.delete_object(
+            Bucket=bucket, Key=f"{prefix}members/{own_sub_value}/shared"
+        ),
+    )
+
+    # And the bound that is not about grace at all still holds: a session is one
+    # household's, whatever its access level.
+    expect_denied(
+        "a grace member still cannot read outside their own household",
+        lambda: s3.list_objects_v2(Bucket=bucket, Prefix="acct/"),
+    )
+
+
+# Both Epic 37 cases are now implemented: `removed_member_denied_after_900s`
+# (Story 37.1) and `grace_member_is_read_only` (Story 37.5). Nothing is deferred.
+EPIC_37_PLACEHOLDERS: tuple[str, ...] = ()
 
 
 if __name__ == "__main__":

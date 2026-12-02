@@ -323,7 +323,7 @@ development_status:
   37-2-keep-a-private-copy-when-i-leave-or-am-removed: backlog
   37-3-leave-and-remove-from-settings: backlog
   37-4-billing-announces-entitlement-changes: done
-  37-5-grace-and-removal-lifecycle-service: backlog
+  37-5-grace-and-removal-lifecycle-service: done
   37-6-read-only-grace-experience-on-the-desktop: backlog
   37-7-keep-sync-on-while-in-a-household: backlog
   epic-37-retrospective: optional

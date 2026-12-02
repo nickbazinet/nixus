@@ -21,9 +21,10 @@
 # the managed runtime happens to ship.
 
 ENTRY_POINT := src/functions/api.ts
+LIFECYCLE_ENTRY_POINT := src/functions/lifecycle.ts
 ESBUILD := node_modules/.bin/esbuild
 
-.PHONY: build-HouseholdFunction
+.PHONY: build-HouseholdFunction build-HouseholdLifecycleFunction
 
 build-HouseholdFunction:
 	$(ESBUILD) $(ENTRY_POINT) \
@@ -37,3 +38,19 @@ build-HouseholdFunction:
 	printf '{"type":"commonjs"}' > $(ARTIFACTS_DIR)/package.json
 	node -e "const m=require('$(ARTIFACTS_DIR)/api.js'); if (typeof m.handler !== 'function') { throw new Error('bundled artifact exports no handler'); }"
 	node -e "const m=require('$(ARTIFACTS_DIR)/api.js'); if (typeof m.dispatch !== 'function') { throw new Error('bundled artifact exports no dispatcher'); }"
+
+# Story 37.5's lifecycle Lambda, built exactly like the API one and from the same
+# workspace: same target, same CJS shim, same load-time assertion that the
+# artifact really exports what the template's Handler names.
+build-HouseholdLifecycleFunction:
+	$(ESBUILD) $(LIFECYCLE_ENTRY_POINT) \
+		--bundle \
+		--platform=node \
+		--target=node22 \
+		--format=cjs \
+		--main-fields=module,main \
+		--log-level=warning \
+		--outfile=$(ARTIFACTS_DIR)/lifecycle.js
+	printf '{"type":"commonjs"}' > $(ARTIFACTS_DIR)/package.json
+	node -e "const m=require('$(ARTIFACTS_DIR)/lifecycle.js'); if (typeof m.handler !== 'function') { throw new Error('bundled artifact exports no handler'); }"
+	node -e "const m=require('$(ARTIFACTS_DIR)/lifecycle.js'); if (typeof m.dispatchLifecycle !== 'function') { throw new Error('bundled artifact exports no dispatcher'); }"

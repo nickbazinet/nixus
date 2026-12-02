@@ -8,6 +8,8 @@ import {
 } from "@nixus/shared";
 
 import {
+  LIFECYCLE_STATUS_ATTRIBUTE,
+  OBJECTS_CLEANED_ATTRIBUTE,
   billingEntitlementKey,
   householdInviteKey,
   householdMemberKey,
@@ -111,20 +113,33 @@ export function memberRecord(args: {
   readonly graceEndsAt?: string | null;
   readonly removedAt?: string | null;
   readonly removalReason?: MemberRemovalReason | null;
+  /** A tombstone whose object cleanup is PROVEN leaves the lifecycle index. */
+  readonly objectsCleanedAt?: string | null;
   readonly overrides?: Record<string, unknown>;
 }): Record<string, unknown> {
   const householdId = args.householdId ?? HOUSEHOLD_ID;
+  const status = args.status ?? "active";
+  const objectsCleanedAt = args.objectsCleanedAt ?? null;
 
   return {
     ...householdMemberKey(householdId, args.memberSub),
     household_id: householdId,
     member_sub: args.memberSub,
     display_name: args.displayName,
-    status: args.status ?? "active",
+    status,
     joined_at: args.joinedAt ?? "2026-12-01T10:00:00.000Z",
     grace_ends_at: args.graceEndsAt ?? null,
     removed_at: args.removedAt ?? null,
     removal_reason: args.removalReason ?? null,
+    /* The lifecycle's discovery index (Story 37.5) is maintained BY THE WRITERS
+     * in src/lib/membership.ts, so a fixture that set it independently would be
+     * a second writer and the first place the index could stop matching the row.
+     * It is derived here from the same rule those writers apply: present while
+     * the row owes the lifecycle work, absent once a tombstone's cleanup is
+     * proven. */
+    ...(status === "removed" && objectsCleanedAt !== null
+      ? { [OBJECTS_CLEANED_ATTRIBUTE]: objectsCleanedAt }
+      : { [LIFECYCLE_STATUS_ATTRIBUTE]: status }),
     ...(args.overrides ?? {}),
   };
 }

@@ -158,6 +158,8 @@ export class FakeDynamo {
   }
 
   private query(input: Record<string, unknown>): Record<string, unknown> {
+    if (typeof input.IndexName === "string") return this.queryIndex(input);
+
     if (input.KeyConditionExpression !== "pk = :pk") {
       throw new Error(
         `FakeDynamo received an unexpected key condition: ${String(
@@ -188,6 +190,61 @@ export class FakeDynamo {
         exhausted || last === undefined
           ? undefined
           : { pk: last.pk, sk: last.sk },
+    };
+  }
+
+  /**
+   * The lifecycle's discovery index (Story 37.5), modelled as what a sparse GSI
+   * actually is: the items that CARRY the index's partition attribute, and only
+   * those. A row whose `lifecycle_status` was removed is invisible here, which is
+   * the property the sweep's bound depends on.
+   *
+   * Only the PROJECTED members come back - `household_id` and `member_sub` - so
+   * a spec cannot pass by reading an attribute the real index does not carry.
+   */
+  private queryIndex(input: Record<string, unknown>): Record<string, unknown> {
+    const names = (input.ExpressionAttributeNames ?? {}) as Record<string, string>;
+    const condition = String(input.KeyConditionExpression);
+    const match = /^(#?\S+)\s*=\s*(:\S+)$/.exec(condition);
+    if (match === null) {
+      throw new Error(
+        `FakeDynamo received an unexpected index key condition: ${condition}`,
+      );
+    }
+    const attribute = match[1]!.startsWith("#")
+      ? (names[match[1]!] ?? match[1]!)
+      : match[1]!;
+    const wanted = (input.ExpressionAttributeValues as Record<string, unknown>)[
+      match[2]!
+    ];
+
+    const matching = [...this.items.values()]
+      .filter(
+        (item) => item[attribute] !== undefined && item[attribute] === wanted,
+      )
+      .sort((left, right) => String(left.sk).localeCompare(String(right.sk)));
+
+    const start = input.ExclusiveStartKey as { sk: string } | undefined;
+    const from =
+      start === undefined
+        ? 0
+        : matching.findIndex((item) => item.sk === start.sk) + 1;
+    const page = matching.slice(from, from + this.queryPageSize);
+    const last = page[page.length - 1];
+    const exhausted = from + page.length >= matching.length;
+
+    return {
+      Items: page.map((item) => ({
+        pk: item.pk,
+        sk: item.sk,
+        [attribute]: item[attribute],
+        household_id: item.household_id,
+        member_sub: item.member_sub,
+      })),
+      LastEvaluatedKey:
+        exhausted || last === undefined
+          ? undefined
+          : { pk: last.pk, sk: last.sk, [attribute]: last[attribute] },
     };
   }
 
@@ -364,9 +421,11 @@ function numeric(value: unknown): number {
 }
 
 /**
- * The grammar: `SET a = :v`, `SET a = a + :v`, `SET a = :v, b = :w`, and
- * `ADD a :v` - which creates the attribute at `:v` when it is absent, exactly as
- * DynamoDB's `ADD` does.
+ * The grammar: `SET a = :v`, `SET a = a + :v`, `SET a = :v, b = :w`, `ADD a :v`
+ * - which creates the attribute at `:v` when it is absent, exactly as DynamoDB's
+ * `ADD` does - and `REMOVE a`, which Story 37.5 uses to take a row out of a
+ * SPARSE index (an attribute set to `null` stays in the index; a removed one
+ * does not, and the fake's index query models exactly that).
  */
 function applyUpdate(stored: Item, operation: Operation): Item {
   const { update, context } = operation;
@@ -375,9 +434,17 @@ function applyUpdate(stored: Item, operation: Operation): Item {
   }
 
   const next = structuredClone(stored);
-  const addIndex = update.indexOf(" ADD ");
-  const setPart = (addIndex === -1 ? update : update.slice(0, addIndex)).trim();
-  const addPart = addIndex === -1 ? "" : update.slice(addIndex + 5).trim();
+  const removeIndex = update.indexOf(" REMOVE ");
+  const withoutRemove =
+    removeIndex === -1 ? update : update.slice(0, removeIndex).trim();
+  const removePart =
+    removeIndex === -1 ? "" : update.slice(removeIndex + 8).trim();
+
+  const addIndex = withoutRemove.indexOf(" ADD ");
+  const setPart = (
+    addIndex === -1 ? withoutRemove : withoutRemove.slice(0, addIndex)
+  ).trim();
+  const addPart = addIndex === -1 ? "" : withoutRemove.slice(addIndex + 5).trim();
 
   if (setPart.length > 0) {
     if (!setPart.startsWith("SET ")) {
@@ -406,6 +473,12 @@ function applyUpdate(stored: Item, operation: Operation): Item {
     next[attribute] =
       (typeof current === "number" ? current : 0) +
       Number(resolveOperand(token, context));
+  }
+
+  for (const target of removePart.split(",")) {
+    const path = target.trim();
+    if (path.length === 0) continue;
+    delete next[resolvePath(path, context)];
   }
 
   return next;

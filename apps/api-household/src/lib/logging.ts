@@ -155,6 +155,22 @@ export const HOUSEHOLD_ANOMALIES = [
    * removal - and re-running the removal, or Story 37.5's sweep, finishes it.
    */
   "member_objects_not_deleted",
+  /**
+   * An event reached `functions/lifecycle.ts` that is neither
+   * `nixus.billing/entitlement.changed` nor the daily schedule (Story 37.5). It
+   * is acknowledged rather than retried - a malformed delivery retried for 24
+   * hours is an alarm about nothing - so this line is the only trace that the
+   * rule's pattern and the handler's dispatch disagree.
+   */
+  "lifecycle_event_unrecognized",
+  /**
+   * The lifecycle reached a member row it could not act on: named by the
+   * discovery index but absent from its household, or in `grace` with no
+   * deadline. Both are defects of the table's single writer (HD-5), and the
+   * lifecycle takes the safe branch (nothing, or re-opening the window) rather
+   * than removing somebody on the strength of a record it does not understand.
+   */
+  "lifecycle_member_unreadable",
 ] as const;
 export type HouseholdAnomaly = (typeof HOUSEHOLD_ANOMALIES)[number];
 
@@ -175,4 +191,80 @@ export function logHouseholdAnomaly(
       household_id: args.household_id ?? null,
     }),
   );
+}
+
+/* ------------------------------------------------------------------------- *
+ * The lifecycle's own two lines (Story 37.5)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * One member's lifecycle transition.
+ *
+ * Deliberately NOT carrying `household_id`, for the reason the request line does
+ * not: the grace of one member is a fact about a PERSON, and an operator
+ * investigating a lapse has the sub from the alarm's own event and can read the
+ * household from the table. The anomaly line remains the one serializer that
+ * takes the household id.
+ *
+ * `outcome` is typed against the closed vocabulary in `lib/lifecycle.ts` by its
+ * caller, so no free-text status can reach CloudWatch (NFR-5).
+ */
+export function logLifecycleTransition(
+  fields: {
+    readonly request_id: string;
+    readonly sub: string;
+    readonly outcome: string;
+  } & NeverLogged & { readonly household_id?: never },
+): void {
+  console.log(
+    JSON.stringify({
+      event: "household_lifecycle",
+      request_id: fields.request_id,
+      sub: fields.sub,
+      outcome: fields.outcome,
+    }),
+  );
+}
+
+/**
+ * One sweep, as COUNTS and nothing else - no subs, no households.
+ *
+ * This is the line that tells an operator the safety net ran: a sweep that
+ * finds candidates and changes nothing is healthy, and a sweep with a non-zero
+ * `failed` is the signal to look at the dead-letter queue, because the handler
+ * fails the invocation in that case and the whole sweep is re-driven.
+ */
+export function logLifecycleSweep(
+  fields: {
+    readonly request_id: string;
+    readonly candidates: number;
+    readonly grace_started: number;
+    readonly grace_ended: number;
+    readonly removed: number;
+    readonly objects_recleaned: number;
+    readonly contended: number;
+    readonly unreadable: number;
+    readonly failed: number;
+    readonly latency_ms: number;
+  } & NeverLogged & { readonly sub?: never; readonly household_id?: never },
+): void {
+  const line = {
+    event: "household_lifecycle_sweep",
+    request_id: fields.request_id,
+    candidates: fields.candidates,
+    grace_started: fields.grace_started,
+    grace_ended: fields.grace_ended,
+    removed: fields.removed,
+    objects_recleaned: fields.objects_recleaned,
+    contended: fields.contended,
+    unreadable: fields.unreadable,
+    failed: fields.failed,
+    latency_ms: fields.latency_ms,
+  };
+
+  if (fields.failed > 0) {
+    console.error(JSON.stringify(line));
+    return;
+  }
+  console.log(JSON.stringify(line));
 }
