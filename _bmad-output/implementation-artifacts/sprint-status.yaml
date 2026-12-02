@@ -301,3 +301,56 @@ development_status:
   35-5-i18n-cleanup-for-the-new-cloud-entry-points: backlog
   35-6-verify-no-data-leaves-the-machine: backlog
   epic-35-retrospective: optional
+
+  # Epic 36: Form a household and share a joint ledger
+  epic-36: backlog
+  36-1-record-the-household-scope-change-and-provision: backlog
+  36-2-household-wire-contract-and-error-envelope: backlog
+  36-3-household-service-stack-and-who-am-i-in-a-househ: backlog
+  36-4-create-a-household-and-manage-invitations-servic: backlog
+  36-5-brokered-household-storage-credentials-and-isola: backlog
+  36-6-sync-scope-one-engine-two-kinds-of-mailbox: backlog
+  36-7-household-scope-merge-rules-attribution-and-read: backlog
+  36-8-create-join-and-discover-a-household-on-the-desk: backlog
+  36-9-switch-between-me-and-the-household: backlog
+  36-10-household-settings-eligibility-create-invite-joi: backlog
+  36-11-existing-money-pages-work-as-the-joint-ledger: backlog
+  epic-36-retrospective: optional
+
+  # Epic 37: Leave, remove, and plan lapse — safely
+  epic-37: backlog
+  37-1-leave-or-remove-a-member-service: backlog
+  37-2-keep-a-private-copy-when-i-leave-or-am-removed: backlog
+  37-3-leave-and-remove-from-settings: backlog
+  37-4-billing-announces-entitlement-changes: backlog
+  37-5-grace-and-removal-lifecycle-service: backlog
+  37-6-read-only-grace-experience-on-the-desktop: backlog
+  37-7-keep-sync-on-while-in-a-household: backlog
+  epic-37-retrospective: optional
+
+  # Epic 38: Common net worth with shared personal items
+  epic-38: backlog
+  38-1-choose-which-personal-accounts-and-assets-to-sha: backlog
+  38-2-publish-my-shared-items-to-the-household: backlog
+  38-3-see-what-my-partner-shares-view-only: backlog
+  38-4-household-net-worth-and-history: backlog
+  38-5-household-summary-on-my-personal-today: backlog
+  epic-38-retrospective: optional
+
+  # Epic 39: Bring spending and accounts into the household
+  epic-39: backlog
+  39-1-deliver-personal-items-into-the-household-reliab: backlog
+  39-2-add-a-personal-expense-to-the-household-budget: backlog
+  39-3-see-member-added-spending-in-the-household-budge: backlog
+  39-4-move-an-account-or-asset-into-the-household-with: backlog
+  39-5-is-this-the-same-account-for-the-partner: backlog
+  epic-39-retrospective: optional
+
+  # Epic 40: Household Today, shared projects, AI, and launch
+  epic-40: backlog
+  40-1-household-today: backlog
+  40-2-shared-savings-projects: backlog
+  40-3-ai-that-understands-the-household: backlog
+  40-4-disclosure-documentation-and-copy: backlog
+  40-5-release-gates-and-beta-rollout: backlog
+  epic-40-retrospective: optional
