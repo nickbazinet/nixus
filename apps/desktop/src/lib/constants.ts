@@ -134,5 +134,9 @@ export const queryKeys = {
   household: {
     all: ["household"] as const,
     status: ["household", "status"] as const,
+    /** `GET /v1/household/me`: the roster and the invites addressed to this person. */
+    me: ["household", "me"] as const,
+    /** The invitations THIS computer sent, from its own local record (36.10). */
+    sentInvites: ["household", "sent-invites"] as const,
   },
 };

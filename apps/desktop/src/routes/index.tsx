@@ -32,6 +32,7 @@ import { useIncomeTotal } from "@/hooks/useIncome";
 import { useYearlySummary } from "@/hooks/useYearlySummary";
 import { LastExpenseLine } from "@/components/dashboard/LastExpenseLine";
 import { SetupIncompleteBanner } from "@/components/dashboard/SetupIncompleteBanner";
+import { InviteReceivedCallout } from "@/components/household/InviteReceivedCallout";
 
 export const Route = createFileRoute("/")({
   beforeLoad: async () => {
@@ -124,6 +125,11 @@ function IndexPage() {
       />
 
       {onboarding.data?.setup_incomplete && <SetupIncompleteBanner />}
+
+      {/* FR-5: an invitation is time-limited and nothing sends an email, so the only place a
+        * person reliably learns of one is the surface they open first. Renders nothing for
+        * everybody else, and costs a round trip only for someone in no household. */}
+      <InviteReceivedCallout />
 
       {/* Row 1 — the month in two figures: what is left to spend, and whether more came in than
           went out. The budget card is the surface's one featured card and its one display figure. */}

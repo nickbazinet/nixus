@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import enLocale from "../en.json";
 import frLocale from "../fr.json";
+import { HOUSEHOLD_MESSAGE_KEYS } from "@/lib/household";
 
 const en = enLocale as Record<string, string>;
 const fr = frLocale as Record<string, string>;
@@ -11,8 +12,8 @@ const HOUSEHOLD_PREFIX = "household.";
  * `HouseholdSwitcher.tsx` and `TopBar.tsx` are the consumers of these keys. `t()` on a missing key
  * renders the raw key string rather than failing, so an en-only addition ships silently (NFR-7).
  *
- * Story 36.10 adds the Settings surface's copy under `settings.household*`, which is the other half
- * of the namespace the privacy guard watches; this file owns the shell's.
+ * Story 36.10 adds the Settings surface's copy below, in the same `household.*` namespace: one
+ * prefix for the whole feature, so the privacy guard and the parity assertions watch one place.
  */
 const REQUIRED_KEYS = [
   "household.switcherLabel",
@@ -21,12 +22,103 @@ const REQUIRED_KEYS = [
   "household.switchFailed",
 ] as const;
 
+/**
+ * Story 36.10's copy: the Settings surface, the create and join dialogs, the invite card, the
+ * Today callout, and the closed error map `lib/household.ts` resolves (36.2's recorded decision
+ * that the FIRST household UI story lands `householdMessageKey`).
+ *
+ * Declared exhaustively for the same reason the shell's list is: `t()` on a missing key renders
+ * the key itself rather than failing, so an en-only addition would ship silently (NFR-7).
+ */
+const SETTINGS_KEYS = [
+  "household.budgetCopyBody",
+  "household.budgetCopyTitle",
+  "household.budgetEmptyBody",
+  "household.budgetEmptyTitle",
+  "household.budgetStarterBody",
+  "household.budgetStarterTitle",
+  "household.cancel",
+  "household.checkPartnerBody",
+  "household.checkPartnerTitle",
+  "household.checkPlanMet",
+  "household.checkPlanMissing",
+  "household.checkPlanTitle",
+  "household.checkSyncMet",
+  "household.checkSyncMissing",
+  "household.checkSyncTitle",
+  "household.createCta",
+  "household.createReassurance",
+  "household.createSubmit",
+  "household.createSubtitle",
+  "household.createTitle",
+  "household.decline",
+  "household.displayNameHint",
+  "household.errorAlreadyInHousehold",
+  "household.errorHouseholdFull",
+  "household.errorInviteEmailMismatch",
+  "household.errorInviteExpired",
+  "household.errorInviteNotFound",
+  "household.errorNotMember",
+  "household.errorPremiumRequired",
+  "household.errorRateLimited",
+  "household.errorReadOnly",
+  "household.errorRequiresSync",
+  "household.errorUnavailable",
+  "household.errorUnsupportedOperation",
+  "household.fieldDisplayName",
+  "household.fieldName",
+  "household.fieldNamePlaceholder",
+  "household.householdFullNote",
+  "household.introBody",
+  "household.introTitle",
+  "household.inviteBody",
+  "household.inviteEmailLabel",
+  "household.inviteEmailPlaceholder",
+  "household.inviteFull",
+  "household.inviteFullBody",
+  "household.inviteReceivedBody",
+  "household.inviteReceivedTitle",
+  "household.inviteSubmit",
+  "household.inviteTitle",
+  "household.joinFactLeaveBody",
+  "household.joinFactLeaveTitle",
+  "household.joinFactPrivateBody",
+  "household.joinFactPrivateTitle",
+  "household.joinFactShareBody",
+  "household.joinFactShareTitle",
+  "household.joinSubmit",
+  "household.joinSubtitle",
+  "household.joinTitle",
+  "household.memberCount",
+  "household.memberSince",
+  "household.memberYou",
+  "household.openHousehold",
+  "household.pendingExpires",
+  "household.pendingNoEmail",
+  "household.rename",
+  "household.renameSubmit",
+  "household.renameSubtitle",
+  "household.renameTitle",
+  "household.reviewInvite",
+  "household.revoke",
+  "household.rosterUnavailable",
+  "household.seePlans",
+  "household.settingsNav",
+  "household.startingBudget",
+  "household.statusActive",
+  "household.statusGrace",
+  "household.statusRemoved",
+  "household.turnOnSync",
+] as const;
+
+const ALL_KEYS = [...REQUIRED_KEYS, ...SETTINGS_KEYS] as const;
+
 function householdKeys(locale: Record<string, string>): string[] {
   return Object.keys(locale).filter((key) => key.startsWith(HOUSEHOLD_PREFIX));
 }
 
 describe("household shell i18n", () => {
-  it.each(REQUIRED_KEYS)("defines %s in both locales with a value", (key) => {
+  it.each(ALL_KEYS)("defines %s in both locales with a value", (key) => {
     expect(en[key], `${key} missing in en.json`).toBeTruthy();
     expect(fr[key], `${key} missing in fr.json`).toBeTruthy();
   });
@@ -43,8 +135,8 @@ describe("household shell i18n", () => {
   it("declares every household key it ships", () => {
     // An orphaned key is copy no surface can render, and an undeclared one escapes the assertions
     // above.
-    expect(householdKeys(en).sort()).toEqual([...REQUIRED_KEYS].sort());
-    expect(householdKeys(fr).sort()).toEqual([...REQUIRED_KEYS].sort());
+    expect(householdKeys(en).sort()).toEqual([...ALL_KEYS].sort());
+    expect(householdKeys(fr).sort()).toEqual([...ALL_KEYS].sort());
   });
 
   it("says which money the search field is searching, in both locales", () => {
@@ -90,10 +182,55 @@ describe("household shell i18n", () => {
   it("speaks of a household, never of a dataset, in user-facing copy", () => {
     // The naming rule Epic 33 set for profiles, applied to this feature: identifiers may say
     // dataset, copy may not.
-    for (const key of REQUIRED_KEYS) {
+    for (const key of ALL_KEYS) {
       expect(en[key], `${key} leaks "dataset" into en copy`).not.toMatch(/dataset/i);
       expect(fr[key], `${key} leaks "dataset" into fr copy`).not.toMatch(/dataset/i);
     }
+  });
+
+  /**
+   * HD-12's closed union resolves to copy on BOTH sides, and `householdMessageKey`'s own
+   * `Record<HouseholdErrorCode, string>` is what makes a new code a compile error rather than a
+   * missing sentence — this asserts the other half: every key it can answer actually exists.
+   */
+  it("has copy for every household refusal the closed union can state", () => {
+    for (const key of HOUSEHOLD_MESSAGE_KEYS) {
+      expect(en[key], `${key} missing in en.json`).toBeTruthy();
+      expect(fr[key], `${key} missing in fr.json`).toBeTruthy();
+    }
+  });
+
+  it("names the capability and never a tier when a plan is the problem", () => {
+    // Billing AD-12: a subscriber on a paid plan that excludes the household ledger is still a
+    // paying customer, so the copy may not call them un-premium or name the tier as the fault.
+    for (const locale of [en, fr]) {
+      for (const key of ["household.checkPlanMissing", "household.errorPremiumRequired"]) {
+        expect(locale[key]).not.toMatch(/premium|advance|classic/i);
+      }
+    }
+  });
+
+  it("tells the inviter that nothing was emailed, with the partner's name in the sentence", () => {
+    // FR-6: Nixus sends no mail, so an invitation nobody is told about simply expires.
+    expect(en["household.pendingNoEmail"]).toMatch(/doesn't send an email/i);
+    expect(en["household.pendingNoEmail"]).toContain("{{name}}");
+    expect(fr["household.pendingNoEmail"]).toMatch(/n'envoie pas de courriel/i);
+    expect(fr["household.pendingNoEmail"]).toContain("{{name}}");
+  });
+
+  it("states the three facts a join dialog has to state", () => {
+    // UX-DR17: what becomes visible, what does not, and how to get out — in that order.
+    for (const locale of [en, fr]) {
+      for (const key of [
+        "household.joinFactShareBody",
+        "household.joinFactPrivateBody",
+        "household.joinFactLeaveBody",
+      ]) {
+        expect(locale[key]).toBeTruthy();
+      }
+    }
+    expect(en["household.joinFactLeaveBody"]).toMatch(/full copy/i);
+    expect(fr["household.joinFactLeaveBody"]).toMatch(/copie compl/i);
   });
 
   it("retires the single-user limitation now that household copy ships", () => {

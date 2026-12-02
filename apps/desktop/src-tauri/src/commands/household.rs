@@ -912,7 +912,7 @@ fn sync_readiness(app: &AppHandle) -> Result<SyncReadiness, AppError> {
     })
 }
 
-async fn signed_in_subject() -> Result<String, AppError> {
+pub(crate) async fn signed_in_subject() -> Result<String, AppError> {
     crate::commands::auth::current_subject()
         .await
         .map_err(|_| AppError::Auth {
@@ -925,7 +925,7 @@ async fn signed_in_subject() -> Result<String, AppError> {
 ///
 /// `recoverable` is the contract's, never this call site's, and a refusal the closed union cannot
 /// name becomes a transient household error rather than a neighbouring code.
-fn refusal_to_error(refusal: HouseholdRefusal) -> AppError {
+pub(crate) fn refusal_to_error(refusal: HouseholdRefusal) -> AppError {
     match refusal {
         HouseholdRefusal::SignedOut => AppError::Auth {
             message: "Sign in to Nixus Cloud to use a household.".to_string(),

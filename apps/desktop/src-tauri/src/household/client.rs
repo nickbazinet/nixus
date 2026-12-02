@@ -331,6 +331,9 @@ pub enum Route {
     Me,
     /// `POST /v1/household/`: forms the household (FR-3).
     Create,
+    /// `PATCH /v1/household/` (FR-15): renames it. Member-only, and refused for a `grace`
+    /// membership (`household_read_only`, HD-9).
+    Rename,
     Invite,
     /// `DELETE /v1/household/invites/{id}`. The id is a validated path SEGMENT
     /// (`invite_path_segment`), never raw caller text.
@@ -352,6 +355,7 @@ pub enum Route {
 enum Method {
     Get,
     Post,
+    Patch,
     Delete,
 }
 
@@ -364,6 +368,7 @@ impl Route {
             Self::Credentials => format!("{base}/credentials"),
             Self::Me => format!("{base}/me"),
             Self::Create => format!("{base}/"),
+            Self::Rename => format!("{base}/"),
             Self::Invite => format!("{base}/invites"),
             Self::RevokeInvite(id) => format!("{base}/invites/{id}"),
             Self::Accept(id) => format!("{base}/invites/{id}/accept"),
@@ -376,6 +381,7 @@ impl Route {
     fn method(&self) -> Method {
         match self {
             Self::Me => Method::Get,
+            Self::Rename => Method::Patch,
             Self::RevokeInvite(_) | Self::RemoveMember(_) => Method::Delete,
             Self::Credentials
             | Self::Create
@@ -538,6 +544,10 @@ async fn attempt(
     let request = match method {
         Method::Get => client.get(url),
         Method::Delete => client.delete(url),
+        Method::Patch => client
+            .patch(url)
+            .header("Content-Type", "application/json")
+            .body(body.unwrap_or("{}").to_string()),
         Method::Post => client
             .post(url)
             .header("Content-Type", "application/json")
@@ -667,6 +677,19 @@ pub async fn post_household(
     request: &CreateHouseholdRequestWire,
 ) -> Result<HouseholdMembershipWire, HouseholdRefusal> {
     send(Route::Create, Some(&to_body(request)?), expected_sub).await
+}
+
+/// `PATCH /v1/household/` (FR-15): renames the household.
+///
+/// Member-only and with no entitlement check of its own (36.4's decision): renaming takes nothing
+/// from anyone, and the answer is the whole of `HouseholdMe` with the bumped version, so the
+/// caller refreshes its cached name from the service's own statement rather than from what was
+/// typed.
+pub async fn patch_household(
+    expected_sub: &str,
+    request: &RenameHouseholdRequestWire,
+) -> Result<HouseholdMeWire, HouseholdRefusal> {
+    send(Route::Rename, Some(&to_body(request)?), expected_sub).await
 }
 
 /// `POST /v1/household/invites` (FR-4): invites one email address.

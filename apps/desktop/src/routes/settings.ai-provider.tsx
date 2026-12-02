@@ -1,7 +1,7 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { SegmentedNav, SegmentedNavItem } from "@nixus/shared";
 import { PageHeader } from "../components/shared/PageHeader";
+import { SettingsSubNav } from "../components/settings/SettingsSubNav";
 import { GeneralSettings } from "../components/settings/GeneralSettings";
 import { ReadingStatementsSettings } from "../components/settings/ReadingStatementsSettings";
 import { YourDataSettings } from "../components/settings/YourDataSettings";
@@ -15,8 +15,8 @@ function isSectionId(value: unknown): value is SettingsSectionId {
 }
 
 // The four sub-surfaces are search-param destinations on this one route rather than four route
-// files: `routeTree.gen.ts` is generated and cannot be hand-extended here. They are still real
-// router links with real URLs and working back/forward, which is what SegmentedNav requires.
+// files, so that they stay one page with one strip. Household sits beside them as a real route
+// (`/settings/household`), because it is the one Settings surface other things address.
 export const Route = createFileRoute("/settings/ai-provider")({
   component: SettingsPage,
   validateSearch: (
@@ -24,13 +24,6 @@ export const Route = createFileRoute("/settings/ai-provider")({
   ): { section?: SettingsSectionId } =>
     isSectionId(search.section) ? { section: search.section } : {},
 });
-
-const NAV_ITEMS: { id: SettingsSectionId; labelKey: string }[] = [
-  { id: "general", labelKey: "settings.navGeneral" },
-  { id: "reading", labelKey: "settings.navReadingStatements" },
-  { id: "data", labelKey: "settings.navYourData" },
-  { id: "about", labelKey: "settings.navAbout" },
-];
 
 function SettingsPage() {
   const { t } = useTranslation();
@@ -40,28 +33,9 @@ function SettingsPage() {
   return (
     <div>
       {/* Sections sit above the title, exactly where Finance's sub-surfaces sit, so every module
-       * reads tabs -> kicker -> title in the same order. */}
-      <SegmentedNav
-        aria-label={t("settings.subNavLabel")}
-        className="mb-section-gap"
-        data-testid="settings-sub-nav"
-      >
-        {NAV_ITEMS.map((item) => (
-          <SegmentedNavItem
-            key={item.id}
-            active={item.id === active}
-            render={
-              <Link
-                to="/settings/ai-provider"
-                search={{ section: item.id }}
-                data-testid={`settings-nav-${item.id}`}
-              />
-            }
-          >
-            {t(item.labelKey)}
-          </SegmentedNavItem>
-        ))}
-      </SegmentedNav>
+       * reads tabs -> kicker -> title in the same order. The strip itself is shared with
+       * `/settings/household`, which is a real route beside these four sections. */}
+      <SettingsSubNav active={active} />
 
       <PageHeader
         title={t("settings.title")}

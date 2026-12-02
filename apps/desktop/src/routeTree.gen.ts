@@ -35,6 +35,7 @@ import { Route as SpendingTransactionsRouteImport } from './routes/spending.tran
 import { Route as SpendingRecurringRouteImport } from './routes/spending.recurring'
 import { Route as SpendingIncomeRouteImport } from './routes/spending.income'
 import { Route as SpendingBudgetRouteImport } from './routes/spending.budget'
+import { Route as SettingsHouseholdRouteImport } from './routes/settings.household'
 import { Route as SettingsAiProviderRouteImport } from './routes/settings.ai-provider'
 import { Route as InsightsYearSummaryRouteImport } from './routes/insights.year-summary'
 import { Route as InsightsTrendsRouteImport } from './routes/insights.trends'
@@ -174,6 +175,11 @@ const SpendingBudgetRoute = SpendingBudgetRouteImport.update({
   path: '/spending/budget',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsHouseholdRoute = SettingsHouseholdRouteImport.update({
+  id: '/household',
+  path: '/household',
+  getParentRoute: () => SettingsRoute,
+} as any)
 const SettingsAiProviderRoute = SettingsAiProviderRouteImport.update({
   id: '/ai-provider',
   path: '/ai-provider',
@@ -229,6 +235,7 @@ export interface FileRoutesByFullPath {
   '/insights/trends': typeof InsightsTrendsRoute
   '/insights/year-summary': typeof InsightsYearSummaryRoute
   '/settings/ai-provider': typeof SettingsAiProviderRoute
+  '/settings/household': typeof SettingsHouseholdRoute
   '/spending/budget': typeof SpendingBudgetRoute
   '/spending/income': typeof SpendingIncomeRoute
   '/spending/recurring': typeof SpendingRecurringRoute
@@ -261,6 +268,7 @@ export interface FileRoutesByTo {
   '/insights/trends': typeof InsightsTrendsRoute
   '/insights/year-summary': typeof InsightsYearSummaryRoute
   '/settings/ai-provider': typeof SettingsAiProviderRoute
+  '/settings/household': typeof SettingsHouseholdRoute
   '/spending/budget': typeof SpendingBudgetRoute
   '/spending/income': typeof SpendingIncomeRoute
   '/spending/recurring': typeof SpendingRecurringRoute
@@ -297,6 +305,7 @@ export interface FileRoutesById {
   '/insights/trends': typeof InsightsTrendsRoute
   '/insights/year-summary': typeof InsightsYearSummaryRoute
   '/settings/ai-provider': typeof SettingsAiProviderRoute
+  '/settings/household': typeof SettingsHouseholdRoute
   '/spending/budget': typeof SpendingBudgetRoute
   '/spending/income': typeof SpendingIncomeRoute
   '/spending/recurring': typeof SpendingRecurringRoute
@@ -334,6 +343,7 @@ export interface FileRouteTypes {
     | '/insights/trends'
     | '/insights/year-summary'
     | '/settings/ai-provider'
+    | '/settings/household'
     | '/spending/budget'
     | '/spending/income'
     | '/spending/recurring'
@@ -366,6 +376,7 @@ export interface FileRouteTypes {
     | '/insights/trends'
     | '/insights/year-summary'
     | '/settings/ai-provider'
+    | '/settings/household'
     | '/spending/budget'
     | '/spending/income'
     | '/spending/recurring'
@@ -401,6 +412,7 @@ export interface FileRouteTypes {
     | '/insights/trends'
     | '/insights/year-summary'
     | '/settings/ai-provider'
+    | '/settings/household'
     | '/spending/budget'
     | '/spending/income'
     | '/spending/recurring'
@@ -632,6 +644,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SpendingBudgetRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/household': {
+      id: '/settings/household'
+      path: '/household'
+      fullPath: '/settings/household'
+      preLoaderRoute: typeof SettingsHouseholdRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/settings/ai-provider': {
       id: '/settings/ai-provider'
       path: '/ai-provider'
@@ -710,11 +729,13 @@ const CarRouteWithChildren = CarRoute._addFileChildren(CarRouteChildren)
 
 interface SettingsRouteChildren {
   SettingsAiProviderRoute: typeof SettingsAiProviderRoute
+  SettingsHouseholdRoute: typeof SettingsHouseholdRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsAiProviderRoute: SettingsAiProviderRoute,
+  SettingsHouseholdRoute: SettingsHouseholdRoute,
   SettingsIndexRoute: SettingsIndexRoute,
 }
 
