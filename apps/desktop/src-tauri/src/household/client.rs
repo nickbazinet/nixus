@@ -337,6 +337,11 @@ pub enum Route {
     RevokeInvite(String),
     Accept(String),
     Decline(String),
+    /// `POST /v1/household/leave` (FR-38): the caller leaves their own household.
+    Leave,
+    /// `DELETE /v1/household/members/{sub}` (FR-39): removes the OTHER member. The sub is a
+    /// validated path SEGMENT (`member_path_segment`), never raw caller text.
+    RemoveMember(String),
 }
 
 /// Which HTTP method a route is sent with.
@@ -363,18 +368,21 @@ impl Route {
             Self::RevokeInvite(id) => format!("{base}/invites/{id}"),
             Self::Accept(id) => format!("{base}/invites/{id}/accept"),
             Self::Decline(id) => format!("{base}/invites/{id}/decline"),
+            Self::Leave => format!("{base}/leave"),
+            Self::RemoveMember(sub) => format!("{base}/members/{sub}"),
         }
     }
 
     fn method(&self) -> Method {
         match self {
             Self::Me => Method::Get,
-            Self::RevokeInvite(_) => Method::Delete,
+            Self::RevokeInvite(_) | Self::RemoveMember(_) => Method::Delete,
             Self::Credentials
             | Self::Create
             | Self::Invite
             | Self::Accept(_)
-            | Self::Decline(_) => Method::Post,
+            | Self::Decline(_)
+            | Self::Leave => Method::Post,
         }
     }
 }
@@ -396,6 +404,25 @@ fn invite_path_segment(invite_id: &str) -> Result<String, HouseholdRefusal> {
         Ok(invite_id.to_string())
     } else {
         Err(HouseholdRefusal::refused("invite_not_found"))
+    }
+}
+
+/// A member `sub` this build will put in a URL path (FR-39).
+///
+/// Validated for the same reason `invite_path_segment` is, and refused as `not_member`: a value
+/// carrying `/`, `.`, `..` or a percent escape could address a route the caller did not name, and
+/// from the caller's side a sub that cannot be a sub names no member of their household.
+fn member_path_segment(member_sub: &str) -> Result<String, HouseholdRefusal> {
+    let usable = !member_sub.is_empty()
+        && member_sub.len() <= 64
+        && member_sub
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+
+    if usable {
+        Ok(member_sub.to_string())
+    } else {
+        Err(HouseholdRefusal::refused("not_member"))
     }
 }
 
@@ -683,6 +710,34 @@ pub async fn post_decline(
     let id = invite_path_segment(invite_id)?;
 
     send(Route::Decline(id), None, expected_sub).await
+}
+
+/// `POST /v1/household/leave` (FR-38): the caller leaves their own household.
+///
+/// The answer is the service's own statement that the membership has ended, and the caller's
+/// household is `archived` by the same transaction when they were the last live member (FR-40).
+/// It carries no body: the subject of the departure is the access token's own sub, so there is
+/// nothing a client could assert — and an empty JSON object is sent for the same reason
+/// `post_credentials` sends one.
+pub async fn post_leave(expected_sub: &str) -> Result<HouseholdMeWire, HouseholdRefusal> {
+    send(Route::Leave, Some(&serde_json::json!({})), expected_sub).await
+}
+
+/// `DELETE /v1/household/members/{sub}` (FR-39): removes the OTHER member.
+///
+/// Removing YOURSELF through this route is refused by the service (37.1's `malformed_request`),
+/// and refused here first: the desktop knows its own sub, so the request is never formed.
+pub async fn delete_member(
+    expected_sub: &str,
+    member_sub: &str,
+) -> Result<HouseholdMeWire, HouseholdRefusal> {
+    if member_sub == expected_sub {
+        return Err(HouseholdRefusal::refused("household_unsupported_operation"));
+    }
+
+    let sub = member_path_segment(member_sub)?;
+
+    send(Route::RemoveMember(sub), None, expected_sub).await
 }
 
 fn to_body<T: Serialize>(request: &T) -> Result<serde_json::Value, HouseholdRefusal> {
@@ -1523,5 +1578,67 @@ mod tests {
                 "a stated refusal spends no refresh budget ({code})"
             );
         }
+    }
+
+    /// AC (37.1's routes, from the desktop): leaving is a POST to `/leave` and removing the other
+    /// member is a DELETE of `/members/{sub}` — the two shapes 37.1 implemented, so a desktop that
+    /// sent either as the other would be refused by the dispatcher.
+    #[test]
+    fn the_two_departure_routes_are_the_methods_and_paths_the_service_implements() {
+        let _guard = crate::credentials::test_keyring_guard();
+
+        assert_eq!(Route::Leave.url(), format!("{PRODUCTION_BASE_URL}/leave"));
+        assert_eq!(Route::Leave.method(), Method::Post);
+
+        let sub = "66666666-7777-8888-9999-000000000000";
+        assert_eq!(
+            Route::RemoveMember(sub.to_string()).url(),
+            format!("{PRODUCTION_BASE_URL}/members/{sub}")
+        );
+        assert_eq!(
+            Route::RemoveMember(sub.to_string()).method(),
+            Method::Delete
+        );
+    }
+
+    /// A member sub becomes a URL PATH SEGMENT, so anything that could address another route is
+    /// refused before a request is formed — and refused as `not_member`, because from the caller's
+    /// side a value that cannot be a sub names nobody in their household.
+    #[test]
+    fn a_member_sub_that_could_address_another_route_is_refused_before_anything_is_sent() {
+        for value in [
+            "",
+            "../credentials",
+            "a/b",
+            "%2e%2e",
+            "sub.1",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(
+                member_path_segment(value).expect_err("refused"),
+                HouseholdRefusal::refused("not_member"),
+                "{value:?} must never reach a URL"
+            );
+        }
+
+        assert_eq!(
+            member_path_segment("66666666-7777-8888-9999-000000000000").expect("accepted"),
+            "66666666-7777-8888-9999-000000000000"
+        );
+    }
+
+    /// 37.1 refuses self-removal through the DELETE route; the desktop knows its own sub, so the
+    /// request is never formed — and the code is the contract's client-only one, which is exactly
+    /// what "use the other route" means on this side.
+    #[tokio::test]
+    async fn removing_yourself_through_the_member_route_never_reaches_the_service() {
+        let sub = "66666666-7777-8888-9999-000000000000";
+
+        assert_eq!(
+            delete_member(sub, sub)
+                .await
+                .expect_err("self-removal is refused"),
+            HouseholdRefusal::refused("household_unsupported_operation")
+        );
     }
 }

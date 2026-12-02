@@ -1527,6 +1527,15 @@ pub struct Dataset {
     pub is_default: bool,
     /// RFC 3339 timestamp.
     pub created_at: String,
+    /// HD-10: this local profile is the private copy a departure left behind, which is the only
+    /// thing the picker's "Household copy" badge is drawn from.
+    ///
+    /// A FLAG and not a derivation: `linked_from` names the household dataset the copy was taken
+    /// from, and that dataset is deleted by the very conversion that makes the copy — so after a
+    /// departure nothing else on disk could answer the question. `#[serde(default)]` so every
+    /// registry a shipped version wrote still reads, as `false`.
+    #[serde(default)]
+    pub household_copy: bool,
 }
 
 /// One persisted Home Surface widget (PRD FR-8). `spec_json` is the Surface-Validated description:

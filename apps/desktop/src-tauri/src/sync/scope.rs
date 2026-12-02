@@ -524,6 +524,24 @@ impl ScopeCredentialError {
             _ => None,
         }
     }
+
+    /// Whether the household broker refused because the membership has ENDED (HD-10's trigger).
+    ///
+    /// Distinct from every other refusal and from a pin mismatch: it is not a fault to retry or
+    /// freeze on, it is the statement that this dataset's household is over, and the device's
+    /// answer to it is to keep the data as a private copy. Only the household arm can be it — an
+    /// identity pool has no concept of membership.
+    pub(in crate::sync) fn ended_membership(&self) -> bool {
+        matches!(
+            self,
+            Self::Household(CredentialsError::Refused(
+                crate::household::client::HouseholdRefusal::Refused {
+                    code: Some("not_member"),
+                    ..
+                }
+            ))
+        )
+    }
 }
 
 /// The scope's second job: where credentials come from. A trait so the engine holds one of these
@@ -1113,6 +1131,40 @@ mod tests {
             ))
             .code(),
             "account_mismatch"
+        );
+    }
+
+    /// HD-10's trigger, told apart from every other refusal: `not_member` means the membership has
+    /// ENDED, so the device keeps the shared ledger as a private copy. `household_read_only` is
+    /// HD-9's grace week and must NOT be it — converting there would take a lapsed member's
+    /// household away a week early — and a pin mismatch is a fault, not a departure.
+    #[test]
+    fn only_a_not_member_refusal_is_an_ended_membership() {
+        let refusal = |code: &'static str| {
+            ScopeCredentialError::Household(CredentialsError::Refused(HouseholdRefusal::Refused {
+                code: Some(code),
+                recoverable: false,
+            }))
+        };
+
+        assert!(refusal("not_member").ended_membership());
+
+        for code in ["household_read_only", "premium_required", "rate_limited"] {
+            assert!(
+                !refusal(code).ended_membership(),
+                "{code} must not read as a departure"
+            );
+        }
+        assert!(
+            !ScopeCredentialError::Household(CredentialsError::PrefixMismatch).ended_membership()
+        );
+        assert!(
+            !ScopeCredentialError::Household(CredentialsError::Expired).ended_membership(),
+            "an expired session is re-brokered, not converted"
+        );
+        assert!(
+            !ScopeCredentialError::Account(GatedError::Auth(AuthError::Session)).ended_membership(),
+            "an identity pool has no concept of membership"
         );
     }
 }

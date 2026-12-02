@@ -1,6 +1,7 @@
-//! What forming or joining a household implies beyond the request itself (FR-3, FR-5, FR-10).
+//! What forming, joining or LEAVING a household implies beyond the request itself (FR-3, FR-5,
+//! FR-10, FR-39).
 //!
-//! Three pieces of work, and all three are BACKGROUND work:
+//! Three pieces of transfer work, and all three are BACKGROUND work:
 //!
 //! 1. the first snapshot of a household the caller just formed, so the second member bootstraps
 //!    from `snap/LATEST` instead of replaying a log that does not exist yet;
@@ -19,6 +20,9 @@
 //! snapshot is only ever the FIRST one), and it delegates the transfer itself to a
 //! [`HouseholdTransfer`] so the decisions are testable without an object store. The production
 //! implementation is the household sync engine.
+//!
+//! The END of a household on this computer is here too (HD-10), and it is the one piece of work
+//! that is NOT background: see [`convert_to_private_copy`].
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -332,6 +336,319 @@ impl HouseholdTransfer for EngineTransfer {
     }
 }
 
+// ---------------------------------------------------------------------------
+// HD-10: the end of a household on this computer
+// ---------------------------------------------------------------------------
+
+/// The durable record of a departure, written BEFORE anything is copied or removed and kept until
+/// the member has read the notice it carries (HD-10).
+///
+/// It is the whole crash-safety argument. Every step of the conversion is derivable from it plus
+/// the registry, so a process that dies at any point restarts from the marker and finishes — and
+/// because the copy is registered before the original is removed, the two states the marker can
+/// be found in are "the original is still there" and "the copy is", never neither and never two
+/// live household datasets.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Departure {
+    pub household_id: String,
+    pub household_name: String,
+    pub member_sub: String,
+    /// The household dataset being converted; the idempotence key of the whole operation.
+    pub household_dataset_id: String,
+    /// The label the copy carries, decided once so a resumed conversion cannot rename it.
+    pub copy_label: String,
+    /// The private copy, once it is registered.
+    pub copy_dataset_id: Option<String>,
+    /// Whether the household was the OPEN profile when the departure was recorded, which is what
+    /// makes the copy the active one (story AC 2).
+    pub was_active: bool,
+    /// `false` while steps are still owed. `true` once the copy exists and the household dataset
+    /// is gone — from then on the marker is only the notice.
+    pub completed: bool,
+    pub recorded_at: String,
+}
+
+/// What the frontend needs for the notice of AC 2 (the copy; the copy's name and the household's).
+/// The UI is 37.3's; this is the statement it renders.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DepartureNotice {
+    pub copy_dataset_id: String,
+    pub household_name: String,
+    pub copy_label: String,
+}
+
+impl Departure {
+    /// The notice, once there is a copy to open. `None` while the conversion is still owed: a
+    /// notice naming no profile has nothing for "Open the copy" to open.
+    pub fn notice(&self) -> Option<DepartureNotice> {
+        Some(DepartureNotice {
+            copy_dataset_id: self.copy_dataset_id.clone()?,
+            household_name: self.household_name.clone(),
+            copy_label: self.copy_label.clone(),
+        })
+    }
+}
+
+/// How far a conversion has been driven. Ordered, and the order IS the safety argument: the copy
+/// is registered before the original is removed, so no crash can leave zero copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    /// The marker is on disk.
+    Marker,
+    /// The copy exists, is registered, is unlinked and is recorded in the marker.
+    Copy,
+    /// The copy is the open profile (when the household was).
+    Activate,
+    /// The household dataset's directory and registry entry are gone.
+    Remove,
+    /// The marker says `completed`; only the notice is left.
+    Done,
+}
+
+const DEPARTURE_FILE: &str = "household-departure.json";
+
+/// The parts of a conversion that need the running app, behind a trait so the ORDER and every
+/// crash point are testable with no Tauri app and no object store — the same seam
+/// [`HouseholdTransfer`] is for the transfers.
+pub trait DepartureHost {
+    /// Flushes `dataset_id`'s WAL into its main database file and leaves no connection of this
+    /// process open to it, because the next thing that happens is a copy of that one file (AD-9).
+    fn close_for_copy(&mut self, dataset_id: &str) -> Result<(), AppError>;
+
+    /// Makes `dataset_id` the open profile.
+    fn activate(&mut self, dataset_id: &str) -> Result<(), AppError>;
+
+    /// Which dataset is open, if any.
+    fn active_dataset_id(&self) -> Option<String>;
+}
+
+fn departure_path(root: &Path) -> PathBuf {
+    root.join(DEPARTURE_FILE)
+}
+
+/// The departure this computer still owes work for, or the notice it still owes the member.
+///
+/// An unreadable or unparsable file is `None` and never an error: this is read on the launch path,
+/// and a corrupt marker must degrade to "nothing owed" rather than refuse to start the app
+/// (AD-16). The cost of that degradation is bounded by the ordering — whichever of the original or
+/// the copy exists is a complete, openable profile.
+pub fn load_departure(root: &Path) -> Option<Departure> {
+    let raw = std::fs::read_to_string(departure_path(root)).ok()?;
+
+    serde_json::from_str::<Departure>(&raw).ok()
+}
+
+fn save_departure(root: &Path, departure: &Departure) -> Result<(), AppError> {
+    crate::json_store::write_json_atomic(&departure_path(root), departure)
+}
+
+/// Forgets the notice, once the member has read it. Idempotent.
+pub fn clear_departure(root: &Path) -> Result<(), AppError> {
+    match std::fs::remove_file(departure_path(root)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AppError::File {
+            message: format!("Failed to clear the household departure notice: {error}"),
+        }),
+    }
+}
+
+/// The copy's name: `"<household> — copy, <date>"` (HD-10, UX-DR24).
+///
+/// An em dash and the member's local date, and bounded to the registry's own label limit so a
+/// 60-character household name cannot mint an unrenameable label. Pure, and the date travels in,
+/// so the dialog of 37.3 can show exactly the name the conversion will use.
+pub fn copy_label(household_name: &str, date: &str) -> String {
+    let proposed = format!("{} — copy, {}", household_name.trim(), date);
+
+    if proposed.chars().count() <= crate::datasets::MAX_DATASET_LABEL_CHARS {
+        return proposed;
+    }
+
+    // The date is what makes the name identifiable a year later, so the NAME is what gives way.
+    let suffix = format!(" — copy, {date}");
+    let room = crate::datasets::MAX_DATASET_LABEL_CHARS - suffix.chars().count();
+    let trimmed: String = household_name.trim().chars().take(room).collect();
+
+    format!("{}{}", trimmed.trim_end(), suffix)
+}
+
+/// Today, in the member's own time zone: the copy is named for the day they left, as they
+/// experienced it.
+pub fn today_local() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// Records the intent to convert, or returns the one already recorded for this dataset.
+///
+/// The FIRST durable step and the only one that is not idempotent by re-derivation: everything
+/// after it is reconstructible from this file plus the registry. A marker already on disk for the
+/// same dataset is returned UNCHANGED — its label and its `was_active` are what a resumed
+/// conversion must keep, or a retry would mint a differently-named copy.
+pub fn record_departure(
+    root: &Path,
+    state: &HouseholdState,
+    household_dataset_id: &str,
+    was_active: bool,
+) -> Result<Departure, AppError> {
+    if let Some(existing) = load_departure(root) {
+        if existing.household_dataset_id == household_dataset_id {
+            return Ok(existing);
+        }
+
+        // Unreachable while a member may be in one household at a time (HD-1), and overwritten
+        // rather than refused if it ever happens: the previous marker's dataset is either already
+        // converted (the marker is only a notice) or unreachable, and refusing here would leave
+        // the member unable to keep the copy of the household they just left.
+        warn!("a household departure marker for another dataset was replaced");
+    }
+
+    let departure = Departure {
+        household_id: state.household_id.clone(),
+        household_name: state.household_name.clone(),
+        member_sub: state.member_sub.clone(),
+        household_dataset_id: household_dataset_id.to_string(),
+        copy_label: copy_label(&state.household_name, &today_local()),
+        copy_dataset_id: None,
+        was_active,
+        completed: false,
+        recorded_at: chrono::Utc::now().to_rfc3339(),
+    };
+
+    save_departure(root, &departure)?;
+
+    Ok(departure)
+}
+
+/// Runs every step a recorded departure still owes (HD-10).
+///
+/// Under the file-swap guard: the CALLER has already shut the sync actor down (its two connections
+/// are AD-11's, and only the caller can await that), and `close_for_copy` is what releases this
+/// process's own handle on the file about to be copied. The order is
+/// **copy → register → activate → delete the original**, which is what makes every crash point
+/// recoverable: the copy is a registered, openable profile before the household dataset stops
+/// being one, so the member can never end up with neither.
+///
+/// Idempotent at every step and safe to call on a `completed` marker (it does nothing).
+pub fn convert_to_private_copy(
+    root: &Path,
+    host: &mut dyn DepartureHost,
+    departure: &Departure,
+) -> Result<Departure, AppError> {
+    convert_up_to(root, host, departure, Step::Done)
+}
+
+/// [`convert_to_private_copy`], stopped after `last`.
+///
+/// A bounded run rather than a test hook: it is how the crash-point tests prove that stopping
+/// after ANY step leaves a state the next run completes, and `convert_to_private_copy` is the
+/// unbounded case.
+pub fn convert_up_to(
+    root: &Path,
+    host: &mut dyn DepartureHost,
+    departure: &Departure,
+    last: Step,
+) -> Result<Departure, AppError> {
+    let mut departure = departure.clone();
+
+    if departure.completed {
+        return Ok(departure);
+    }
+
+    // Step::Marker. Re-asserted rather than assumed: a caller may hold a `Departure` it built
+    // without writing it, and the marker must be on disk before the first irreversible step.
+    save_departure(root, &departure)?;
+    if last == Step::Marker {
+        return Ok(departure);
+    }
+
+    // Step::Copy.
+    let copy = ensure_copy(root, host, &departure)?;
+    if departure.copy_dataset_id.as_deref() != Some(copy.id.as_str()) {
+        departure.copy_dataset_id = Some(copy.id.clone());
+        save_departure(root, &departure)?;
+    }
+    if last == Step::Copy {
+        return Ok(departure);
+    }
+
+    // Step::Activate, before the removal and not after it: the household dataset cannot be
+    // deleted while it is the open one (`delete_household_dataset_at` refuses it), and a member
+    // who was looking at the household must land on the copy rather than on nothing.
+    let household_is_open =
+        host.active_dataset_id().as_deref() == Some(&departure.household_dataset_id);
+    if (departure.was_active || household_is_open)
+        && host.active_dataset_id().as_deref() != Some(copy.id.as_str())
+    {
+        host.activate(&copy.id)?;
+    }
+    if last == Step::Activate {
+        return Ok(departure);
+    }
+
+    // Step::Remove.
+    crate::datasets::delete_household_dataset_at(
+        root,
+        &departure.household_dataset_id,
+        host.active_dataset_id().as_deref(),
+    )?;
+    if last == Step::Remove {
+        return Ok(departure);
+    }
+
+    // Step::Done.
+    departure.completed = true;
+    save_departure(root, &departure)?;
+
+    info!("the household was converted into a private copy on this computer");
+
+    Ok(departure)
+}
+
+/// The copy, made if it does not exist yet.
+///
+/// Registry FIRST, and that is the whole of "never two copies": a run that died after the registry
+/// write but before the marker was updated finds its own copy through `linked_from` and touches
+/// the source file not at all — which also makes this correct after the original is already gone.
+fn ensure_copy(
+    root: &Path,
+    host: &mut dyn DepartureHost,
+    departure: &Departure,
+) -> Result<Dataset, AppError> {
+    let entries = crate::datasets::load_registry_at(root)?;
+
+    if let Some(existing) =
+        crate::datasets::household_copy_entry_for(&entries, &departure.household_dataset_id)
+    {
+        return Ok(existing.clone());
+    }
+
+    // No copy and no original is the one state the ordering forbids, so it is reported rather
+    // than papered over: completing the marker here would tell the member their data was kept
+    // when it was not.
+    if !entries
+        .iter()
+        .any(|entry| entry.id == departure.household_dataset_id)
+    {
+        return Err(AppError::File {
+            message: "The household profile is no longer on this computer and no copy of it was \
+                      registered."
+                .to_string(),
+        });
+    }
+
+    // AD-9's guard, on this process's own handle: the copy is of one file, so every committed page
+    // has to be in that file and nothing may hold it open while it is read.
+    host.close_for_copy(&departure.household_dataset_id)?;
+
+    crate::datasets::copy_household_to_local_dataset_at(
+        root,
+        &departure.household_dataset_id,
+        &departure.copy_label,
+        &db_path(root, &departure.household_dataset_id),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +713,7 @@ mod tests {
             linked_from: None,
             is_default: false,
             created_at: "2026-12-02T00:00:00Z".to_string(),
+            household_copy: false,
         }
     }
 
@@ -553,5 +871,391 @@ mod tests {
             state::load(dir.path(), SUB).and_then(|state| state.dataset_id),
             Some("household-dataset".to_string())
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // HD-10: the private copy
+    // -----------------------------------------------------------------------
+
+    /// Records every app-dependent step, so the ORDER is assertable with no Tauri app.
+    #[derive(Default)]
+    struct FakeHost {
+        calls: Vec<String>,
+        active: Option<String>,
+        closed: bool,
+    }
+
+    impl DepartureHost for FakeHost {
+        fn close_for_copy(&mut self, dataset_id: &str) -> Result<(), AppError> {
+            self.calls.push(format!("close:{dataset_id}"));
+            self.closed = true;
+            Ok(())
+        }
+
+        fn activate(&mut self, dataset_id: &str) -> Result<(), AppError> {
+            self.calls.push(format!("activate:{dataset_id}"));
+            self.active = Some(dataset_id.to_string());
+            Ok(())
+        }
+
+        fn active_dataset_id(&self) -> Option<String> {
+            self.active.clone()
+        }
+    }
+
+    /// A household dataset on a fresh root, with a budget group of the shared ledger and a row in
+    /// every sync table, so the copy can be shown to carry the data and none of the link.
+    fn household_at(root: &Path) -> Dataset {
+        datasets::bootstrap_registry_at(root).expect("the registry bootstraps");
+
+        let (dataset, created) =
+            datasets::find_or_create_household_dataset_at(root, HID, SUB, "Our place")
+                .expect("the household dataset is created");
+        assert!(created);
+
+        let conn = crate::db::open_configured(&db_path(root, &dataset.id)).expect("open");
+        conn.execute_batch(
+            "INSERT INTO budget_groups (id, name) VALUES (1, 'Shared');
+             INSERT INTO sync_state
+                 (id, install_id, machine_fingerprint, link_state, identity_id, owner_sub)
+                 VALUES (1, '0123456789abcdef',
+                         'ab00000000000000000000000000000000000000000000000000000000000000',
+                         'linked', 'us-east-1:abc', 'sub-1');
+             INSERT INTO sync_uuid (table_name, row_id, uuid)
+                 VALUES ('budget_groups', 1, x'000102030405060708090a0b0c0d0e0f');
+             INSERT INTO sync_log (install, hlc, kind, table_name, row_uuid, column_name)
+                 VALUES ('0123456789abcdef', '0000000000000001-0123456789abcdef', 'field',
+                         'budget_groups', x'000102030405060708090a0b0c0d0e0f', 'name');
+             INSERT INTO sync_field_state (table_name, row_uuid, columns)
+                 VALUES ('budget_groups', x'000102030405060708090a0b0c0d0e0f',
+                         x'0001046e616d65303030303030303030303030303030312d30313233343536373839616263646566bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+             INSERT INTO sync_applied_vector (install, seq, applied_offset)
+                 VALUES ('fedcba9876543210', 4, 0);
+             INSERT INTO sync_tombstone
+                 (table_name, row_uuid, hlc, install, row_json, deleted_at, purge_after)
+                 VALUES ('expenses', x'0f0e0d0c0b0a09080706050403020100',
+                         '0000000000000002-0123456789abcdef', '0123456789abcdef',
+                         '{\"id\":1}', '2026-10-01 00:00:00', '2026-10-31 00:00:00');",
+        )
+        .expect("the shared ledger is seeded");
+        drop(conn);
+
+        dataset
+    }
+
+    fn copies(root: &Path) -> Vec<Dataset> {
+        datasets::load_registry_at(root)
+            .expect("the registry reads")
+            .into_iter()
+            .filter(|entry| entry.household_copy)
+            .collect()
+    }
+
+    fn households(root: &Path) -> Vec<Dataset> {
+        datasets::load_registry_at(root)
+            .expect("the registry reads")
+            .into_iter()
+            .filter(|entry| entry.kind.is_household())
+            .collect()
+    }
+
+    fn count(conn: &rusqlite::Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap_or_else(|error| panic!("count {table}: {error}"))
+    }
+
+    /// AC 1: the conversion closes the connection to the file first (AD-9's guard), copies the
+    /// household dataset into a new `Local` profile labelled "<household> — copy, <date>", clears
+    /// its sync tables (AD-15), registers it, and deletes the household dataset's directory.
+    #[test]
+    fn leaving_copies_the_household_into_an_unlinked_local_profile_and_deletes_the_original() {
+        let dir = TempDir::new().expect("temp dir");
+        let household = household_at(dir.path());
+        let mut host = FakeHost::default();
+
+        let departure = record_departure(dir.path(), &known("Our place"), &household.id, false)
+            .expect("the marker is recorded");
+        let converted = convert_to_private_copy(dir.path(), &mut host, &departure)
+            .expect("the conversion completes");
+
+        let copy = copies(dir.path()).pop().expect("exactly one copy exists");
+        assert_eq!(
+            copy.kind,
+            DatasetKind::Local,
+            "the copy is a normal profile"
+        );
+        assert_eq!(copy.cognito_sub, None, "a local copy belongs to no account");
+        assert_eq!(copy.linked_from.as_deref(), Some(household.id.as_str()));
+        assert!(
+            copy.label.starts_with("Our place — copy, "),
+            "{}",
+            copy.label
+        );
+        assert_eq!(converted.copy_dataset_id.as_deref(), Some(copy.id.as_str()));
+        assert!(converted.completed);
+
+        assert_eq!(
+            host.calls.first().map(String::as_str),
+            Some(format!("close:{}", household.id).as_str()),
+            "the file is closed BEFORE it is copied (AD-9)"
+        );
+
+        let conn = crate::db::open_configured(&db_path(dir.path(), &copy.id)).expect("open");
+        assert_eq!(
+            count(&conn, "budget_groups"),
+            1,
+            "the shared history is what the copy is FOR"
+        );
+        for table in [
+            "sync_state",
+            "sync_uuid",
+            "sync_log",
+            "sync_field_state",
+            "sync_applied_vector",
+            "sync_tombstone",
+        ] {
+            assert_eq!(
+                count(&conn, table),
+                0,
+                "{table} must be cleared: the copy is unlinked (AD-15)"
+            );
+        }
+        drop(conn);
+
+        assert!(
+            households(dir.path()).is_empty(),
+            "the household dataset is deregistered"
+        );
+        assert!(
+            !datasets::dataset_dir_from_root(dir.path(), &household.id).exists(),
+            "the household dataset's directory is deleted"
+        );
+    }
+
+    /// AC 2: a member who was looking at the household lands on the copy, and the notice names the
+    /// copy and the household it was taken from.
+    #[test]
+    fn a_household_that_was_open_hands_the_member_the_copy_and_a_notice() {
+        let dir = TempDir::new().expect("temp dir");
+        let household = household_at(dir.path());
+        let mut host = FakeHost {
+            active: Some(household.id.clone()),
+            ..FakeHost::default()
+        };
+
+        let departure = record_departure(dir.path(), &known("Our place"), &household.id, true)
+            .expect("the marker is recorded");
+        let converted = convert_to_private_copy(dir.path(), &mut host, &departure)
+            .expect("the conversion completes");
+
+        let copy = copies(dir.path()).pop().expect("the copy exists");
+        assert_eq!(
+            host.active.as_deref(),
+            Some(copy.id.as_str()),
+            "the copy becomes the active profile"
+        );
+        assert!(
+            host.calls
+                .iter()
+                .position(|call| call.starts_with("activate:"))
+                .expect("the copy is activated")
+                > 0,
+            "the copy is activated only after it exists"
+        );
+
+        let notice = converted.notice().expect("a notice names the copy");
+        assert_eq!(notice.copy_dataset_id, copy.id);
+        assert_eq!(notice.household_name, "Our place");
+        assert_eq!(notice.copy_label, copy.label);
+    }
+
+    /// A household this member was NOT looking at is converted without touching the open profile:
+    /// a discovery or a `/credentials` refusal must not move somebody out of their own ledger.
+    #[test]
+    fn a_household_that_was_not_open_leaves_the_active_profile_alone() {
+        let dir = TempDir::new().expect("temp dir");
+        let household = household_at(dir.path());
+        let mut host = FakeHost {
+            active: Some("default".to_string()),
+            ..FakeHost::default()
+        };
+
+        let departure = record_departure(dir.path(), &known("Our place"), &household.id, false)
+            .expect("the marker is recorded");
+        convert_to_private_copy(dir.path(), &mut host, &departure)
+            .expect("the conversion completes");
+
+        assert_eq!(host.active.as_deref(), Some("default"));
+        assert!(!host.calls.iter().any(|call| call.starts_with("activate:")));
+    }
+
+    /// AC 3, the one that matters: a crash after ANY step leaves a state the next run completes,
+    /// with exactly one copy and no household dataset. Never two live household datasets (there
+    /// was only ever one, and the copy is `Local`), and never zero copies (the copy is registered
+    /// before the original stops being one).
+    #[test]
+    fn a_crash_at_every_step_is_completed_by_the_next_run_with_exactly_one_copy() {
+        for crash_after in [
+            Step::Marker,
+            Step::Copy,
+            Step::Activate,
+            Step::Remove,
+            Step::Done,
+        ] {
+            let dir = TempDir::new().expect("temp dir");
+            let household = household_at(dir.path());
+
+            let departure = record_departure(dir.path(), &known("Our place"), &household.id, true)
+                .expect("the marker is recorded");
+
+            // The interrupted run.
+            let mut crashed = FakeHost {
+                active: Some(household.id.clone()),
+                ..FakeHost::default()
+            };
+            convert_up_to(dir.path(), &mut crashed, &departure, crash_after)
+                .unwrap_or_else(|error| panic!("the run up to {crash_after:?} failed: {error:?}"));
+
+            // Whatever was found on disk is all the next run gets: a new process, a new host, and
+            // the marker re-read rather than the value the crashed run held.
+            let owed = load_departure(dir.path()).expect("the marker survived the crash");
+            let mut restarted = FakeHost {
+                active: crashed.active.clone(),
+                ..FakeHost::default()
+            };
+            let finished = convert_to_private_copy(dir.path(), &mut restarted, &owed)
+                .unwrap_or_else(|error| {
+                    panic!("the resume after {crash_after:?} failed: {error:?}")
+                });
+
+            assert!(finished.completed, "crash after {crash_after:?}");
+            assert_eq!(
+                copies(dir.path()).len(),
+                1,
+                "crash after {crash_after:?}: exactly one copy, never zero and never two"
+            );
+            assert!(
+                households(dir.path()).is_empty(),
+                "crash after {crash_after:?}: no live household dataset is left"
+            );
+            assert_eq!(
+                restarted.active.as_deref(),
+                Some(copies(dir.path())[0].id.as_str()),
+                "crash after {crash_after:?}: the member still lands on the copy"
+            );
+
+            let conn = crate::db::open_configured(&db_path(dir.path(), &copies(dir.path())[0].id))
+                .expect("the copy opens");
+            assert_eq!(
+                count(&conn, "budget_groups"),
+                1,
+                "crash after {crash_after:?}"
+            );
+            assert_eq!(count(&conn, "sync_state"), 0, "crash after {crash_after:?}");
+        }
+    }
+
+    /// A completed conversion is a notice and nothing else: re-running it copies nothing, deletes
+    /// nothing and touches no file.
+    #[test]
+    fn a_completed_conversion_is_not_run_again() {
+        let dir = TempDir::new().expect("temp dir");
+        let household = household_at(dir.path());
+        let mut host = FakeHost::default();
+
+        let departure = record_departure(dir.path(), &known("Our place"), &household.id, false)
+            .expect("the marker is recorded");
+        let done = convert_to_private_copy(dir.path(), &mut host, &departure).expect("converted");
+
+        let mut again = FakeHost::default();
+        convert_to_private_copy(dir.path(), &mut again, &done).expect("a no-op");
+
+        assert!(again.calls.is_empty(), "nothing is re-done");
+        assert_eq!(copies(dir.path()).len(), 1);
+    }
+
+    /// The marker is the authority on the label and on which dataset is being converted, so a
+    /// second trigger (a `/credentials` refusal arriving after a voluntary leave) joins the
+    /// conversion already under way instead of starting a differently-named one.
+    #[test]
+    fn a_second_trigger_reuses_the_recorded_departure() {
+        let dir = TempDir::new().expect("temp dir");
+        let household = household_at(dir.path());
+
+        let first = record_departure(dir.path(), &known("Our place"), &household.id, true)
+            .expect("the first marker");
+        let second = record_departure(dir.path(), &known("Renamed since"), &household.id, false)
+            .expect("the second trigger");
+
+        assert_eq!(first, second, "one departure, one label, one `was_active`");
+    }
+
+    /// Nothing to copy is not a failure: the membership ended before this computer ever made the
+    /// dataset, so the next run has no work and the marker says so.
+    #[test]
+    fn a_departure_whose_household_dataset_was_never_made_is_reported_rather_than_completed() {
+        let dir = TempDir::new().expect("temp dir");
+        datasets::bootstrap_registry_at(dir.path()).expect("the registry bootstraps");
+        let mut host = FakeHost::default();
+
+        let departure = record_departure(dir.path(), &known("Our place"), "never-existed", false)
+            .expect("the marker is recorded");
+        let error = convert_to_private_copy(dir.path(), &mut host, &departure)
+            .expect_err("completing it would claim a copy that does not exist");
+
+        assert!(matches!(error, AppError::File { .. }), "{error:?}");
+        assert!(
+            !load_departure(dir.path())
+                .expect("the marker is kept")
+                .completed
+        );
+    }
+
+    /// UX-DR24's name, and bounded by the registry's own label limit so a 60-character household
+    /// name cannot mint a label the picker would refuse to rename.
+    #[test]
+    fn the_copys_name_is_the_household_the_word_copy_and_the_date() {
+        assert_eq!(
+            copy_label("Our place", "2026-12-02"),
+            "Our place — copy, 2026-12-02"
+        );
+        assert_eq!(
+            copy_label("  Our place  ", "2026-12-02"),
+            "Our place — copy, 2026-12-02"
+        );
+
+        let longest = copy_label(&"é".repeat(60), "2026-12-02");
+        assert!(
+            longest.chars().count() <= crate::datasets::MAX_DATASET_LABEL_CHARS,
+            "{} characters",
+            longest.chars().count()
+        );
+        assert!(longest.ends_with(" — copy, 2026-12-02"));
+    }
+
+    #[test]
+    fn the_notice_names_nothing_until_there_is_a_copy_to_open() {
+        let dir = TempDir::new().expect("temp dir");
+        let departure =
+            record_departure(dir.path(), &known("Our place"), "household-dataset", true)
+                .expect("the marker is recorded");
+
+        assert_eq!(departure.notice(), None);
+
+        clear_departure(dir.path()).expect("the notice clears");
+        clear_departure(dir.path()).expect("clearing twice is not an error");
+        assert_eq!(load_departure(dir.path()), None);
+    }
+
+    /// AD-16, on the launch path: a damaged marker reads as "nothing owed" rather than failing the
+    /// start. Safe because of the ordering — whichever of the two profiles exists is complete.
+    #[test]
+    fn a_corrupt_marker_reads_as_nothing_owed() {
+        let dir = TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join(DEPARTURE_FILE), "{ not json").expect("written");
+
+        assert_eq!(load_departure(dir.path()), None);
     }
 }

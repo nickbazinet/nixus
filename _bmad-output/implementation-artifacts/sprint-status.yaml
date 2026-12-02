@@ -320,7 +320,7 @@ development_status:
   # Epic 37: Leave, remove, and plan lapse — safely
   epic-37: in-progress
   37-1-leave-or-remove-a-member-service: done
-  37-2-keep-a-private-copy-when-i-leave-or-am-removed: backlog
+  37-2-keep-a-private-copy-when-i-leave-or-am-removed: done
   37-3-leave-and-remove-from-settings: backlog
   37-4-billing-announces-entitlement-changes: done
   37-5-grace-and-removal-lifecycle-service: done

@@ -145,6 +145,33 @@ pub fn record_access(
     )
 }
 
+/// Marks this member `removed` without waiting for the conversion that follows (HD-10).
+///
+/// Written the moment the service says the membership has ended, and BEFORE the household dataset
+/// is copied or deleted: the status is what `authorize_selection` refuses on, so a relaunch in the
+/// middle of a conversion cannot reopen the shared ledger and capture an edit into a log that can
+/// never publish. The household name is kept, because the notice is named after it.
+///
+/// A no-op when this computer knows of a different household, for the same reason
+/// `record_access` is: an answer about one household says nothing about another.
+pub fn record_removed(root: &Path, sub: &str, household_id: &str) -> Result<(), AppError> {
+    let Some(known) = load(root, sub) else {
+        return Ok(());
+    };
+    if known.household_id != household_id || known.status == "removed" {
+        return Ok(());
+    }
+
+    save(
+        root,
+        &HouseholdState {
+            status: "removed".to_string(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            ..known
+        },
+    )
+}
+
 /// The state an answer from `GET /me`, `POST /`, or an accept implies.
 ///
 /// Built here rather than at each call site so three commands cannot record three different shapes
@@ -370,5 +397,33 @@ mod tests {
 
         assert_eq!(from_membership(&answer, None).status, "removed");
         assert!(!from_membership(&answer, None).may_open());
+    }
+
+    /// HD-10: the moment the service says the membership has ended, the cache says `removed` —
+    /// which is what `authorize_selection` refuses on while the conversion is still owed. The
+    /// household NAME survives, because the copy and the notice are named after it.
+    #[test]
+    fn a_membership_that_has_ended_is_recorded_removed_before_anything_is_copied() {
+        let dir = TempDir::new().expect("temp dir");
+        save(dir.path(), &state("active", Some(ACCESS_READ_WRITE))).expect("the state saves");
+
+        record_removed(dir.path(), SUB, HID).expect("the status records");
+
+        let after = load(dir.path(), SUB).expect("still known");
+        assert_eq!(after.status, "removed");
+        assert!(!after.may_open(), "the shared ledger stops opening");
+        assert_eq!(
+            after.household_name, "Our place",
+            "the copy is named for it"
+        );
+        assert_eq!(after.dataset_id.as_deref(), Some("dataset-1"));
+
+        record_removed(dir.path(), SUB, "0000aaaa-bbbb-cccc-dddd-eeeeffff1111")
+            .expect("another household's departure is a no-op");
+        record_removed(dir.path(), OTHER, HID).expect("another subject is a no-op");
+        assert_eq!(
+            load(dir.path(), SUB).map(|state| state.status),
+            Some("removed".to_string())
+        );
     }
 }

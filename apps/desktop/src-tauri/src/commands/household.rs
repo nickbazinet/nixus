@@ -53,6 +53,9 @@ pub struct HouseholdStatus {
     pub eligible: bool,
     /// Whether personal sync is linked and not frozen — FR-3's precondition for forming one.
     pub sync_ready: bool,
+    /// HD-10: the private copy a departure left behind, until the member has read the notice.
+    /// `None` both when nothing was converted and while the conversion is still owed.
+    pub departure: Option<lifecycle::DepartureNotice>,
 }
 
 /// FR-3's starting point for a brand-new household budget.
@@ -204,6 +207,10 @@ pub async fn household_status(app: AppHandle) -> Result<HouseholdStatus, AppErro
             .is_some_and(|state| state.read_only() == ReadOnly::Household),
         eligible,
         sync_ready: sync_ready.ready(),
+        // Read from the marker and not from the membership cache, which the conversion clears:
+        // the notice has to survive a relaunch, because a departure discovered at launch
+        // completes before any surface is mounted to hear the event.
+        departure: lifecycle::load_departure(&root).and_then(|departure| departure.notice()),
     })
 }
 
@@ -380,6 +387,262 @@ pub fn record_brokered_access(
 }
 
 // ---------------------------------------------------------------------------
+// FR-38, FR-39, HD-10: leaving, removing, and the private copy
+// ---------------------------------------------------------------------------
+
+/// Leaves the household and keeps everything we had as a private profile (FR-38, FR-39, HD-10).
+///
+/// The ORDER is the safety argument, and it is the mirror image of `household_create`'s:
+///
+/// 1. `POST /v1/household/leave` ends the membership. Until it answers, nothing local has changed
+///    — a service outage leaves the member exactly as they were, still in the household.
+/// 2. The membership is marked `removed` locally, which is what stops the dataset being opened
+///    read-write while the conversion is owed.
+/// 3. The conversion runs (HD-10). It is NOT background work, unlike every transfer in this
+///    module: the member is waiting to be told their copy exists, and `Open the copy` has nothing
+///    to open until it does. It is crash-safe instead of asynchronous
+///    (`lifecycle::convert_to_private_copy`).
+///
+/// A conversion that fails is reported, and the marker it left behind is what the next launch
+/// finishes: the membership has already ended server-side, so there is nothing to roll back to.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn household_leave(app: AppHandle) -> Result<HouseholdStatus, AppError> {
+    let subject = signed_in_subject().await?;
+    let root = datasets::global_root(&app)?;
+
+    let known = household_state::load(&root, &subject).ok_or_else(|| AppError::Household {
+        code: "not_member".to_string(),
+        message: "This computer knows of no household to leave.".to_string(),
+        recoverable: client::is_recoverable("not_member"),
+    })?;
+
+    client::post_leave(&subject)
+        .await
+        .map_err(refusal_to_error)?;
+
+    record_locally(&app, "left", "");
+    depart(&app, &root, &known).await?;
+
+    household_status(app).await
+}
+
+/// Removes the other member (FR-39).
+///
+/// Nothing local is converted: the REMAINING member keeps the household, and the departed member's
+/// own copy is made on THEIR computer by the `not_member` their next `/me` or `/credentials`
+/// answers (HD-10). The audit row records the action and not the person — a member's `sub` is as
+/// identifying as their email, and NFR-5 keeps both out of a row that travels.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn household_remove_member(
+    app: AppHandle,
+    member_sub: String,
+) -> Result<HouseholdStatus, AppError> {
+    let subject = signed_in_subject().await?;
+
+    client::delete_member(&subject, member_sub.trim())
+        .await
+        .map_err(refusal_to_error)?;
+
+    record_locally(&app, "removed_member", "");
+    emit_status(&app);
+
+    household_status(app).await
+}
+
+/// Forgets the departure notice, once the member has read it (37.3's dismissal).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn household_dismiss_departure(app: AppHandle) -> Result<HouseholdStatus, AppError> {
+    lifecycle::clear_departure(&datasets::global_root(&app)?)?;
+
+    household_status(app).await
+}
+
+/// HD-10's trigger from the sync side: `/credentials` answered `not_member`.
+///
+/// Best-effort and never fails the caller, which is the engine's `connect`: the refusal has
+/// already stopped every request, and a conversion that could not start now is started by the
+/// next launch's sweep from the marker or from `/me`.
+pub fn note_not_member(app: &AppHandle, subject: &str, household_id: &str) {
+    let app = app.clone();
+    let subject = subject.to_string();
+    let household_id = household_id.to_string();
+
+    tauri::async_runtime::spawn(async move {
+        let Ok(root) = datasets::global_root(&app) else {
+            return;
+        };
+        let Some(known) = household_state::load(&root, &subject) else {
+            return;
+        };
+        if known.household_id != household_id {
+            return;
+        }
+
+        match depart(&app, &root, &known).await {
+            Ok(()) => emit_status(&app),
+            Err(error) => warn!(
+                "The private copy of a household this computer is no longer in could not be \
+                 completed; it will be retried ({})",
+                code_of(&error)
+            ),
+        }
+    });
+}
+
+/// Finishes every departure this computer still owes, from the durable marker alone.
+///
+/// Spawned from launch and never awaited by it (NFR-8). It is what makes the conversion
+/// crash-safe in practice: a process that died anywhere between the marker and the removal is
+/// completed here, with no service call and no membership left to consult.
+pub fn spawn_departure_recovery(app: &AppHandle) {
+    let app = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let Ok(root) = datasets::global_root(&app) else {
+            return;
+        };
+        let Some(owed) = lifecycle::load_departure(&root).filter(|owed| !owed.completed) else {
+            return;
+        };
+
+        match resume(&app, &root, &owed).await {
+            Ok(()) => emit_status(&app),
+            Err(error) => warn!(
+                "An interrupted household departure could not be finished and will be retried \
+                 ({})",
+                code_of(&error)
+            ),
+        }
+    });
+}
+
+/// Records the departure and converts, for a member this computer knows is out (HD-10).
+///
+/// A no-op when there is no local household dataset: the membership ended before this computer
+/// ever made one, so there is nothing to keep a copy of — the cache is simply forgotten.
+async fn depart(
+    app: &AppHandle,
+    root: &std::path::Path,
+    known: &household_state::HouseholdState,
+) -> Result<(), AppError> {
+    let Some(dataset_id) = known.dataset_id.clone() else {
+        household_state::clear(root, &known.member_sub)?;
+        return Ok(());
+    };
+
+    // Before any file is touched: while the conversion is owed, the household dataset must not be
+    // openable read-write (`authorize_selection` refuses a `removed` membership), so a relaunch in
+    // the middle of it cannot capture an edit into a log that can never publish.
+    household_state::record_removed(root, &known.member_sub, &known.household_id)?;
+
+    let was_active = datasets::active_dataset_id(&app.state::<DbState>())
+        .map(|active| active == dataset_id)
+        .unwrap_or(false);
+    let departure = lifecycle::record_departure(root, known, &dataset_id, was_active)?;
+
+    resume(app, root, &departure).await
+}
+
+/// Drives one recorded departure to completion under the file-swap guard (AD-9).
+///
+/// The shutdown is awaited HERE and not inside the conversion, because only an async caller can:
+/// the actor holds its own connection plus AD-11's apply connection to the household file, and
+/// `stop` alone merely queues a message. `ensure_started` runs on every outcome, so a failed
+/// conversion leaves the app syncing whatever dataset is open rather than silently unsynced.
+async fn resume(
+    app: &AppHandle,
+    root: &std::path::Path,
+    departure: &lifecycle::Departure,
+) -> Result<(), AppError> {
+    crate::commands::sync::shutdown(app).await;
+
+    let converted = {
+        let mut host = AppDepartureHost { app };
+        lifecycle::convert_to_private_copy(root, &mut host, departure)
+    };
+
+    crate::commands::sync::ensure_started(app);
+
+    let converted = converted?;
+
+    // Last, and only once the copy exists and the household dataset is gone: until then the
+    // `removed` status is what keeps the household dataset shut, and clearing the cache earlier
+    // would leave a relaunch nothing to refuse on.
+    household_state::clear(root, &departure.member_sub)?;
+    crate::commands::datasets::set_household_read_only(app, ReadOnly::No);
+
+    emit_departure(app, &converted);
+
+    Ok(())
+}
+
+/// The running app's half of the conversion (`lifecycle::DepartureHost`).
+struct AppDepartureHost<'a> {
+    app: &'a AppHandle,
+}
+
+impl lifecycle::DepartureHost for AppDepartureHost<'_> {
+    /// Flushes the household database's WAL into its main file, so the copy of that one file is
+    /// complete (AD-9) — the same guard `export_backup` takes, and for the same reason.
+    ///
+    /// Two cases, and the difference is which connection holds the file: the OPEN dataset is
+    /// checkpointed under `DbState`'s guard (so a switch between the flush and the copy cannot
+    /// point them at different datasets), and a household this member was not looking at is
+    /// opened, checkpointed and closed again — its last session's WAL may still hold committed
+    /// pages that the copy would otherwise lose.
+    fn close_for_copy(&mut self, dataset_id: &str) -> Result<(), AppError> {
+        let state = self.app.state::<DbState>();
+        let active = state.0.lock().map_err(|e| AppError::Database {
+            message: e.to_string(),
+        })?;
+
+        if active.id.as_deref() == Some(dataset_id) {
+            let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+            return crate::commands::backup::checkpoint_for_export(conn);
+        }
+        drop(active);
+
+        let root = datasets::global_root(self.app)?;
+        let conn = crate::db::open_configured(&lifecycle::db_path(&root, dataset_id))?;
+        let checkpointed = crate::commands::backup::checkpoint_for_export(&conn);
+        drop(conn);
+
+        checkpointed
+    }
+
+    fn activate(&mut self, dataset_id: &str) -> Result<(), AppError> {
+        crate::commands::datasets::select_dataset_now(self.app, dataset_id)
+    }
+
+    fn active_dataset_id(&self) -> Option<String> {
+        datasets::active_dataset_id(&self.app.state::<DbState>()).ok()
+    }
+}
+
+/// The `household:status` event, carrying the notice for 37.3's copy (HD-10's AC 2).
+///
+/// The SAME event every other mutation emits, with a payload instead of a second event name: a
+/// surface re-reads `household_status`, which is the only statement of what is true, and the
+/// payload only saves it from having to poll for the one fact that is not in the cache any more.
+fn emit_departure(app: &AppHandle, departure: &lifecycle::Departure) {
+    let _ = app.emit(STATUS_EVENT, departure.notice());
+}
+
+/// A value-free label for a departure failure (NFR-5): no household name, dataset id or path.
+fn code_of(error: &AppError) -> &'static str {
+    match error {
+        AppError::Household { .. } => "household_refused",
+        AppError::Auth { .. } => "auth",
+        AppError::Database { .. } => "database",
+        AppError::File { .. } => "file",
+        AppError::Validation { .. } => "validation",
+        AppError::NotConfigured => "not_configured",
+        _ => "unknown",
+    }
+}
+
+// ---------------------------------------------------------------------------
 // FR-10: the second computer
 // ---------------------------------------------------------------------------
 
@@ -409,6 +672,19 @@ pub fn spawn_discovery(app: &AppHandle, subject: &str) {
 async fn discover(app: &AppHandle, subject: &str) -> Result<Option<()>, AppError> {
     let me = match client::get_me(subject).await {
         Ok(me) => me,
+        // 36.3's `not_member`: the pointer still exists and this member's own row is `removed`, a
+        // partially applied removal. HD-10's trigger all the same — the membership has ended, so
+        // the private copy is owed, and the service is the authority on that.
+        Err(HouseholdRefusal::Refused {
+            code: Some("not_member"),
+            ..
+        }) => {
+            let root = datasets::global_root(app)?;
+            if let Some(known) = household_state::load(&root, subject) {
+                depart(app, &root, &known).await?;
+            }
+            return Ok(Some(()));
+        }
         // Not an error for the caller: an outage, a signed-out session or a missing scope all mean
         // "nothing learned", and the personal ledger does not depend on the answer (NFR-8).
         Err(refusal) => {
@@ -422,8 +698,12 @@ async fn discover(app: &AppHandle, subject: &str) -> Result<Option<()>, AppError
 
     let Some(membership) = me.membership else {
         // Authoritative: the service says this person is in no household, so a cached one here is
-        // stale (they left, or were removed while this computer was off).
-        household_state::clear(&datasets::global_root(app)?, subject)?;
+        // stale (they left, or were removed while this computer was off). HD-10: the household
+        // dataset on this computer becomes their private copy rather than being abandoned.
+        let root = datasets::global_root(app)?;
+        if let Some(known) = household_state::load(&root, subject) {
+            depart(app, &root, &known).await?;
+        }
         return Ok(Some(()));
     };
 
@@ -576,11 +856,22 @@ fn record_locally(app: &AppHandle, action: &str, starting_budget: &str) {
 /// Named rather than left implicit, because "every command writes an audit row" is the easy wrong
 /// reading of the acceptance criterion.
 #[cfg(test)]
-const UNAUDITED_COMMANDS: [&str; 3] = [
+const UNAUDITED_COMMANDS: [&str; 4] = [
     "household_invite",
     "household_revoke_invite",
     "household_decline",
+    // The notice is read, not changed: dismissing it mutates no ledger row.
+    "household_dismiss_departure",
 ];
+
+/// Every action `record_locally` may write, as a closed vocabulary (NFR-5).
+///
+/// `household_remove_member` is audited even though it writes no ledger row, and that is
+/// deliberate: it is the most destructive thing one member can do to the other, and the row
+/// records only that it happened — never WHO, because a member's `sub` is as identifying as their
+/// email and this row lives in a dataset that travels.
+#[cfg(test)]
+const AUDITED_ACTIONS: [&str; 4] = ["created", "accepted", "left", "removed_member"];
 
 fn sync_readiness(app: &AppHandle) -> Result<SyncReadiness, AppError> {
     let state = app.state::<DbState>();
@@ -830,7 +1121,7 @@ mod tests {
     /// either way (NFR-5).
     #[test]
     fn only_the_two_commands_that_change_something_local_are_audited() {
-        assert_eq!(UNAUDITED_COMMANDS.len(), 3);
+        assert_eq!(UNAUDITED_COMMANDS.len(), 4);
         assert!(!UNAUDITED_COMMANDS.contains(&"household_create"));
         assert!(!UNAUDITED_COMMANDS.contains(&"household_accept"));
 
@@ -918,6 +1209,89 @@ mod tests {
             let code = refusal_code(&refusal);
             assert!(!code.is_empty());
             assert!(code.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+        }
+    }
+
+    /// AC: leaving and removing are audited, with a closed vocabulary and no sub, email or
+    /// household name in the row (NFR-5).
+    #[test]
+    fn the_departure_actions_are_audited_as_values_free_actions() {
+        for action in AUDITED_ACTIONS {
+            assert!(
+                action.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{action} must be a closed-vocabulary label, not a value"
+            );
+            assert!(!UNAUDITED_COMMANDS.contains(&action));
+        }
+
+        assert!(AUDITED_ACTIONS.contains(&"left"));
+        assert!(AUDITED_ACTIONS.contains(&"removed_member"));
+        assert_eq!(crate::db::audit::entity_table("household"), None);
+    }
+
+    /// HD-10's two triggers are the service's statements and nothing else: a voluntary leave, and
+    /// `/me` or `/credentials` reporting `not_member`. A refusal that means anything else must not
+    /// start a conversion — above all `household_read_only`, which is HD-9's grace week.
+    #[test]
+    fn only_a_not_member_refusal_is_a_departure() {
+        let departure = |code: &'static str| {
+            matches!(
+                refusal_to_error(HouseholdRefusal::Refused {
+                    code: Some(code),
+                    recoverable: client::is_recoverable(code),
+                }),
+                AppError::Household { ref code, .. } if code == "not_member"
+            )
+        };
+
+        assert!(departure("not_member"));
+        for code in [
+            "household_read_only",
+            "premium_required",
+            "rate_limited",
+            "household_full",
+        ] {
+            assert!(!departure(code), "{code} must not read as a departure");
+        }
+    }
+
+    /// The notice carries the two things 37.3's copy needs and nothing else — no household id, no
+    /// member sub (NFR-5).
+    #[test]
+    fn the_departure_notice_carries_only_what_the_notice_says() {
+        let notice = lifecycle::DepartureNotice {
+            copy_dataset_id: "copy-1".to_string(),
+            household_name: "Our place".to_string(),
+            copy_label: "Our place — copy, 2026-12-02".to_string(),
+        };
+
+        let json = serde_json::to_value(&notice).expect("serializes");
+        let members: Vec<&String> = json.as_object().expect("an object").keys().collect();
+
+        assert_eq!(members.len(), 3, "{members:?}");
+        assert!(json.get("copy_dataset_id").is_some());
+        assert!(json.get("household_name").is_some());
+        assert!(json.get("copy_label").is_some());
+        assert!(json.get("member_sub").is_none());
+        assert!(json.get("household_id").is_none());
+    }
+
+    /// Every departure failure reaches the log as a code, never a value (NFR-5).
+    #[test]
+    fn a_logged_departure_failure_is_a_code_and_never_a_value() {
+        for error in [
+            AppError::File {
+                message: "/Users/someone/Library/.../Our place".to_string(),
+            },
+            AppError::Validation {
+                message: "Unknown dataset: abc".to_string(),
+                field: None,
+            },
+            AppError::NotConfigured,
+        ] {
+            let code = code_of(&error);
+            assert!(code.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+            assert!(!code.is_empty());
         }
     }
 }

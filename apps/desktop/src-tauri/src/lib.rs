@@ -214,6 +214,12 @@ pub fn run() {
 
             info!("Nixus started, database initialized");
 
+            // HD-10, after the first selection and never awaited: a departure interrupted by a
+            // crash is finished from its own durable marker, with no service call and no
+            // membership left to consult. Launch must not wait for it (NFR-8) and must not be
+            // failed by it — the marker is what the next launch retries from.
+            commands::household::spawn_departure_recovery(&app_handle);
+
             // Initialize AI client synchronously using the active dataset's config.
             // The snapshot is taken in its own scope so the database lock is
             // released before the client's async setup runs below.
@@ -390,6 +396,9 @@ pub fn run() {
             commands::household::household_revoke_invite,
             commands::household::household_accept,
             commands::household::household_decline,
+            commands::household::household_leave,
+            commands::household::household_remove_member,
+            commands::household::household_dismiss_departure,
             commands::spending_trends::get_spending_trends,
             commands::spending_trends::generate_trends_insight,
             commands::yearly_summary::get_yearly_summary,

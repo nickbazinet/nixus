@@ -166,6 +166,7 @@ fn default_dataset_entry() -> Dataset {
         linked_from: None,
         is_default: true,
         created_at: Utc::now().to_rfc3339(),
+        household_copy: false,
     }
 }
 
@@ -240,6 +241,13 @@ pub(crate) fn bootstrap_registry(app: &AppHandle) -> Result<Vec<Dataset>, AppErr
 /// guaranteed it exists.
 pub(crate) fn load_registry(app: &AppHandle) -> Result<Vec<Dataset>, AppError> {
     load_registry_entries(&registry_path(&global_root(app)?))
+}
+
+/// `load_registry` by explicit root, for a caller that already has one and must not take
+/// `AppHandle`'s path lock to answer a registry question (`household::lifecycle`'s conversion,
+/// which is tested with no Tauri app at all).
+pub(crate) fn load_registry_at(root: &Path) -> Result<Vec<Dataset>, AppError> {
+    load_registry_entries(&registry_path(root))
 }
 
 /// A canonical lowercase hyphenated UUID v4, minted from 16 random bytes.
@@ -442,6 +450,7 @@ pub(crate) fn create_dataset_at(root: &Path) -> Result<Dataset, AppError> {
         linked_from: None,
         is_default: false,
         created_at: Utc::now().to_rfc3339(),
+        household_copy: false,
     };
 
     provision_dataset(root, entries, dataset, |_| Ok(()))
@@ -514,6 +523,7 @@ fn cloud_linked_entry(id: String, label: &str, sub: &str, linked_from: Option<&s
         linked_from: linked_from.map(str::to_string),
         is_default: false,
         created_at: Utc::now().to_rfc3339(),
+        household_copy: false,
     }
 }
 
@@ -594,6 +604,7 @@ pub(crate) fn find_or_create_household_dataset_at(
         linked_from: None,
         is_default: false,
         created_at: Utc::now().to_rfc3339(),
+        household_copy: false,
     };
 
     provision_dataset(root, entries, dataset, |_| Ok(())).map(|dataset| (dataset, true))
@@ -620,6 +631,181 @@ pub(crate) fn household_entry_for<'a>(
                 .map(|at| at.timestamp_millis())
                 .unwrap_or(i64::MIN)
         })
+}
+
+/// Story 37.2's HD-10 conversion: the private `Local` copy of a household dataset this member has
+/// left or been removed from.
+///
+/// The copy is a NORMAL local profile from the moment it is registered — no household id, no
+/// `cognito_sub` (it belongs to the computer, not to a cloud account, so it opens after a sign-out
+/// like any other local profile), and `household_copy` set purely so the picker can badge it.
+/// `linked_from` records the household dataset it was taken from, which is also the idempotence
+/// key: a conversion that crashed after the registry write finds its own copy through
+/// `household_copy_entry_for` instead of making a second one.
+///
+/// `source_db` is only ever READ, and the caller is responsible for having checkpointed it under
+/// the file-swap guard (AD-9) — the copy of a database whose WAL still holds committed pages would
+/// silently lose them.
+///
+/// The copy is unlinked as it is provisioned, inside `provision_dataset`'s seed and before
+/// anything can open it: a fresh install identity (AD-4, so two live datasets never append under
+/// one `(install, seq)` space) and every sync table emptied (AD-15, so the copy carries no
+/// household log, no applied vector, no field state and no tombstone that could republish into a
+/// mailbox it is no longer a member of).
+pub(crate) fn copy_household_to_local_dataset_at(
+    root: &Path,
+    household_dataset_id: &str,
+    label: &str,
+    source_db: &Path,
+) -> Result<Dataset, AppError> {
+    let _guard = REGISTRY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let entries = read_registry_for_update(&registry_path(root))?;
+
+    // Idempotence, inside the lock: a crash between the registry write and the caller recording
+    // the id must never produce a second copy of one household.
+    if let Some(existing) = household_copy_entry_for(&entries, household_dataset_id) {
+        return Ok(existing.clone());
+    }
+
+    let dataset = Dataset {
+        id: new_dataset_id(),
+        label: label.to_string(),
+        kind: DatasetKind::Local,
+        cognito_sub: None,
+        linked_from: Some(household_dataset_id.to_string()),
+        is_default: false,
+        created_at: Utc::now().to_rfc3339(),
+        household_copy: true,
+    };
+
+    provision_dataset(root, entries, dataset, |dir| {
+        let copied = dir.join(DB_FILE_NAME);
+        std::fs::copy(source_db, &copied).map_err(|e| AppError::File {
+            message: format!("Failed to copy the household database: {}", e),
+        })?;
+        remint_copied_dataset(&copied)?;
+        unlink_copied_dataset(&copied)
+    })
+}
+
+/// Clears the copy's sync tables, which is AD-15's unlink expressed on a file (HD-10).
+///
+/// Every table of `danger_zone::WIPE_TABLES` whose name is a sync one, which is the same list a
+/// `danger_zone` wipe unlinks with and therefore cannot drift from it: `sync_state` (deleting the
+/// row IS the Unlinked state), `sync_log`, `sync_field_state`, `sync_applied_vector`,
+/// `sync_tombstone`, `sync_pending`, `sync_quarantine`, `sync_uuid` and `sync_image_blobs`.
+///
+/// `sync_uuid` goes too, deliberately: the copy's rows keep their local ids, and a row that kept
+/// its household UUID would be re-adopted by the household's own history if this profile were
+/// ever linked to an account that still syncs that mailbox.
+///
+/// Run on a connection of its own with no capture hook attached and in one transaction, so the
+/// copy either opens unlinked or is rolled back and re-made by the retry.
+fn unlink_copied_dataset(db_path: &Path) -> Result<(), AppError> {
+    let conn = crate::db::open_configured(db_path)?;
+    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+
+    for table in sync_tables() {
+        tx.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+
+    tx.commit()?;
+    drop(conn);
+
+    Ok(())
+}
+
+/// The sync tables, read off `WIPE_TABLES` rather than restated: a migration that adds one gets it
+/// unlinked here for free, and a test pins the derivation.
+fn sync_tables() -> impl Iterator<Item = &'static &'static str> {
+    crate::db::danger_zone::WIPE_TABLES
+        .iter()
+        .filter(|table| table.starts_with("sync_"))
+}
+
+/// The private copy a household dataset was converted into, if this computer already made it.
+pub(crate) fn household_copy_entry_for<'a>(
+    entries: &'a [Dataset],
+    household_dataset_id: &str,
+) -> Option<&'a Dataset> {
+    entries
+        .iter()
+        .filter(|entry| is_valid_dataset_id(&entry.id))
+        .find(|entry| {
+            entry.household_copy && entry.linked_from.as_deref() == Some(household_dataset_id)
+        })
+}
+
+/// Removes a household dataset outright, once its private copy exists (HD-10).
+///
+/// A SECOND deleter and not a widening of `delete_dataset_at`, which refuses every kind but
+/// `Local` on purpose: that refusal is the picker's rule — a member may not delete the shared
+/// ledger out from under the other member — and this path is the one case where the dataset must
+/// go, because the membership it belongs to has ended.
+///
+/// Refuses anything that is not a household entry, and refuses the ACTIVE dataset: the caller
+/// switches to the copy first (AD-6), and removing the directory under a live connection is the
+/// corruption AD-9's guard exists to prevent. Ordering, cleanup and the `REGISTRY_LOCK` discipline
+/// are `delete_dataset_at`'s — directory first so a failed registry write leaves a retryable
+/// deletion rather than an orphaned directory, keyring last.
+///
+/// Idempotent: an id that is no longer registered is success, which is what lets a conversion that
+/// crashed after this step finish rather than re-fail on the half it already did.
+pub(crate) fn delete_household_dataset_at(
+    root: &Path,
+    id: &str,
+    active_id: Option<&str>,
+) -> Result<(), AppError> {
+    let _guard = REGISTRY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let refuse = |message: String| AppError::Validation {
+        message,
+        field: Some("dataset_id".to_string()),
+    };
+
+    // First, because `id` becomes a path component below.
+    if !is_valid_dataset_id(id) || id == DEFAULT_DATASET_ID {
+        return Err(refuse(format!("Unknown dataset: {}", id)));
+    }
+    if active_id == Some(id) {
+        return Err(refuse(
+            "The household profile is still open on this computer".to_string(),
+        ));
+    }
+
+    let path = registry_path(root);
+    let mut entries = read_registry_for_update(&path)?;
+
+    match entries.iter().find(|entry| entry.id == id) {
+        None => return Ok(()),
+        Some(entry) if !entry.kind.is_household() => {
+            return Err(refuse(format!("Dataset {} is not a household profile", id)));
+        }
+        Some(_) => {}
+    }
+
+    remove_dataset_dir(&dataset_dir_from_root(root, id))?;
+
+    entries.retain(|entry| entry.id != id);
+    write_json_atomic(&path, &entries)?;
+
+    crate::credentials::clear_credentials(id);
+
+    if let Err(e) =
+        crate::profile_store::delete_local(&crate::profile_store::profiles_dir(root), id)
+    {
+        warn!(
+            "A departed household's demographics could not be removed and will be swept on the next launch ({})",
+            e
+        );
+    }
+
+    Ok(())
 }
 
 /// Story 35.2's Login branch: the cloud-linked dataset for `sub`, created the
@@ -747,8 +933,7 @@ fn remint_copied_dataset(db_path: &Path) -> Result<(), AppError> {
 /// Counted in `char`s, not bytes: the limit exists so a row stays readable, and a
 /// byte budget would let an accented or CJK name be rejected at half the length an
 /// ASCII one is allowed.
-const MAX_DATASET_LABEL_CHARS: usize = 80;
-
+pub(crate) const MAX_DATASET_LABEL_CHARS: usize = 80;
 /// Trims a submitted label and refuses one that is empty or over-long.
 ///
 /// Parse-not-validate: the rest of the rename path receives a `String` that is
@@ -1012,6 +1197,7 @@ mod tests {
             linked_from: Some("device-a".to_string()),
             is_default: false,
             created_at: "2026-01-01T00:00:00+00:00".to_string(),
+            household_copy: false,
         }
     }
 
@@ -3109,5 +3295,198 @@ mod tests {
             entries.len(),
             "max-plus-one must never mint a label another surviving entry holds"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // HD-10: the private copy of a household this member has left
+    // -----------------------------------------------------------------------
+
+    const COPY_HID: &str = "7f3c2b10-5d6e-4a21-9c84-1b2d3e4f5a60";
+    const COPY_SUB: &str = "66666666-7777-8888-9999-000000000000";
+
+    fn household_root() -> (TempDir, Dataset) {
+        let root = bootstrapped_root();
+        let (dataset, _) =
+            find_or_create_household_dataset_at(root.path(), COPY_HID, COPY_SUB, "Our place")
+                .expect("the household dataset is created");
+
+        let conn = crate::db::open_configured(&dataset_db_path(root.path(), &dataset.id))
+            .expect("the household database opens");
+        conn.execute_batch(
+            "INSERT INTO budget_groups (id, name) VALUES (1, 'Shared');
+             INSERT INTO sync_state
+                 (id, install_id, machine_fingerprint, link_state, identity_id, owner_sub)
+                 VALUES (1, '0123456789abcdef',
+                         'ab00000000000000000000000000000000000000000000000000000000000000',
+                         'linked', 'us-east-1:abc', 'sub-1');",
+        )
+        .expect("the shared ledger is seeded");
+        drop(conn);
+
+        (root, dataset)
+    }
+
+    /// HD-10/AD-15: the copy is a plain local profile with the household's data and none of its
+    /// link — a fresh install identity (AD-4) and every sync table empty.
+    #[test]
+    fn a_household_copy_is_a_local_profile_that_is_unlinked_from_the_household() {
+        let (root, household) = household_root();
+
+        let copy = copy_household_to_local_dataset_at(
+            root.path(),
+            &household.id,
+            "Our place — copy, 2026-12-02",
+            &dataset_db_path(root.path(), &household.id),
+        )
+        .expect("the copy is made");
+
+        assert_eq!(copy.kind, DatasetKind::Local);
+        assert!(copy.household_copy, "the picker badges it from this flag");
+        assert_eq!(copy.cognito_sub, None);
+        assert_eq!(copy.linked_from.as_deref(), Some(household.id.as_str()));
+        assert_eq!(copy.label, "Our place — copy, 2026-12-02");
+
+        let conn = crate::db::open_configured(&dataset_db_path(root.path(), &copy.id))
+            .expect("the copy opens");
+        let groups: i64 = conn
+            .query_row("SELECT COUNT(*) FROM budget_groups", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(groups, 1, "the shared history is what the copy is FOR");
+
+        for table in sync_tables() {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap_or_else(|error| panic!("count {table}: {error}"));
+            assert_eq!(
+                rows, 0,
+                "{table} must be empty: the copy is unlinked (AD-15)"
+            );
+        }
+    }
+
+    /// The idempotence key of the whole conversion: a second call returns the copy that exists
+    /// instead of making another, which is what keeps a crashed conversion from doubling it.
+    #[test]
+    fn a_second_copy_of_one_household_dataset_is_the_first_one() {
+        let (root, household) = household_root();
+        let source = dataset_db_path(root.path(), &household.id);
+
+        let first = copy_household_to_local_dataset_at(root.path(), &household.id, "A", &source)
+            .expect("the first copy");
+        let second = copy_household_to_local_dataset_at(root.path(), &household.id, "B", &source)
+            .expect("the second call");
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.label, "A", "the recorded label wins");
+        assert_eq!(
+            recorded(root.path())
+                .iter()
+                .filter(|entry| entry.household_copy)
+                .count(),
+            1
+        );
+    }
+
+    /// The unlink list is DERIVED from `WIPE_TABLES`, so a migration that adds a sync table gets
+    /// it cleared here without anybody remembering to.
+    #[test]
+    fn the_unlinked_tables_are_every_sync_table_a_wipe_unlinks() {
+        let derived: Vec<&str> = sync_tables().copied().collect();
+
+        assert!(derived.contains(&"sync_state"), "{derived:?}");
+        assert!(derived.contains(&"sync_field_state"), "{derived:?}");
+        assert!(derived.contains(&"sync_applied_vector"), "{derived:?}");
+        assert!(derived.contains(&"sync_tombstone"), "{derived:?}");
+        assert_eq!(
+            derived.len(),
+            crate::db::danger_zone::WIPE_TABLES
+                .iter()
+                .filter(|table| table.starts_with("sync_"))
+                .count()
+        );
+    }
+
+    /// HD-10's deleter is for household datasets only, is refused while the dataset is open
+    /// (AD-9), and is idempotent — which is what lets a conversion that crashed after this step
+    /// finish rather than re-fail on the half it already did.
+    #[test]
+    fn only_a_household_dataset_can_be_deleted_as_a_departure_and_never_while_it_is_open() {
+        let (root, household) = household_root();
+        let local = create_dataset_at(root.path()).expect("a local profile");
+
+        let refused = delete_household_dataset_at(root.path(), &local.id, None)
+            .expect_err("a personal profile is not a departure");
+        assert!(
+            matches!(refused, AppError::Validation { .. }),
+            "{refused:?}"
+        );
+        assert!(recorded(root.path())
+            .iter()
+            .any(|entry| entry.id == local.id));
+
+        let open = delete_household_dataset_at(root.path(), &household.id, Some(&household.id))
+            .expect_err("the open dataset is refused");
+        assert!(matches!(open, AppError::Validation { .. }), "{open:?}");
+
+        delete_household_dataset_at(root.path(), &household.id, Some(&local.id))
+            .expect("the household dataset is deleted");
+        assert!(
+            !dataset_dir_from_root(root.path(), &household.id).exists(),
+            "the directory goes with the entry"
+        );
+        assert!(!recorded(root.path())
+            .iter()
+            .any(|entry| entry.id == household.id));
+
+        delete_household_dataset_at(root.path(), &household.id, Some(&local.id))
+            .expect("deleting it twice is success, so a crashed conversion can finish");
+    }
+
+    /// The Default profile is never a household and must be unreachable through this path, whose
+    /// id becomes a directory component.
+    #[test]
+    fn the_departure_deleter_refuses_default_and_an_unusable_id() {
+        let root = bootstrapped_root();
+
+        for id in [DEFAULT_DATASET_ID, "../escape", ""] {
+            assert!(
+                delete_household_dataset_at(root.path(), id, None).is_err(),
+                "{id} must be refused"
+            );
+        }
+    }
+
+    /// The flag is what the picker reads, so it has to survive a round trip through the registry
+    /// file — and a registry written before this story must still read, as `false`.
+    #[test]
+    fn the_household_copy_flag_round_trips_and_defaults_to_false_on_an_older_registry() {
+        let root = seeded_root(&[local_entry("local-1", "Local Profile 1")]);
+        write_registry(
+            root.path(),
+            r#"[{"id":"local-1","label":"Local Profile 1","kind":"local","cognito_sub":null,
+                 "linked_from":null,"is_default":false,"created_at":"2026-01-01T00:00:00+00:00"}]"#,
+        );
+
+        let entries = load_registry_at(root.path()).expect("an older registry still reads");
+        assert!(!entries[0].household_copy);
+
+        let flagged = Dataset {
+            household_copy: true,
+            linked_from: Some("household-dataset".to_string()),
+            ..local_entry("local-2", "Our place — copy, 2026-12-02")
+        };
+        write_registry(
+            root.path(),
+            &serde_json::to_string(&[entries[0].clone(), flagged]).expect("serialized"),
+        );
+
+        let reread = load_registry_at(root.path()).expect("the registry reads");
+        assert_eq!(
+            household_copy_entry_for(&reread, "household-dataset").map(|entry| entry.id.as_str()),
+            Some("local-2")
+        );
+        assert_eq!(household_copy_entry_for(&reread, "another-dataset"), None);
     }
 }

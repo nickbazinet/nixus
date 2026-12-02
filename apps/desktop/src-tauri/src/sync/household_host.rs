@@ -438,6 +438,18 @@ impl SyncHost for HouseholdDatasetHost {
             let scope = self.scope();
             let source = HouseholdCredentialSource::new(&self.household_id, &self.credentials);
             let brokered = source.credentials().await.map_err(|error| {
+                // HD-10's trigger: the broker says this membership has ENDED. The device's answer
+                // is to keep the shared ledger as a private copy, started here because this is
+                // where the refusal is first seen — and the dataset this engine runs on is the one
+                // being converted, so the fault it returns must still stop the cycle.
+                if error.ended_membership() {
+                    crate::commands::household::note_not_member(
+                        &self.app,
+                        &self.member_sub,
+                        &self.household_id,
+                    );
+                }
+
                 // A broker answering for ANOTHER household is the same fault as a vend for another
                 // identity (36.6): state `error` and the persisted freeze, never a retry.
                 match error.pin_mismatch() {
