@@ -170,10 +170,14 @@ mod tests {
     /// the same rule for the billing API: it is the only module that may obtain a statement,
     /// a Checkout URL or a Portal URL, so a second one fails here instead of becoming a second
     /// place a Cognito access token — or a commerce redirect — can originate.
-    const NETWORKED_MODULES: [&str; 6] = [
+    /// `household/client.rs` is the sole household client (HD-12) and the only module that may
+    /// obtain a brokered household session, so a second one fails here instead of becoming a
+    /// second place a Cognito access token — or an AWS session — can originate.
+    const NETWORKED_MODULES: [&str; 7] = [
         "ai/hosted_bedrock.rs",
         "billing_client.rs",
         "commands/auth.rs",
+        "household/client.rs",
         "maintenance/catalog.rs",
         "profile_client.rs",
         "stock/yahoo.rs",

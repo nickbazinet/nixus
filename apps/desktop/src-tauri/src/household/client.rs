@@ -13,6 +13,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::commands::auth::{self, AccessTokenAuth, HOUSEHOLD_SCOPE};
+use crate::error::AppError;
+
 /// The closed error union (HD-12), in the contract's own order. Order is asserted, not just
 /// membership: the two lists are read side by side by anyone changing them.
 pub const ERROR_CODES: [&str; ERROR_CODE_COUNT] = [
@@ -266,6 +269,279 @@ pub struct HouseholdErrorWire {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HouseholdErrorEnvelopeWire {
     pub error: HouseholdErrorWire,
+}
+
+// ---------------------------------------------------------------------------
+// The HTTP client (Story 36.6). This half is why HD-12 names one file: the base URL, the
+// route table and the Bearer token for the household API exist here and nowhere else, so a
+// second module reaching for household data fails `commands/cloud_link.rs`'s networked-module
+// guard instead of quietly becoming a second place a Cognito access token can be sent.
+//
+// No credential is *read* here: the only one is a call-time access token from
+// `commands/auth.rs`, checked against `HOUSEHOLD_SCOPE` before any request leaves — so this
+// module must never call `credentials.rs` or `keyring_core`.
+// ---------------------------------------------------------------------------
+
+/// Compiled into every build, and the only household base URL a release binary can reach
+/// (HD-3's broker). The `/v1/household` stage path the shared contract documents.
+const PRODUCTION_BASE_URL: &str = "https://api.nixusapp.com/v1/household";
+
+#[cfg(debug_assertions)]
+const OVERRIDE_ENV: &str = "NIXUS_HOUSEHOLD_API_BASE_URL";
+
+/// Lets the tests below drive the real client against a loopback stub. `#[cfg(test)]`, so it
+/// does not exist in any shipped binary — the seam `billing_client.rs` uses, and the reason the
+/// `debug_assertions` override can stay `https`-only with no exception.
+#[cfg(test)]
+const TEST_OVERRIDE_ENV: &str = "NIXUS_TEST_HOUSEHOLD_API_BASE_URL";
+
+const REQUEST_TIMEOUT_SECS: u64 = 15;
+
+fn base_url() -> String {
+    #[cfg(test)]
+    if let Ok(raw) = std::env::var(TEST_OVERRIDE_ENV) {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    if let Ok(raw) = std::env::var(OVERRIDE_ENV) {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.starts_with("https://") {
+            return trimmed.to_string();
+        }
+        if !trimmed.is_empty() {
+            // The Bearer access token travels on this connection, so anything but `https` is
+            // refused outright rather than honoured with a warning.
+            tracing::warn!("Ignoring the household API base URL override: it must be https");
+        }
+    }
+
+    PRODUCTION_BASE_URL.to_string()
+}
+
+/// The routes this build knows. Only `/credentials` ships in Story 36.6; 36.8 adds the rest as
+/// its commands need them, so an unused route never exists as an untested code path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Credentials,
+}
+
+impl Route {
+    fn url(self) -> String {
+        let base = base_url();
+        match self {
+            Self::Credentials => format!("{base}/credentials"),
+        }
+    }
+}
+
+/// Why a household call granted nothing.
+///
+/// Four classes rather than one error, because they are acted on differently:
+///
+/// - `SignedOut` is the only one that may end the session.
+/// - `ReauthenticationRequired` is a missing `nixus-api/household` grant. A refresh cannot add a
+///   scope (Cognito replays the originally granted set), so it demands a fresh sign-in — the
+///   classification Story 36.1 pinned for this call site rather than for the stale-session check.
+/// - `Refused` is the service's own answer. `code` is `None` for a failure the closed union
+///   cannot name (a malformed body, a server fault, a gateway rejection), which is exactly what
+///   the contract's `HOUSEHOLD_GATEWAY_RESPONSES` maps to `null`.
+/// - `Transient` is everything a wait or a retry can repair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HouseholdRefusal {
+    SignedOut,
+    ReauthenticationRequired,
+    Refused {
+        code: Option<&'static str>,
+        recoverable: bool,
+    },
+    Transient,
+}
+
+impl HouseholdRefusal {
+    /// A refusal built from a wire code, with `recoverable` taken from the contract rather than
+    /// decided here (the 36.2 rule: no call site invents it).
+    fn refused(code: &str) -> Self {
+        match normalize_error_code(code) {
+            Some(known) => Self::Refused {
+                code: Some(known),
+                recoverable: is_recoverable(known),
+            },
+            // Degraded to `None`, never to a neighbour: this union has no neutral member and
+            // every code it holds makes a specific claim about the household or the plan.
+            None => Self::Refused {
+                code: None,
+                recoverable: false,
+            },
+        }
+    }
+
+    pub fn recoverable(&self) -> bool {
+        match self {
+            Self::Refused { recoverable, .. } => *recoverable,
+            Self::Transient => true,
+            Self::SignedOut | Self::ReauthenticationRequired => false,
+        }
+    }
+}
+
+/// The inverse of the contract's status map, for a rejection whose body is not a parsable
+/// envelope. Only statuses a code can be recovered from unambiguously are mapped; everything
+/// else carries no code at all, which is the contract's own `null`.
+fn code_for_status(status: u16) -> Option<&'static str> {
+    match status {
+        404 => Some("invite_not_found"),
+        410 => Some("invite_expired"),
+        429 => Some("rate_limited"),
+        _ => None,
+    }
+}
+
+/// Resolves the call-time accessor's answer into a token, or into the refusal that answer
+/// means — without issuing any request, which is the point of checking the scope locally.
+///
+/// `expected_sub` is mandatory: the keyring holds one machine-wide session, so a token whose
+/// subject is not the caller's own `sub` would broker a session into another person's household.
+fn credential_for(
+    auth: Result<AccessTokenAuth, AppError>,
+    expected_sub: &str,
+) -> Result<String, HouseholdRefusal> {
+    match auth {
+        Ok(AccessTokenAuth::Ready {
+            access_token,
+            subject_sub,
+        }) => {
+            if subject_sub == expected_sub {
+                Ok(access_token)
+            } else {
+                Err(HouseholdRefusal::SignedOut)
+            }
+        }
+        Ok(AccessTokenAuth::ReauthenticationRequired) => {
+            Err(HouseholdRefusal::ReauthenticationRequired)
+        }
+        Ok(AccessTokenAuth::SignedOut) => Err(HouseholdRefusal::SignedOut),
+        // An unreadable session blob is a local fault, not a statement that this account lost
+        // its session, so it is transient rather than a sign-out.
+        Err(_) => Err(HouseholdRefusal::Transient),
+    }
+}
+
+enum Attempted {
+    Body(String),
+    /// The one status worth a refresh: the server rejected a token this device still considers
+    /// live, which no local expiry check can detect.
+    Unauthorized,
+    Refused(HouseholdRefusal),
+}
+
+async fn attempt(client: &reqwest::Client, url: &str, body: &str, access_token: &str) -> Attempted {
+    let response = match client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .bearer_auth(access_token)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            // Only a boolean: reqwest's Display carries the URL and the request detail.
+            tracing::error!(
+                "Household API transport failure (timeout={})",
+                error.is_timeout()
+            );
+            return Attempted::Refused(HouseholdRefusal::Transient);
+        }
+    };
+
+    let status = response.status().as_u16();
+    if status == 401 {
+        return Attempted::Unauthorized;
+    }
+
+    if !response.status().is_success() {
+        tracing::error!("Household API returned status {}", status);
+        let body = response.text().await.unwrap_or_default();
+        return Attempted::Refused(
+            match serde_json::from_str::<HouseholdErrorEnvelopeWire>(&body) {
+                Ok(envelope) => HouseholdRefusal::refused(&envelope.error.code),
+                Err(_) => match code_for_status(status) {
+                    Some(code) => HouseholdRefusal::refused(code),
+                    None => HouseholdRefusal::Refused {
+                        code: None,
+                        recoverable: status == 429,
+                    },
+                },
+            },
+        );
+    }
+
+    match response.text().await {
+        Ok(body) => Attempted::Body(body),
+        Err(_) => Attempted::Refused(HouseholdRefusal::Transient),
+    }
+}
+
+/// Sends one call, spending at most one refresh-and-retry, and only on a `401`. A `403` is never
+/// retried: whatever its code — a missing scope, a lapsed plan, a read-only membership — no
+/// refresh can repair it.
+async fn send<T: serde::de::DeserializeOwned>(
+    route: Route,
+    body: &serde_json::Value,
+    expected_sub: &str,
+) -> Result<T, HouseholdRefusal> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .build()
+        .map_err(|_| HouseholdRefusal::Transient)?;
+
+    let url = route.url();
+    let body = serde_json::to_string(body).map_err(|_| HouseholdRefusal::Transient)?;
+    let access_token = credential_for(auth::access_token(HOUSEHOLD_SCOPE).await, expected_sub)?;
+
+    let mut outcome = attempt(&client, &url, &body, &access_token).await;
+
+    if matches!(outcome, Attempted::Unauthorized) {
+        let refreshed = credential_for(
+            auth::refresh_access_token(HOUSEHOLD_SCOPE).await,
+            expected_sub,
+        )?;
+        outcome = attempt(&client, &url, &body, &refreshed).await;
+    }
+
+    match outcome {
+        Attempted::Body(body) => serde_json::from_str::<T>(&body).map_err(|_| {
+            // The body itself is never logged: on this route it carries a brokered session.
+            tracing::error!(
+                "Household API response could not be deserialized ({} bytes)",
+                body.len()
+            );
+            HouseholdRefusal::Transient
+        }),
+        Attempted::Unauthorized => Err(HouseholdRefusal::SignedOut),
+        Attempted::Refused(refusal) => Err(refusal),
+    }
+}
+
+/// `POST /v1/household/credentials` (HD-3): the 900-second brokered session for this member's
+/// household prefix.
+///
+/// The request carries no body of its own — membership, member status and entitlement are all
+/// read from the access token's subject on the server, so there is nothing for a client to
+/// assert — and an empty JSON object is sent so the dispatcher's body parse has something
+/// well-formed to read.
+///
+/// The answer is returned as the wire struct and handed straight to
+/// `household::credentials`, which is the only thing that ever holds one: nothing here caches,
+/// logs or persists it.
+pub async fn post_credentials(
+    expected_sub: &str,
+) -> Result<HouseholdCredentialsWire, HouseholdRefusal> {
+    send(Route::Credentials, &serde_json::json!({}), expected_sub).await
 }
 
 #[cfg(test)]
@@ -711,8 +987,7 @@ mod tests {
     #[test]
     fn an_unknown_response_member_is_ignored() {
         let mut fixtures = fixtures();
-        fixtures["me_member"]["membership"]["household"]["currency"] =
-            serde_json::json!("CAD");
+        fixtures["me_member"]["membership"]["household"]["currency"] = serde_json::json!("CAD");
         fixtures["me_member"]["theme"] = serde_json::json!("dark");
 
         let me: HouseholdMeWire = serde_json::from_value(fixtures["me_member"].clone())
@@ -728,13 +1003,123 @@ mod tests {
     #[test]
     fn a_response_missing_a_contract_member_fails_to_deserialize() {
         let mut fixtures = fixtures();
-        let household = fixtures["household"]
-            .as_object_mut()
-            .expect("an object");
+        let household = fixtures["household"].as_object_mut().expect("an object");
         household.remove("max_members");
 
         let parsed: Result<HouseholdWire, _> =
             serde_json::from_value(fixtures["household"].clone());
         assert!(parsed.is_err(), "a missing contract member is a failure");
+    }
+
+    // ---- the HTTP client (Story 36.6) ----
+
+    /// A release binary reaches exactly one household base URL, and it is https.
+    #[test]
+    fn the_compiled_in_base_url_is_the_production_household_stage() {
+        assert_eq!(PRODUCTION_BASE_URL, "https://api.nixusapp.com/v1/household");
+        assert!(PRODUCTION_BASE_URL.starts_with("https://"));
+        assert_eq!(
+            Route::Credentials.url(),
+            format!("{PRODUCTION_BASE_URL}/credentials"),
+            "no override is set in this test, so the production URL is what is reached"
+        );
+    }
+
+    /// AC + Story 36.1's pinned choice: a session without `nixus-api/household` is classified at
+    /// this call site as `reauthentication_required`, not retried and not a sign-out — a refresh
+    /// replays the originally granted scopes and can never add one.
+    #[test]
+    fn a_session_without_the_household_scope_demands_a_fresh_sign_in() {
+        assert_eq!(HOUSEHOLD_SCOPE, "nixus-api/household");
+        assert_eq!(
+            credential_for(Ok(AccessTokenAuth::ReauthenticationRequired), "sub-1")
+                .expect_err("a missing scope refuses"),
+            HouseholdRefusal::ReauthenticationRequired
+        );
+        assert!(!HouseholdRefusal::ReauthenticationRequired.recoverable());
+    }
+
+    /// The machine-wide keyring holds one session, so a token for another subject must never
+    /// broker a session into that person's household.
+    #[test]
+    fn a_token_for_another_subject_is_never_used() {
+        assert_eq!(
+            credential_for(
+                Ok(AccessTokenAuth::Ready {
+                    access_token: "at".to_string(),
+                    subject_sub: "sub-2".to_string(),
+                }),
+                "sub-1"
+            )
+            .expect_err("another subject refuses"),
+            HouseholdRefusal::SignedOut
+        );
+        assert_eq!(
+            credential_for(
+                Ok(AccessTokenAuth::Ready {
+                    access_token: "at".to_string(),
+                    subject_sub: "sub-1".to_string(),
+                }),
+                "sub-1"
+            )
+            .expect("the caller's own token is used"),
+            "at"
+        );
+        assert_eq!(
+            credential_for(Ok(AccessTokenAuth::SignedOut), "sub-1").expect_err("no session"),
+            HouseholdRefusal::SignedOut
+        );
+        // An unreadable session blob is a local fault, not a lost session.
+        assert_eq!(
+            credential_for(
+                Err(AppError::Validation {
+                    message: "unreadable".to_string(),
+                    field: None,
+                }),
+                "sub-1"
+            )
+            .expect_err("a local fault"),
+            HouseholdRefusal::Transient
+        );
+    }
+
+    /// `recoverable` is contract-derived, never decided per call site, and an unknown code
+    /// degrades to `None` rather than to a neighbour that would make a specific claim.
+    #[test]
+    fn a_wire_code_becomes_a_refusal_with_the_contracts_own_recoverability() {
+        assert_eq!(
+            HouseholdRefusal::refused("rate_limited"),
+            HouseholdRefusal::Refused {
+                code: Some("rate_limited"),
+                recoverable: true
+            }
+        );
+        assert_eq!(
+            HouseholdRefusal::refused("not_member"),
+            HouseholdRefusal::Refused {
+                code: Some("not_member"),
+                recoverable: false
+            }
+        );
+        assert_eq!(
+            HouseholdRefusal::refused("a_code_from_a_later_service"),
+            HouseholdRefusal::Refused {
+                code: None,
+                recoverable: false
+            }
+        );
+    }
+
+    /// Only the statuses the contract maps unambiguously yield a code; a 403 does not, because
+    /// three different codes share it and guessing one would claim something about the plan or
+    /// the membership that the server did not say.
+    #[test]
+    fn a_status_without_an_envelope_only_yields_a_code_it_can_be_sure_of() {
+        assert_eq!(code_for_status(404), Some("invite_not_found"));
+        assert_eq!(code_for_status(410), Some("invite_expired"));
+        assert_eq!(code_for_status(429), Some("rate_limited"));
+        for status in [400, 403, 409, 413, 500, 503] {
+            assert_eq!(code_for_status(status), None, "status {status}");
+        }
     }
 }

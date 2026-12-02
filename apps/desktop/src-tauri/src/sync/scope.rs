@@ -1,0 +1,663 @@
+//! Which mailbox this engine is running against (HD-2).
+//!
+//! One engine, two kinds of prefix. `SyncScope` is the **only** place the difference between a
+//! personal account prefix and a household prefix is expressed, and it supplies exactly three
+//! things to the rest of sync:
+//!
+//! 1. the **prefix root** every object key is joined under (`acct/<id>/` or `hh/<hid>/`);
+//! 2. the **credential source** (the identity-pool vend of AD-7, or the brokered household
+//!    session of HD-3);
+//! 3. the **pin check** — the `owner` object holds the user-pool `sub` for an account, and
+//!    `household:<hid>` for a household.
+//!
+//! The registry overlay, HD-2's fourth item, is Story 36.7's and lands beside these.
+//!
+//! Everything else — capture, apply, segment, snapshot, retention, reconcile, the simulator —
+//! is scope-agnostic, and that is enforced rather than hoped for: `sync/tests_scope_guard.rs`
+//! fails the build if any other file under `sync/**` matches on a scope variant. A household
+//! branch in `apply.rs` would compile perfectly and be invisible in review; that guard is what
+//! makes it fail. The consequence for later stories is deliberate: a scope difference is
+//! resolved **here**, into a value the rest of the engine consumes without asking which scope
+//! it is in.
+//!
+//! The pin is the reason this is not just a string prefix. A dataset that starts writing under
+//! another account's — or another household's — prefix becomes a second source of truth, which
+//! no retry can make safe. Both scopes refuse the same way, with the same
+//! `AuthError::PinMismatch` the account path has always used, so a household mismatch reports
+//! state `error` through exactly the `SyncFault` mapping that already exists (AD-7).
+
+use chrono::{DateTime, Utc};
+use std::fmt;
+
+use crate::household::credentials::{
+    Clock as HouseholdClock, CredentialsBroker, CredentialsError, HouseholdCredentials,
+};
+
+use super::auth::{
+    AccountPinStore, AuthError, Clock, CredentialVendor, IdTokenProvider, PinField, PinMismatch,
+    PinOutcome, SyncCredentials,
+};
+use super::gate::{CapabilitySource, DatasetLink, GateStateSource, GatedError, SyncGate};
+use super::owner::owner_sub_from_body;
+
+// Story 36.6 lands the scope seam; Story 36.7 is the first caller that runs the engine through
+// it (the registry overlay and the household merge rules), and 36.8 the first command. Marked
+// item by item rather than with a subtree-wide allow, which is the rule the module header states.
+
+/// The `owner` claim a household prefix is bound to, prefixed so it can never collide with a
+/// user-pool `sub` (HD-2's pin rule): `household:<hid>`.
+#[allow(dead_code)] // First caller: Story 36.7.
+pub const HOUSEHOLD_OWNER_CLAIM_PREFIX: &str = "household:";
+
+/// Which mailbox this engine instance is running against, derived from the active dataset's
+/// kind by the caller (HD-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // First caller: Story 36.7.
+pub enum SyncScope {
+    Account { identity_id: String },
+    Household { household_id: String },
+}
+
+#[allow(dead_code)] // First caller: Story 36.7.
+impl SyncScope {
+    pub fn account(identity_id: impl Into<String>) -> Self {
+        Self::Account {
+            identity_id: identity_id.into(),
+        }
+    }
+
+    pub fn household(household_id: impl Into<String>) -> Self {
+        Self::Household {
+            household_id: household_id.into(),
+        }
+    }
+
+    /// The prefix root every key in this scope is joined under, trailing slash included — the
+    /// one expression of AD-6's `acct/<identity-id>/` and HD-3's `hh/<hid>/` layouts.
+    pub fn prefix_root(&self) -> String {
+        match self {
+            Self::Account { identity_id } => format!("acct/{identity_id}/"),
+            Self::Household { household_id } => format!("hh/{household_id}/"),
+        }
+    }
+
+    /// What the scope's `owner` object must hold: the signed-in user's own user-pool `sub` for
+    /// an account prefix, and `household:<hid>` for a household one.
+    ///
+    /// A household's `owner` deliberately does **not** name a person. Every member reads and
+    /// writes the same prefix, so pinning it to whoever created the household would make the
+    /// second member's first sync look exactly like the "another account owns this prefix"
+    /// refusal this check exists to produce.
+    pub fn owner_claim(&self, session_sub: &str) -> String {
+        match self {
+            Self::Account { .. } => session_sub.to_string(),
+            Self::Household { household_id } => {
+                format!("{HOUSEHOLD_OWNER_CLAIM_PREFIX}{household_id}")
+            }
+        }
+    }
+
+    /// Reads the `owner` object and refuses unless it holds this scope's claim.
+    ///
+    /// The error is `AuthError::PinMismatch` on the `OwnerSub` field in **both** scopes, not a
+    /// household-specific one: `SyncFault::code()` already maps that to `account_mismatch`,
+    /// which the manager turns into state `error` and a persisted `OwnerMismatch` freeze. A new
+    /// variant would have to be wired through all of that to arrive at the same place, and
+    /// until it was would arrive somewhere else.
+    pub fn verify_owner_object(
+        &self,
+        body: &[u8],
+        session_sub: &str,
+    ) -> Result<PinOutcome, AuthError> {
+        let observed = owner_sub_from_body(body)?;
+
+        if observed != self.owner_claim(session_sub) {
+            return Err(AuthError::PinMismatch(PinMismatch {
+                field: PinField::OwnerSub,
+            }));
+        }
+
+        Ok(PinOutcome::Matches)
+    }
+}
+
+/// Credentials for whichever mailbox the scope names, in the single shape the object store is
+/// configured from.
+///
+/// `pub(in crate::sync)` for the same reason `VendedCredentials` is: nothing outside `sync/` —
+/// `ai/` above all — can name this type, so no other feature can acquire an AWS credential by
+/// holding one of these. No `Serialize`, redacted `Debug`, never persisted.
+#[derive(Clone)]
+#[allow(dead_code)] // First caller: Story 36.7.
+pub(in crate::sync) struct ScopedCredentials {
+    pub(in crate::sync) access_key_id: String,
+    pub(in crate::sync) secret_access_key: String,
+    pub(in crate::sync) session_token: String,
+    pub(in crate::sync) expires_at: DateTime<Utc>,
+    /// Where this credential set may write, as the credential's own issuer stated it. Checked
+    /// against `SyncScope::prefix_root` before it is handed out, so a broker answering with a
+    /// different household's prefix is a refusal rather than a cross-household write.
+    pub(in crate::sync) prefix_root: String,
+    /// `None` keeps the compiled-in bucket and region (account scope reads them from
+    /// `sync/config.rs`); the household broker states both, since it is the authority on where
+    /// it just granted access.
+    pub(in crate::sync) bucket: Option<String>,
+    pub(in crate::sync) region: Option<String>,
+    /// A `grace` membership brokers a read-only session (HD-9). Always false in account scope.
+    pub(in crate::sync) read_only: bool,
+}
+
+impl fmt::Debug for ScopedCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScopedCredentials")
+            .field("prefix_root", &self.prefix_root)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("read_only", &self.read_only)
+            .field("expires_at", &self.expires_at)
+            .field("access_key_id", &"<redacted>")
+            .field("secret_access_key", &"<redacted>")
+            .field("session_token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Why a scope could not produce credentials. Two arms because the two sources fail in genuinely
+/// different vocabularies — an identity pool is not a membership broker — and flattening them
+/// would force one to be reported as the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // First caller: Story 36.7.
+pub(in crate::sync) enum ScopeCredentialError {
+    Account(GatedError),
+    Household(CredentialsError),
+}
+
+#[allow(dead_code)] // First caller: Story 36.7.
+impl ScopeCredentialError {
+    pub(in crate::sync) fn retryable(&self) -> bool {
+        match self {
+            Self::Account(GatedError::Auth(error)) => error.retryable(),
+            Self::Account(GatedError::Store(error)) => error.retryable(),
+            Self::Account(_) => false,
+            Self::Household(error) => error.retryable(),
+        }
+    }
+
+    /// The pin refusal inside, if that is what this is. The one fault both scopes share, and the
+    /// one a caller must never retry: it is how a second source of truth is prevented (AD-7).
+    pub(in crate::sync) fn pin_mismatch(&self) -> Option<PinMismatch> {
+        match self {
+            Self::Account(GatedError::Auth(AuthError::PinMismatch(mismatch))) => Some(*mismatch),
+            Self::Account(GatedError::Blocked(super::gate::SyncBlocked::PinMismatch { field })) => {
+                Some(PinMismatch { field: *field })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The scope's second job: where credentials come from. A trait so the engine holds one of these
+/// and never asks which scope it is in.
+#[allow(dead_code)] // First caller: Story 36.7.
+pub(in crate::sync) trait ScopeCredentialSource {
+    fn scope(&self) -> &SyncScope;
+    async fn credentials(&self) -> Result<ScopedCredentials, ScopeCredentialError>;
+}
+
+/// Account scope: the existing identity-pool vend, pinned, unchanged (AD-7).
+///
+/// A thin adapter on purpose — personal sync's behaviour is not allowed to change in this story,
+/// so the margins, the coalescing and the pin store all stay exactly where they were and this
+/// type only restates the result in the scope's own shape.
+#[allow(dead_code)] // First caller: Story 36.7.
+pub(in crate::sync) struct IdentityPoolCredentialSource<'a, L, G, T, V, P, C, S> {
+    scope: SyncScope,
+    gate: &'a SyncGate<L, G, T>,
+    credentials: &'a SyncCredentials<V, P, C>,
+    pins: &'a S,
+}
+
+#[allow(dead_code)] // First caller: Story 36.7.
+impl<'a, L, G, T, V, P, C, S> IdentityPoolCredentialSource<'a, L, G, T, V, P, C, S> {
+    pub(in crate::sync) fn new(
+        identity_id: impl Into<String>,
+        gate: &'a SyncGate<L, G, T>,
+        credentials: &'a SyncCredentials<V, P, C>,
+        pins: &'a S,
+    ) -> Self {
+        Self {
+            scope: SyncScope::account(identity_id),
+            gate,
+            credentials,
+            pins,
+        }
+    }
+}
+
+impl<L, G, T, V, P, C, S> ScopeCredentialSource
+    for IdentityPoolCredentialSource<'_, L, G, T, V, P, C, S>
+where
+    L: DatasetLink,
+    G: CapabilitySource,
+    T: GateStateSource,
+    V: CredentialVendor,
+    P: IdTokenProvider,
+    C: Clock,
+    S: AccountPinStore,
+{
+    fn scope(&self) -> &SyncScope {
+        &self.scope
+    }
+
+    async fn credentials(&self) -> Result<ScopedCredentials, ScopeCredentialError> {
+        // Through the gate, never around it: vending is itself two network calls, so AD-14's
+        // "no uploads or downloads while Frozen or un-entitled" has to cover it, and
+        // `tests_gate_boundary.rs` is what keeps this the only path.
+        let vended = self
+            .gate
+            .vend(self.credentials, self.pins)
+            .await
+            .map_err(ScopeCredentialError::Account)?;
+
+        // The vend names the identity whose prefix it unlocks. If that is not the identity this
+        // scope was built for, the keys below would be joined under an identity the credentials
+        // cannot write to — reported as the pin refusal it is, not discovered as a 403.
+        if SyncScope::account(&vended.identity_id) != self.scope {
+            return Err(ScopeCredentialError::Account(GatedError::Auth(
+                AuthError::PinMismatch(PinMismatch {
+                    field: PinField::IdentityId,
+                }),
+            )));
+        }
+
+        Ok(ScopedCredentials {
+            access_key_id: vended.access_key_id.clone(),
+            secret_access_key: vended.secret_access_key.clone(),
+            session_token: vended.session_token.clone(),
+            expires_at: vended.expires_at,
+            prefix_root: self.scope.prefix_root(),
+            bucket: None,
+            region: None,
+            read_only: false,
+        })
+    }
+}
+
+/// Household scope: the brokered 900-second session (HD-3), held in memory by
+/// `household::credentials` and never persisted.
+#[allow(dead_code)] // First caller: Story 36.7.
+pub(in crate::sync) struct HouseholdCredentialSource<'a, B, C> {
+    scope: SyncScope,
+    credentials: &'a HouseholdCredentials<B, C>,
+}
+
+#[allow(dead_code)] // First caller: Story 36.7.
+impl<'a, B, C> HouseholdCredentialSource<'a, B, C> {
+    pub(in crate::sync) fn new(
+        household_id: impl Into<String>,
+        credentials: &'a HouseholdCredentials<B, C>,
+    ) -> Self {
+        Self {
+            scope: SyncScope::household(household_id),
+            credentials,
+        }
+    }
+}
+
+impl<B, C> ScopeCredentialSource for HouseholdCredentialSource<'_, B, C>
+where
+    B: CredentialsBroker,
+    C: HouseholdClock,
+{
+    fn scope(&self) -> &SyncScope {
+        &self.scope
+    }
+
+    async fn credentials(&self) -> Result<ScopedCredentials, ScopeCredentialError> {
+        let session = self
+            .credentials
+            .current()
+            .await
+            .map_err(ScopeCredentialError::Household)?;
+
+        // The broker's `prefix` is authoritative for the session policy it just minted, and the
+        // scope is authoritative for which household this engine is running against. They must
+        // be the same string: a broker answering with another household's prefix would otherwise
+        // have this engine write a converged dataset into it.
+        if session.prefix != self.scope.prefix_root() {
+            return Err(ScopeCredentialError::Household(CredentialsError::Unusable));
+        }
+
+        Ok(ScopedCredentials {
+            access_key_id: session.access_key_id.clone(),
+            secret_access_key: session.secret_access_key.clone(),
+            session_token: session.session_token.clone(),
+            expires_at: session.expires_at,
+            prefix_root: session.prefix.clone(),
+            bucket: Some(session.bucket.clone()),
+            region: Some(session.region.clone()),
+            read_only: session.read_only,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::household::client::{HouseholdCredentialsWire, HouseholdRefusal};
+    use crate::household::credentials::CredentialsBroker;
+    use crate::sync::auth::AccountPin;
+    use crate::sync::manager::SyncFault;
+    use crate::sync::owner::owner_object_body;
+
+    const IDENTITY: &str = "us-east-1:11111111-2222-3333-4444-555555555555";
+    const SUB: &str = "66666666-7777-8888-9999-000000000000";
+    const HID: &str = "7f3c2b10-5d6e-4a21-9c84-1b2d3e4f5a60";
+
+    #[test]
+    fn the_scope_is_the_only_thing_that_decides_the_prefix_root() {
+        assert_eq!(
+            SyncScope::account(IDENTITY).prefix_root(),
+            format!("acct/{IDENTITY}/")
+        );
+        assert_eq!(
+            SyncScope::household(HID).prefix_root(),
+            format!("hh/{HID}/")
+        );
+    }
+
+    #[test]
+    fn a_household_claim_can_never_be_mistaken_for_a_user_pool_sub() {
+        assert_eq!(SyncScope::account(IDENTITY).owner_claim(SUB), SUB);
+        assert_eq!(
+            SyncScope::household(HID).owner_claim(SUB),
+            format!("household:{HID}")
+        );
+        assert_ne!(SyncScope::household(HID).owner_claim(SUB), SUB);
+        assert_ne!(
+            SyncScope::household(HID).owner_claim(SUB),
+            SyncScope::household("0000aaaa-bbbb-cccc-dddd-eeeeffff1111").owner_claim(SUB),
+            "the claim names the household, so two households never share one"
+        );
+    }
+
+    fn household_owner_body(household_id: &str) -> Vec<u8> {
+        owner_object_body(
+            &AccountPin::new(
+                format!("hh/{household_id}"),
+                format!("household:{household_id}"),
+            ),
+            1_760_000_000_000,
+        )
+    }
+
+    #[test]
+    fn each_scope_accepts_only_its_own_owner_object() {
+        let account_body = owner_object_body(&AccountPin::new(IDENTITY, SUB), 1);
+
+        assert_eq!(
+            SyncScope::account(IDENTITY).verify_owner_object(&account_body, SUB),
+            Ok(PinOutcome::Matches)
+        );
+        assert_eq!(
+            SyncScope::household(HID).verify_owner_object(&household_owner_body(HID), SUB),
+            Ok(PinOutcome::Matches)
+        );
+    }
+
+    /// AC: a household `owner` object that does not read `household:<hid>` refuses with state
+    /// `error` exactly like the account-pin mismatch — which is proven by the two producing the
+    /// *identical* fault, so they cannot diverge later.
+    #[test]
+    fn a_household_owner_naming_another_household_refuses_exactly_like_the_account_pin() {
+        let wrong = SyncScope::household(HID)
+            .verify_owner_object(
+                &household_owner_body("0000aaaa-bbbb-cccc-dddd-eeeeffff1111"),
+                SUB,
+            )
+            .expect_err("another household's owner object refuses");
+
+        let account_mismatch = AuthError::PinMismatch(PinMismatch {
+            field: PinField::OwnerSub,
+        });
+        assert_eq!(wrong, account_mismatch);
+
+        let fault = SyncFault::Auth(wrong);
+        assert_eq!(fault.code(), "account_mismatch");
+        assert!(!fault.retryable());
+        assert!(!fault.recoverable());
+        assert_eq!(fault, SyncFault::Auth(account_mismatch));
+    }
+
+    /// A household prefix whose `owner` still holds a person's `sub` — what a naive reuse of the
+    /// account check would have written — is refused, not accepted.
+    #[test]
+    fn a_household_prefix_owned_by_a_person_is_refused() {
+        let personal = owner_object_body(&AccountPin::new(IDENTITY, SUB), 1);
+
+        assert_eq!(
+            SyncScope::household(HID).verify_owner_object(&personal, SUB),
+            Err(AuthError::PinMismatch(PinMismatch {
+                field: PinField::OwnerSub
+            }))
+        );
+        assert_eq!(
+            SyncScope::account(IDENTITY).verify_owner_object(&household_owner_body(HID), SUB),
+            Err(AuthError::PinMismatch(PinMismatch {
+                field: PinField::OwnerSub
+            }))
+        );
+    }
+
+    #[test]
+    fn a_malformed_owner_object_is_still_never_mistaken_for_an_absent_one() {
+        assert_eq!(
+            SyncScope::household(HID).verify_owner_object(br#"{"v":1}"#, SUB),
+            Err(AuthError::MalformedOwnerObject)
+        );
+    }
+
+    struct FakeBroker {
+        prefix: String,
+    }
+
+    impl CredentialsBroker for FakeBroker {
+        async fn broker(&self) -> Result<HouseholdCredentialsWire, HouseholdRefusal> {
+            Ok(HouseholdCredentialsWire {
+                access: "read_write".to_string(),
+                access_key_id: "ASIAEXAMPLE".to_string(),
+                secret_access_key: "secret-example".to_string(),
+                session_token: "session-example".to_string(),
+                expires_at: "2099-01-01T00:00:00Z".to_string(),
+                bucket: "nixus-sync-objects-example".to_string(),
+                region: "us-east-1".to_string(),
+                prefix: self.prefix.clone(),
+            })
+        }
+    }
+
+    struct TestClock;
+
+    impl HouseholdClock for TestClock {
+        fn now(&self) -> DateTime<Utc> {
+            DateTime::from_timestamp(1_700_000_000, 0).expect("a valid timestamp")
+        }
+    }
+
+    #[tokio::test]
+    async fn the_household_source_supplies_the_brokers_own_prefix_bucket_and_region() {
+        let held = HouseholdCredentials::new(
+            FakeBroker {
+                prefix: format!("hh/{HID}/"),
+            },
+            TestClock,
+        );
+        let source = HouseholdCredentialSource::new(HID, &held);
+
+        let credentials = source.credentials().await.expect("brokers a session");
+
+        assert_eq!(credentials.prefix_root, format!("hh/{HID}/"));
+        assert_eq!(source.scope(), &SyncScope::household(HID));
+        assert_eq!(
+            credentials.bucket.as_deref(),
+            Some("nixus-sync-objects-example")
+        );
+        assert_eq!(credentials.region.as_deref(), Some("us-east-1"));
+        assert!(!credentials.read_only);
+        assert!(!format!("{credentials:?}").contains("secret-example"));
+    }
+
+    struct FakeVendor {
+        identity_id: String,
+    }
+
+    impl CredentialVendor for FakeVendor {
+        async fn vend(
+            &self,
+            _token: &crate::sync::auth::IdToken,
+        ) -> Result<crate::sync::auth::VendedCredentials, AuthError> {
+            Ok(crate::sync::auth::VendedCredentials {
+                identity_id: self.identity_id.clone(),
+                owner_sub: SUB.to_string(),
+                access_key_id: "ASIAEXAMPLE".to_string(),
+                secret_access_key: "secret-example".to_string(),
+                session_token: "session-example".to_string(),
+                expires_at: DateTime::from_timestamp(1_700_003_600, 0).expect("valid"),
+            })
+        }
+    }
+
+    struct FakeProvider;
+
+    impl IdTokenProvider for FakeProvider {
+        async fn id_token(&self) -> Result<crate::sync::auth::IdToken, AuthError> {
+            crate::sync::auth::IdToken::new("header.payload.signature", SUB)
+        }
+    }
+
+    impl Clock for TestClock {
+        fn now(&self) -> DateTime<Utc> {
+            DateTime::from_timestamp(1_700_000_000, 0).expect("a valid timestamp")
+        }
+    }
+
+    struct OpenGateState;
+
+    impl GateStateSource for OpenGateState {
+        fn gate_state(&self) -> Result<crate::sync::state::GateState, AuthError> {
+            Ok(crate::sync::state::GateState {
+                pin: Some(AccountPin::new(IDENTITY, SUB)),
+                frozen_reason: None,
+            })
+        }
+    }
+
+    struct EntitledAccount;
+
+    impl CapabilitySource for EntitledAccount {
+        async fn capabilities(&self) -> crate::entitlements::AccountCapabilities {
+            crate::entitlements::AccountCapabilities::from_capabilities(&[
+                crate::entitlements::MULTI_DEVICE_SYNC,
+            ])
+        }
+    }
+
+    fn open_gate() -> SyncGate<crate::models::DatasetKind, EntitledAccount, OpenGateState> {
+        SyncGate::new(
+            crate::models::DatasetKind::CloudLinked,
+            EntitledAccount,
+            OpenGateState,
+        )
+    }
+
+    struct FakePinStore;
+
+    impl AccountPinStore for FakePinStore {
+        fn load(&self) -> Result<Option<AccountPin>, AuthError> {
+            Ok(Some(AccountPin::new(IDENTITY, SUB)))
+        }
+
+        fn store(&self, _pin: &AccountPin) -> Result<(), AuthError> {
+            Ok(())
+        }
+    }
+
+    /// AC: the credential-source trait carries the **existing** identity-pool implementation —
+    /// the same pinned vend personal sync has always used, restated in the scope's shape.
+    #[tokio::test]
+    async fn the_identity_pool_source_supplies_the_account_prefix_and_the_compiled_in_bucket() {
+        let vend = SyncCredentials::new(
+            FakeVendor {
+                identity_id: IDENTITY.to_string(),
+            },
+            FakeProvider,
+            TestClock,
+        );
+        let pins = FakePinStore;
+        let gate = open_gate();
+        let source = IdentityPoolCredentialSource::new(IDENTITY, &gate, &vend, &pins);
+
+        let credentials = source.credentials().await.expect("vends");
+
+        assert_eq!(credentials.prefix_root, format!("acct/{IDENTITY}/"));
+        assert_eq!(source.scope(), &SyncScope::account(IDENTITY));
+        assert_eq!(
+            credentials.bucket, None,
+            "account scope keeps sync/config.rs's bucket"
+        );
+        assert_eq!(credentials.region, None);
+        assert!(!credentials.read_only);
+        assert!(!format!("{credentials:?}").contains("secret-example"));
+    }
+
+    /// A vend for a different identity than the scope was built for is the pin refusal, not a
+    /// 403 discovered three requests later.
+    #[tokio::test]
+    async fn a_vend_for_another_identity_than_the_scope_refuses_as_a_pin_mismatch() {
+        let vend = SyncCredentials::new(
+            FakeVendor {
+                identity_id: "us-east-1:someone-else".to_string(),
+            },
+            FakeProvider,
+            TestClock,
+        );
+        let pins = FakePinStore;
+        let gate = open_gate();
+        let source =
+            IdentityPoolCredentialSource::new("us-east-1:someone-else", &gate, &vend, &pins);
+        // The store is pinned to IDENTITY, so the vend's own pin check refuses first; the scope
+        // check below is what catches a *matching* pin under the wrong scope.
+        assert_eq!(
+            source
+                .credentials()
+                .await
+                .expect_err("a different identity refuses")
+                .pin_mismatch(),
+            Some(PinMismatch {
+                field: PinField::IdentityId
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_brokered_for_another_household_is_refused_rather_than_used() {
+        let held = HouseholdCredentials::new(
+            FakeBroker {
+                prefix: "hh/0000aaaa-bbbb-cccc-dddd-eeeeffff1111/".to_string(),
+            },
+            TestClock,
+        );
+        let source = HouseholdCredentialSource::new(HID, &held);
+
+        let error = source
+            .credentials()
+            .await
+            .expect_err("another household's session is refused");
+
+        assert_eq!(
+            error,
+            ScopeCredentialError::Household(CredentialsError::Unusable)
+        );
+        assert!(!error.retryable());
+    }
+}

@@ -106,6 +106,70 @@ fn nothing_under_ai_can_name_the_sync_credential_types() {
     );
 }
 
+/// HD-3's half of the same rule, for the brokered household session. Story 36.6's credential
+/// holder is outside `sync/`, so `pub(in crate::sync)` cannot express this one at all: the
+/// types have to be `pub(crate)` for `sync/scope.rs` to configure a store from them, which makes
+/// this test the whole of the enforcement rather than a backstop for it.
+#[test]
+fn nothing_under_ai_can_name_the_household_credential_types() {
+    let needles = [
+        "BrokeredSession".to_string(),
+        "HouseholdCredentials".to_string(),
+        "CredentialsBroker".to_string(),
+        ["household", "credentials"].join("::"),
+        ["household", "client"].join("::"),
+    ];
+
+    let offenders: Vec<String> = all_rust_sources()
+        .into_iter()
+        .filter(|(relative, _)| relative.starts_with("ai/"))
+        .flat_map(|(relative, path)| {
+            let contents = std::fs::read_to_string(&path).expect("source readable");
+            code_lines(&contents)
+                .filter(|(_, line)| needles.iter().any(|needle| line.contains(needle)))
+                .map(|(number, line)| format!("{relative}:{number}: {line}"))
+                .collect::<Vec<String>>()
+        })
+        .collect();
+
+    assert!(
+        offenders.is_empty(),
+        "ai/ must not be able to reach the brokered household session (HD-3, inherited \"no AWS \
+         credential on a device\" amendment):\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// The household session is memory-only (HD-3): a derive, a serializer, a SQL dependency or a
+/// filesystem call in the file that holds it is the first step of every accidental persistence.
+/// `Deserialize` is deliberately not in this list — the wire struct in `household/client.rs` must
+/// deserialize the broker's answer — and that file is covered by its own contract tests.
+#[test]
+fn the_brokered_household_session_has_no_way_to_be_persisted() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/household/credentials.rs");
+    let source = std::fs::read_to_string(path).expect("household/credentials.rs is readable");
+    let needles = [
+        "Serialize",
+        "rusqlite",
+        "std::fs",
+        "keyring",
+        "json_store",
+        "crate::credentials",
+    ];
+
+    let offenders: Vec<String> = code_lines(&source)
+        .filter(|(_, line)| needles.iter().any(|needle| line.contains(needle)))
+        .map(|(number, line)| format!("household/credentials.rs:{number}: {line}"))
+        .collect();
+
+    assert!(
+        offenders.is_empty(),
+        "the brokered household session must stay in memory: no serialization, no database, no \
+         filesystem, no keyring in household/credentials.rs (HD-3):\n{}",
+        offenders.join("\n")
+    );
+}
+
 /// Guards the walk itself: a guard that scans nothing passes forever. `ai/` is the
 /// directory the third test depends on existing.
 #[test]

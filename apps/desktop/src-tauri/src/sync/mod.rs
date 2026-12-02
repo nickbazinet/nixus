@@ -29,6 +29,7 @@ pub mod registry;
 pub mod restore;
 pub mod retention;
 pub mod s3;
+pub mod scope;
 pub mod segment;
 pub mod settle;
 pub mod snapshot;
@@ -86,6 +87,8 @@ mod tests_restore;
 mod tests_retention;
 #[cfg(test)]
 mod tests_s3_endpoint;
+#[cfg(test)]
+mod tests_scope_guard;
 #[cfg(test)]
 mod tests_segment;
 #[cfg(test)]
