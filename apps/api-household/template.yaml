@@ -1,0 +1,562 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Nixus household membership stack (stack nixus-household): one Regional REST API
+  mapped onto the existing api.nixusapp.com domain at the key v1/household, one
+  Node.js 22 ARM64 Lambda serving every household route, and one retained
+  on-demand DynamoDB table holding HOUSEHOLD#<hid>/{META, MEMBER#, INVITE#,
+  EVENT#}, USER#<sub>/MEMBERSHIP and INVITEE#<hmac>/INVITE# (household HD-5).
+  See the comments below for the binding rules.
+
+# This stack brokers MEMBERSHIP and never data (HD-3). The device talks to S3
+# directly with short-lived credentials this service mints, so nothing here sits in
+# the read or write path of a household's objects, and the object bucket belongs to
+# stack nixus-sync - which exports its ARN for this stack to import when
+# HouseholdMemberRole lands (Story 36.5).
+#
+# The domain belongs to stack nixus-bedrock-api and is referenced here BY NAME
+# only - no CloudFormation export, no import, and nothing in this stack ever edits
+# the domain or another stack's mapping.
+#
+# The Cognito user pool and its nixus-api resource server are console-managed and
+# are likewise only referenced; the nixus-api/household scope is added out-of-band
+# before this stack is deployed, and household-ci.yml asserts all four scopes exist.
+#
+# Household storage is its OWN table, never the billing or profile table: the
+# household record set has a different writer, a different lifecycle and a
+# DeletionPolicy that must survive a rollback, and DynamoDB exposes no IAM
+# condition key for a sort key - so a shared table could not express the
+# isolation (the same reasoning billing AD-4 records).
+
+Parameters:
+  CognitoUserPoolArn:
+    Type: String
+    Description: >-
+      ARN of the EXISTING Cognito user pool. This stack never creates, imports, or
+      owns the pool or its resource server.
+    AllowedPattern: '^arn:aws[a-zA-Z-]*:cognito-idp:[a-z0-9-]+:\d{12}:userpool/.+$'
+  CognitoUserPoolId:
+    Type: String
+    Description: ID of the same existing Cognito user pool, for operator traceability.
+    AllowedPattern: '^[\w-]+_[0-9a-zA-Z]+$'
+  ApiDomainName:
+    Type: String
+    Default: api.nixusapp.com
+    Description: >-
+      Custom domain owned by stack nixus-bedrock-api. Referenced by name because an
+      export/import would couple two stacks' lifecycles: this stack only adds a
+      mapping under it, and neither the Bedrock catch-all nor the account stack's
+      v1/profile nor the billing stack's v1/billing mapping is touched.
+      Longest-prefix match sends /v1/household/* here and everything else where it
+      already goes.
+    AllowedPattern: '^[a-z0-9.-]+$'
+  AlertEmail:
+    Type: String
+    Description: Operator address subscribed to the CloudWatch alarms and the AWS Budget.
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+  HouseholdFunctionReservedConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    MaxValue: 100
+    Description: >-
+      Lambda concurrency is an account-wide pool shared with nixus-bedrock-api,
+      nixus-account and nixus-billing, so this stack's share is bounded in BOTH
+      directions: a household incident cannot starve hosted AI or billing, and
+      hosted AI cannot starve membership reads. MinValue is 1 deliberately - a
+      reservation of 0 would make the function inert rather than bounded.
+  DeploymentRevision:
+    Type: String
+    AllowedPattern: '^[0-9a-f]{40}$'
+    Description: >-
+      Git commit deployed by the GitHub OIDC workflow, used to reconcile Lambda
+      configuration drift - the same mechanism api-bedrock and api-billing use.
+
+Globals:
+  Function:
+    # Node.js 22 ARM64, as the household spine's Stack table and Story 36.3 fix it.
+    # Deliberately NOT nodejs24.x as in api-account and api-billing: the runtime is
+    # part of the story's acceptance criteria, and the esbuild --target in the
+    # Makefile matches it so a bundle can never be newer than the runtime loading it.
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    MemorySize: 512
+    Timeout: 29
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # HD-5 edge. ONE route class: a Cognito authorizer requiring nixus-api/household
+  # on every route, with no opt-out anywhere. Nothing in a household is public, so
+  # unlike billing there is no closed set of unauthenticated routes to keep in step
+  # with the dispatcher - there is no set at all.
+  # ---------------------------------------------------------------------------
+  HouseholdApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-api'
+      # A literal stage name, because the API mapping below must name one and
+      # DependsOn has to reference the stage resource SAM generates from it.
+      StageName: v1
+      EndpointConfiguration: REGIONAL
+      # The default execute-api host is not a production fallback: the shared
+      # custom domain is the only reachable endpoint.
+      DisableExecuteApiEndpoint: true
+      # No Domain property: the domain belongs to nixus-bedrock-api. SAM would
+      # otherwise try to own the domain, its certificate and its DNS record.
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn: !Ref CognitoUserPoolArn
+            # Household scope only. nixus-api/ai.invoke authorizes the Bedrock API,
+            # nixus-api/profile the account API and nixus-api/billing the billing
+            # API; none of them may ever authorize a household route, in any
+            # direction.
+            AuthorizationScopes:
+              - nixus-api/household
+      # A membership response carries a member list and a household name; it
+      # compresses well for clients that ask.
+      MinimumCompressionSize: 1024
+      MethodSettings:
+        # DataTraceEnabled=false is explicit: request and response bodies carry
+        # display names, household names and - from Story 36.5 - brokered
+        # credentials, none of which may ever reach CloudWatch (HD-12, NFR-5).
+        # LoggingLevel and AccessLogSetting are deliberately unset because both
+        # require an account-level API Gateway CloudWatch role this stack does not
+        # own.
+        #
+        # ONE stage-wide entry and no method-level entries: every route here is
+        # authorized, so there is no unauthenticated traffic class that could
+        # consume the stage allowance and throttle a paying member's reads. The
+        # bound is generous relative to real traffic - a desktop asks `GET /me` on
+        # load and on a status change - and exists to cap a client in a retry loop.
+        - HttpMethod: '*'
+          ResourcePath: '/*'
+          ThrottlingRateLimit: 20
+          ThrottlingBurstLimit: 40
+          DataTraceEnabled: false
+          MetricsEnabled: true
+      GatewayResponses:
+        # Exactly the types HOUSEHOLD_GATEWAY_RESPONSES enumerates (HD-12). Left to
+        # its default body, API Gateway answers `{"message":"..."}` with a status
+        # the client then has to guess a meaning from, which is how a stage throttle
+        # gets read as a membership refusal.
+        #
+        # Every entry but THROTTLED carries NO `error` envelope, because the closed
+        # error union cannot name these failures and the contract maps them to
+        # `code: null`. A `{message, request_id}` body is the shape the Lambda's own
+        # unstated refusals use, so a client parses one path for both.
+        UNAUTHORIZED:
+          StatusCode: 401
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"message":"Authentication required.","request_id":"$context.requestId"}'
+        # Insufficient scope. It carries no code on purpose: a client reclassifies
+        # this one as reauthentication_required, because a token refresh cannot add
+        # a scope a session was never granted.
+        ACCESS_DENIED:
+          StatusCode: 403
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"message":"Authentication required.","request_id":"$context.requestId"}'
+        EXPIRED_TOKEN:
+          StatusCode: 401
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"message":"Authentication required.","request_id":"$context.requestId"}'
+        MISSING_AUTHENTICATION_TOKEN:
+          StatusCode: 401
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"message":"Authentication required.","request_id":"$context.requestId"}'
+        # The ONE gateway response the union can name, and the only recoverable
+        # code in the contract - so it is the one a client may retry.
+        THROTTLED:
+          StatusCode: 429
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"error":{"code":"rate_limited","message":"Too many requests.","request_id":"$context.requestId"}}'
+        REQUEST_TOO_LARGE:
+          StatusCode: 413
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"message":"The request is too large.","request_id":"$context.requestId"}'
+        # No StatusCode: an unclassified 4xx keeps the gateway's own status, which
+        # is the one piece of information it does carry (contract: status null).
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"message":"The request was refused.","request_id":"$context.requestId"}'
+        DEFAULT_5XX:
+          StatusCode: 503
+          ResponseParameters:
+            Headers:
+              Content-Type: "'application/json'"
+          ResponseTemplates:
+            application/json: '{"message":"The household service is unavailable.","request_id":"$context.requestId"}'
+
+  # ---------------------------------------------------------------------------
+  # Attach to the shared domain by mapping only. ApiMappingKey `v1/household` wins
+  # over the Bedrock stack's empty-key catch-all by longest match, sits beside the
+  # account stack's `v1/profile` and the billing stack's `v1/billing`, and API
+  # Gateway strips the base path before invoking this API - which is why the REST
+  # resource below is `/me` and not `/v1/household/me`.
+  # ---------------------------------------------------------------------------
+  HouseholdApiMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    # The stage must exist before the mapping can name it. This is the stage
+    # resource the SAM transform generates from HouseholdApi's StageName.
+    DependsOn: HouseholdApiv1Stage
+    Properties:
+      ApiId: !Ref HouseholdApi
+      DomainName: !Ref ApiDomainName
+      ApiMappingKey: v1/household
+      # A literal, never a Ref to a stage resource: this property takes a stage
+      # NAME.
+      Stage: v1
+
+  # ---------------------------------------------------------------------------
+  # HD-12 - explicit log group, 14-day retention, no logs:* grant.
+  # ---------------------------------------------------------------------------
+  HouseholdLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api'
+      RetentionInDays: 14
+
+  # ---------------------------------------------------------------------------
+  # HD-5 - the membership table, with exactly one writer: this stack's API Lambda.
+  #
+  #   HOUSEHOLD#<hid> / META             name, max_members, status, version
+  #   HOUSEHOLD#<hid> / MEMBER#<sub>     display name, joined_at, status, grace
+  #   HOUSEHOLD#<hid> / INVITE#<iid>     inviter, expiry (TTL), status
+  #   HOUSEHOLD#<hid> / EVENT#<ts>#<id>  membership audit, no PII
+  #   USER#<sub>      / MEMBERSHIP       household_id, attribute_not_exists guard
+  #   INVITEE#<hmac>  / INVITE#<iid>     invite lookup by HMAC of the email
+  #
+  # Retained and PITR-enabled because nothing reconstructs it: a lost table
+  # silently un-households every member and orphans their household objects, which
+  # this service is not in the data path of. The bootstrap's deploy role is DENIED
+  # dynamodb:DeleteTable outright, so Retain is also what keeps a rollback from
+  # stalling on an authorization failure instead of skipping the delete.
+  #
+  # No GSI: every access path is a key lookup or a query of one household's
+  # partition. An index over membership would be a second, eventually consistent
+  # copy of who belongs to which household.
+  # ---------------------------------------------------------------------------
+  HouseholdTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub '${AWS::StackName}-household'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      # The INVITE# records only (HD-5: a 7-day invite expires by TTL rather than
+      # by a sweep). TTL reclaims storage; it is never the expiry CHECK itself,
+      # because DynamoDB deletes expired items "within a few days" - the read path
+      # compares `expires_at` itself and answers invite_expired.
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  # ---------------------------------------------------------------------------
+  # Execution role - exact actions only, no wildcards.
+  #
+  # The logical id starts with `Household` because CloudFormation derives a role
+  # name from the stack name and the logical id, and the bootstrap's IAM grant
+  # reaches only `nixus-household-Household*`. A role outside that prefix cannot be
+  # created at all; src/iam-isolation.test.ts asserts the convention here rather
+  # than letting the deploy fail on authorization.
+  # ---------------------------------------------------------------------------
+  HouseholdApiFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      # No ManagedPolicyArns: AWSLambdaBasicExecutionRole would grant logs:* on an
+      # implicit group, which HD-12's logging boundary forbids.
+      Policies:
+        - PolicyName: household-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteToTheExplicitLogGroupOnly
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub '${HouseholdLogGroup.Arn}:*'
+        - PolicyName: household-table
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Exactly the two READS this build makes: a GetItem of
+              # USER#<sub>/MEMBERSHIP and a Query of one HOUSEHOLD#<hid> partition.
+              # No PutItem, no TransactWriteItems and no DeleteItem yet - the
+              # membership transactions arrive with Story 36.4, and granting their
+              # actions now would mean a `GET /me`-only service could write
+              # membership.
+              #
+              # No Scan, ever: an enumeration primitive over who belongs to which
+              # household has no use here.
+              #
+              # dynamodb:LeadingKeys bounds the PARTITION key to the two namespaces
+              # this build reads. DynamoDB's fine-grained access control has no
+              # condition key for the SORT key, which is why the household records
+              # live in their own table rather than beside billing's.
+              - Sid: ReadMembershipRecordsOnly
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                Resource: !GetAtt HouseholdTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    'dynamodb:LeadingKeys':
+                      - 'HOUSEHOLD#*'
+                      - 'USER#*'
+
+  # ---------------------------------------------------------------------------
+  # One Lambda, one entry point, every household route. `GET /me` is the only one
+  # this story declares: a route published before it has behaviour is a surface
+  # with no answer, so Stories 36.4 and 36.5 add theirs with their own events.
+  # ---------------------------------------------------------------------------
+  HouseholdFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      # See Makefile for why this is `makefile` and not SAM's `esbuild` builder.
+      BuildMethod: makefile
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
+      CodeUri: ./
+      Handler: api.handler
+      Role: !GetAtt HouseholdApiFunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref HouseholdLogGroup
+      ReservedConcurrentExecutions: !Ref HouseholdFunctionReservedConcurrency
+      Environment:
+        Variables:
+          HOUSEHOLD_TABLE_NAME: !Ref HouseholdTable
+          DEPLOYMENT_REVISION: !Ref DeploymentRevision
+      Events:
+        GetMe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HouseholdApi
+            Path: /me
+            Method: get
+
+  # ---------------------------------------------------------------------------
+  # Alerting and budget. They notify; they never stop traffic.
+  # ---------------------------------------------------------------------------
+  HouseholdAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Nixus household alerts
+
+  HouseholdAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref HouseholdAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  HouseholdApiServerErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-api-5xx'
+      AlarmDescription: API Gateway 5XX rate on the household stage.
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub '${AWS::StackName}-api'
+        - Name: Stage
+          Value: v1
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref HouseholdAlertTopic
+
+  HouseholdFunctionErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-function-errors'
+      AlarmDescription: >-
+        Lambda invocation errors on the household function. A dangling membership
+        pointer answers 503 and logs its own anomaly line, so a sustained count
+        here is the signal that the table's single writer left a record behind.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref HouseholdFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref HouseholdAlertTopic
+
+  HouseholdFunctionThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-function-throttles'
+      AlarmDescription: >-
+        Concurrency throttling on the household function. This function HAS a
+        reservation, so this alarm means the stack exhausted its OWN bounded share
+        rather than the account's shared pool - which is the signal that the
+        reservation needs raising, not that hosted AI is busy. Every household
+        surface degrades to "we cannot reach your household" while it breaches.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref HouseholdFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref HouseholdAlertTopic
+
+  HouseholdApiThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-api-4xx'
+      AlarmDescription: >-
+        4XX rate on the household stage, which is where the stage throttle shows
+        up: a throttled request is answered 429 by API Gateway and never reaches
+        the Lambda, so it appears in no Lambda metric at all.
+      Namespace: AWS/ApiGateway
+      MetricName: 4XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub '${AWS::StackName}-api'
+        - Name: Stage
+          Value: v1
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      # Higher than the 5xx threshold on purpose: a 401 from an expired session and
+      # a 403 from a non-member are ordinary outcomes, so only a sustained rate is
+      # a signal.
+      Threshold: 50
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref HouseholdAlertTopic
+
+  HouseholdMonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub '${AWS::StackName}-monthly'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 10
+          Unit: USD
+        # Account-wide spend on the three services this stack uses. Isolating cost
+        # to this one stack is not claimed here; it would need verified
+        # cost-allocation tags, so the other stacks' API, Lambda and tables count
+        # toward this ceiling too. S3 is deliberately absent: the object bucket has
+        # its own budget in nixus-sync (HD-3: one bucket, one lifecycle policy, one
+        # budget), and counting it twice would make both ceilings meaningless.
+        CostFilters:
+          Service:
+            - Amazon DynamoDB
+            - Amazon API Gateway
+            - AWS Lambda
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL every surface calls, through the shared custom domain.
+    Value: !Sub 'https://${ApiDomainName}/v1/household'
+  HouseholdApiId:
+    Description: >-
+      REST API id the v1/household mapping points at, so a deploy can assert the
+      Bedrock catch-all and the account and billing stacks' mappings still point
+      somewhere else.
+    Value: !Ref HouseholdApi
+  HouseholdTableName:
+    Description: >-
+      Retained membership table holding the HD-5 record set. Read by the pipeline's
+      post-deploy PITR assertion.
+    Value: !Ref HouseholdTable
+  HouseholdTableArn:
+    Description: >-
+      Deliberately NOT exported: a CloudFormation export would make this stack's
+      lifecycle mutually blocking with any stack importing it, and nothing outside
+      this stack has any business reading membership.
+    Value: !GetAtt HouseholdTable.Arn
+  FunctionName:
+    Description: Sole household Lambda.
+    Value: !Ref HouseholdFunction
+  AlertTopicArn:
+    Description: SNS topic backing the four CloudWatch alarms.
+    Value: !Ref HouseholdAlertTopic
+  CognitoUserPoolIdEcho:
+    Description: >-
+      Echo of the external user pool this stack authorizes against, so an operator
+      can confirm the nixus-api/household scope was added to the right pool.
+    Value: !Ref CognitoUserPoolId

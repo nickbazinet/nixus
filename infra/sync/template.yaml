@@ -336,14 +336,29 @@ Resources:
               Address: !Ref AlertEmail
 
 Outputs:
-  # No Export: nothing consumes these cross-stack, and an export would pin the
-  # logical names forever.
+  # Only BucketArn carries an Export, and only because household HD-3 requires it:
+  # the household stack (`nixus-household`) brokers credentials into THIS bucket
+  # under `hh/<household-id>/` and must name it without a second source of truth.
+  # An export rather than a deploy-time parameter, deliberately, and the trade is
+  # accepted rather than overlooked: an exported value cannot change while it is
+  # imported, so the bucket's logical name is now pinned - which is exactly the
+  # guarantee wanted here, because a renamed or replaced sync bucket would silently
+  # strand every household's objects. The other outputs stay unexported: nothing
+  # consumes them cross-stack.
   BucketName:
     Description: Sync object bucket name.
     Value: !Ref SyncBucket
   BucketArn:
-    Description: Sync object bucket ARN.
+    Description: >-
+      Sync object bucket ARN. Exported as `<stack>-bucket-arn` for
+      `nixus-household` to import (household HD-3: one bucket, one lifecycle
+      policy, one budget). The import is READ-ONLY in the sense that matters: it
+      gives the household stack a name to scope its member role to, and nothing in
+      that stack ever changes this bucket or this stack. `SyncAuthenticatedRole` is
+      untouched by it and still never names `hh/`.
     Value: !GetAtt SyncBucket.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-bucket-arn'
   IdentityPoolId:
     Description: Cognito identity pool id that vends prefix-scoped credentials.
     Value: !Ref SyncIdentityPool

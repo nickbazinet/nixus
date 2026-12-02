@@ -3,12 +3,13 @@
 Owner: Nixus operator (single-operator service)
 Stack: `nixus-household` · region `us-east-1` · one production stack, no staging
 
-**Status: SKELETON (Story 36.1).** This file is created with the Phase 0
-prerequisites, before the stack exists. What is written here is the owner's
-pre-flight — the Cognito scope, the invite-email HMAC key, the OIDC deploy role
-and the Stripe check — plus the pointers the later stories fill in. Sections
-marked **TO BE WRITTEN** name the story that writes them, so a half-built runbook
-is never mistaken for a complete one.
+**Status: SKELETON (Story 36.1), §2/§3/§6/§7 written in Story 36.3.** This file was
+created with the Phase 0 prerequisites, before the stack existed. §1 is the
+owner's pre-flight — the Cognito scope, the invite-email HMAC key, the OIDC deploy
+role and the Stripe check. §2, §3, §6 and §7 cover the `nixus-household`
+application stack as Story 36.3 deploys it. Sections still marked **TO BE
+WRITTEN** name the story that writes them, so a half-built runbook is never
+mistaken for a complete one.
 
 The household service brokers *membership*, never data: the device talks to S3
 directly with short-lived credentials this service mints (HD-3). That is why the
@@ -233,15 +234,114 @@ depends on"**.
 
 ---
 
-## 2. Wire the `production` environment — **TO BE WRITTEN (Story 36.3)**
+## 2. Wire the `production` environment (Story 36.3)
 
-Secret `AWS_HOUSEHOLD_DEPLOY_ROLE_ARN` and variable
-`HOUSEHOLD_SAM_ARTIFACT_BUCKET` from §1.3's outputs, plus
-`HOUSEHOLD_DEPLOY_ENABLED`, following `account-rollout.md` §4 and
-`billing-operations.md`. Until that variable is set, the deploy job is skipped
-entirely, so merging deploy-capable source cannot deploy anything.
+Three values on the **protected `production` GitHub environment**, all from §1.3's
+outputs. Until the variable in row 3 is set, `household-ci.yml`'s deploy job is
+**skipped entirely** — merging deploy-capable source cannot deploy anything, which
+is what keeps the stack dark until a desktop release ships.
 
-## 3. Deploy and verify by hand — **TO BE WRITTEN (Story 36.3)**
+| # | Kind | Name | Value |
+|---|---|---|---|
+| 1 | Secret | `AWS_HOUSEHOLD_DEPLOY_ROLE_ARN` | `DeployRoleArn` output |
+| 2 | Variable | `HOUSEHOLD_SAM_ARTIFACT_BUCKET` | `SamArtifactBucketName` output |
+| 3 | Variable | `HOUSEHOLD_DEPLOY_ENABLED` | `true`, when you want deploys to start |
+
+The workflow also reads these, which the billing and account pipelines already
+set on the same environment — reuse them, do not duplicate: `API_DOMAIN_NAME`
+(variable), `COGNITO_USER_POOL_ARN`, `COGNITO_USER_POOL_ID` and `ALERT_EMAIL`
+(secrets).
+
+`production` must keep its **deployment branch policy limited to `master`**. That
+is the second of the two independent controls on default-branch-only deployment:
+an IAM trust policy `sub` claim can encode a repository and an environment but not
+a branch, so the workflow's own `push: branches` plus job `if` is the first control
+and this is the second.
+
+## 3. Deploy and verify (Story 36.3)
+
+**You never run `sam deploy` yourself.** There is no `deploy` script in
+`apps/api-household/package.json`, and no workstation holds credentials for this
+stack: the deploy role trusts `repo:nickbazinet/nixus:environment:production` and
+nothing else. What you run locally are the offline gates:
+
+```bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+pnpm --filter @nixus/api-household lint
+pnpm --filter @nixus/api-household typecheck
+pnpm --filter @nixus/api-household test
+AWS_DEFAULT_REGION=us-east-1 pnpm --filter @nixus/api-household sam:validate
+AWS_DEFAULT_REGION=us-east-1 pnpm --filter @nixus/api-household sam:build
+```
+
+Deploying is either a push to `master` touching `apps/api-household/**`, or:
+
+```bash
+set -euo pipefail
+
+gh workflow run household-ci.yml --ref master
+```
+
+### What the pipeline proves, and in what order
+
+Pre-deploy, each one failing closed:
+
+1. the shared domain still accepts API mappings (in `ROUTING_RULE_ONLY` a mapping
+   is created and silently never matches, so `/v1/household` would answer with
+   the Bedrock API's own 403);
+2. the `nixus-api` resource server holds **all four** scopes — `ai.invoke`,
+   `billing`, `household`, `profile` (§1.1);
+3. the invite-email HMAC parameter exists **and is a `SecureString`** (a plain
+   `String` would hold it unencrypted while the Lambda's `WithDecryption` read
+   still succeeded, so the type is what makes that visible);
+4. `nixus-sync` is in a steady state and still exports `nixus-sync-bucket-arn`
+   (HD-3's one bucket; asserted before the deploy because a change set importing
+   a missing export fails mid-change-set);
+5. `nixus-bedrock-api`, which owns the domain, exists and is steady.
+
+Post-deploy:
+
+6. the four mappings under `api.nixusapp.com` are unchanged — the Bedrock
+   catch-all, `v1/profile`, `v1/billing` — and `v1/household` points at this
+   stack's API on stage `v1`;
+7. `/v1/profile`, `/v1/billing/entitlement` and `/v1/ai/status` still answer
+   **401 with their own stack's envelope** (a 403 or 404 means this mapping stole
+   the route);
+8. the household table is still `PITR` `ENABLED`;
+9. the Lambda's reserved concurrency is in force, and is neither `None` nor `0`
+   (a reservation of zero makes the function inert, which looks like a successful
+   reservation in a template diff);
+10. `GET /v1/household/me` answers **401 with no `error` envelope** — the closed
+    error union cannot name an unauthenticated call, so the gateway returns
+    `{message, request_id}` (HD-12).
+
+There is deliberately **no authenticated smoke test**: no user token exists in CI,
+and minting one would mean exactly the long-lived credential this pipeline avoids.
+The live isolation matrix arrives with Story 36.5, which is what adds the brokered
+credentials it exercises (§4).
+
+### Verify by hand after a deploy
+
+```bash
+set -euo pipefail
+
+# 401, and a body with `message`/`request_id` and NO `error` member.
+curl -sS -i https://api.nixusapp.com/v1/household/me | head -20
+```
+
+```bash
+set -euo pipefail
+
+aws cloudformation describe-stacks --stack-name nixus-household \
+  --region us-east-1 \
+  --query 'Stacks[0].Outputs[].{Key: OutputKey, Value: OutputValue}' --output table
+```
+
+A signed-in check needs a real access token carrying `nixus-api/household`, which
+means the desktop app — not this runbook. `GET /me` for a user in no household
+returns `{"membership":null,"pending_invites":[]}` with HTTP 200.
 
 ## 4. The isolation matrix — **TO BE WRITTEN (Stories 36.5 and 40.5)**
 
@@ -254,9 +354,98 @@ credentials for it by design.
 
 ## 5. Lapse, grace and removal — **TO BE WRITTEN (Story 37.5)**
 
-## 6. Alarm response — **TO BE WRITTEN (Story 36.3)**
+## 6. Alarm response (Story 36.3)
 
-## 7. If something goes wrong — **TO BE WRITTEN (Story 36.3)**
+Four alarms, all on `nixus-household-alerts` (the `AlertTopicArn` output), all
+`TreatMissingData: notBreaching`. None of them stops traffic.
+
+| Alarm | Means | First thing to do |
+|---|---|---|
+| `nixus-household-api-5xx` | ≥ 5 API Gateway 5XX in 5 min | Check `nixus-household-function-errors` first: a Lambda fault shows up in both. If only this one breaches, the fault is at the edge — authorizer or integration — and `sam validate`/the template tests will not show it. |
+| `nixus-household-function-errors` | ≥ 5 Lambda errors in 5 min | Filter the log group for `household_unhandled_error` (a throw the service did not classify) and `household_anomaly` (a record it refused to trust). See below. |
+| `nixus-household-function-throttles` | ≥ 1 throttle | The stack exhausted its **own** reservation (10), not the account pool. Raise `HouseholdFunctionReservedConcurrency` by a deploy; it cannot starve hosted AI or billing, because the reservation bounds this stack in both directions. |
+| `nixus-household-api-4xx` | ≥ 50 4XX in 5 min | Where a **stage throttle** shows up: a throttled request is answered 429 by API Gateway and reaches no Lambda metric at all. A 401 from an expired session and a 403 from a non-member are ordinary, which is why the threshold is high. |
+
+### Reading the logs
+
+Log group `/aws/lambda/nixus-household-api`, 14-day retention. Three event names,
+and **nothing else is ever emitted** (HD-12's allow-list serializer):
+
+- `household_request` — `request_id`, `sub`, `route`, `method`, `status`,
+  `latency_ms`, `error_code`. No email, display name, household name or object key
+  can reach a log line; `src/no-personal-data.test.ts` is the gate. The
+  `household_id` is deliberately absent here too: a request line is emitted on
+  every call, so carrying it would publish "this person belongs to this household"
+  on every read for 14 days.
+- `household_unhandled_error` — `request_id` and the error's **class name only**.
+  An exception message can carry an email address or a composed key, so the
+  message, the stack and the cause are all dropped.
+- `household_anomaly` — a closed name (`dangling_membership`,
+  `malformed_record`), the `request_id`, the `sub` and the `household_id`.
+
+```bash
+set -euo pipefail
+
+aws logs filter-log-events \
+  --log-group-name /aws/lambda/nixus-household-api \
+  --filter-pattern '{ $.event = "household_anomaly" }' \
+  --region us-east-1 --max-items 20 \
+  --query 'events[].message' --output text
+```
+
+## 7. If something goes wrong (Story 36.3)
+
+**`GET /v1/household/me` answers 404.** The `v1/household` mapping is not in
+force. Check the mappings on the shared domain; the post-deploy gate asserts
+exactly this, so a 404 after a green deploy means the mapping was changed
+out-of-band.
+
+```bash
+set -euo pipefail
+
+aws apigatewayv2 get-api-mappings --domain-name api.nixusapp.com \
+  --region us-east-1 \
+  --query 'Items[].{Key: ApiMappingKey, Api: ApiId, Stage: Stage}' --output table
+```
+
+**Everything answers 403 for a signed-in user.** The session does not carry
+`nixus-api/household`. Sessions issued before the scope existed never acquire it —
+the refresh grant replays the originally granted scopes — so the desktop
+classifies it `reauthentication_required` and the fix is a fresh sign-in, not a
+deploy. If a *new* sign-in is also 403, the scope is missing from the resource
+server or from the app client's allowed scopes (§1.1).
+
+**`GET /me` answers 503 and the log shows `dangling_membership`.** A
+`USER#<sub>/MEMBERSHIP` record points at a household whose `META` or whose own
+`MEMBER#` row is not there. The service refuses to answer "you have no household"
+on the strength of its own broken record, because the desktop would turn that into
+a local copy and delete the household dataset (HD-10). This is a defect in the
+table's single writer, so: find the two records, decide which is the truth from
+the `EVENT#` audit trail in the household partition, and repair by hand. **Never
+delete a `MEMBER#` row to make the error go away** — it is the tombstone a
+departure is audited by.
+
+**The deploy fails on `Export nixus-sync-bucket-arn is missing`.** Deploy
+`infra/sync/template.yaml` first (`sync-infra.yml`): HD-3 gives the household
+member role a session policy scoped to the bucket ARN that export publishes.
+
+**The deploy fails on an authorization error naming an IAM role.** Every role in
+the application template must be named `nixus-household-Household*`, because that
+is all the deploy role's IAM grant reaches
+(`apps/api-household/src/iam-isolation.test.ts` asserts the prefix, and
+`src/oidc-bootstrap.test.ts` the grant). If the bootstrap template changed,
+re-apply it by hand **first** (§1.3), then deploy.
+
+**A deploy was cancelled and the stack is stuck in `UPDATE_IN_PROGRESS`.** The
+deploy job's concurrency group is `cancel-in-progress: false` precisely to prevent
+this, so it means someone cancelled the run by hand. Wait for CloudFormation's own
+timeout, or `cancel-update-stack`; never start a second deploy against it.
+
+**The table must never be deleted to fix anything.** It carries `Retain`, the
+deploy role is explicitly **denied** `dynamodb:DeleteTable`, and nothing
+reconstructs it: a lost table silently un-households every member and orphans
+their household objects — which this service is not in the data path of and cannot
+rebuild. Recovery is PITR, not re-creation.
 
 ---
 
