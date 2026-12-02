@@ -12,26 +12,27 @@ pub const STOCK_ASSET_TYPE: &str = "stock";
 /// both "what assets are there" and "which of them are priced holdings".
 const ASSET_SELECT: &str =
     "SELECT a.id, a.name, a.asset_type, a.value_cents, a.created_at, a.updated_at, \
+     a.share_with_household, \
      h.passive_asset_id, h.symbol, h.exchange, h.currency, h.quantity_micros, \
      h.last_price_cents, h.last_price_at, h.fx_rate_to_base_micros, h.account_id, \
      h.created_at, h.updated_at \
      FROM passive_assets a LEFT JOIN stock_holdings h ON h.passive_asset_id = a.id";
 
 pub(crate) fn row_to_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<PassiveAsset> {
-    let holding_id: Option<i64> = row.get(6)?;
+    let holding_id: Option<i64> = row.get(7)?;
     let stock = match holding_id {
         Some(passive_asset_id) => Some(StockHolding {
             passive_asset_id,
-            symbol: row.get(7)?,
-            exchange: row.get(8)?,
-            currency: row.get(9)?,
-            quantity_micros: row.get(10)?,
-            last_price_cents: row.get(11)?,
-            last_price_at: row.get(12)?,
-            fx_rate_to_base_micros: row.get(13)?,
-            account_id: row.get(14)?,
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
+            symbol: row.get(8)?,
+            exchange: row.get(9)?,
+            currency: row.get(10)?,
+            quantity_micros: row.get(11)?,
+            last_price_cents: row.get(12)?,
+            last_price_at: row.get(13)?,
+            fx_rate_to_base_micros: row.get(14)?,
+            account_id: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
         }),
         None => None,
     };
@@ -43,6 +44,7 @@ pub(crate) fn row_to_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<PassiveA
         value_cents: row.get(3)?,
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
+        share_with_household: row.get(6)?,
         stock,
     })
 }
@@ -196,6 +198,29 @@ pub fn update_asset(
             message: "Asset not found".to_string(),
         });
     }
+
+    get_asset_by_id(conn, id)
+}
+
+/// FR-17: the ONE statement that moves an asset's share flag. `updated_at` is left alone for the
+/// same reason as on an account — the timestamp is when the VALUE was last believed, and sharing
+/// is not a revaluation. Idempotent, so a double click captures one message at most.
+/// CAPTURE-SANCTIONED (AD-3): reached only through `ActiveDataset::write`.
+pub fn set_share_with_household(
+    conn: &Connection,
+    id: i64,
+    share: bool,
+) -> Result<PassiveAsset, AppError> {
+    let current = get_asset_by_id(conn, id)?;
+
+    if current.share_with_household == share {
+        return Ok(current);
+    }
+
+    conn.execute(
+        "UPDATE passive_assets SET share_with_household = ?1 WHERE id = ?2",
+        params![share, id],
+    )?;
 
     get_asset_by_id(conn, id)
 }

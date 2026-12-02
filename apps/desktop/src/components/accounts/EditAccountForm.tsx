@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@nixus/shared";
 import { useUpdateAccount } from "@/hooks/useAccounts";
+import { ShareAccountToggle } from "@/components/household/ShareItemToggles";
 import type { Account } from "@/lib/types";
 
 const ACCOUNT_TYPE_VALUES = [
@@ -202,6 +203,12 @@ export function EditAccountForm({ account, onClose }: EditAccountFormProps) {
           {t("accounts.currencyNote")}
         </p>
       </div>
+
+      {/* FR-17: the same control as the row menu's, so a member who opened the form to rename an
+        * account does not have to close it again to decide what their partner sees. It saves on
+        * its own rather than with the form, because it writes one column and the form writes four
+        * — one Save for both would make "only share_with_household changed" untrue. */}
+      <ShareAccountToggle account={account} testId="edit-account-share-toggle" />
 
       <div className="flex gap-2">
         <Button type="submit" size="sm">

@@ -7,6 +7,7 @@ import { CreateHouseholdDialog } from "@/components/household/CreateHouseholdDia
 import { HouseholdEligibilityChecklist } from "@/components/household/HouseholdEligibilityChecklist";
 import { HouseholdMemberPanel } from "@/components/household/HouseholdMemberPanel";
 import { InvitePartnerCard } from "@/components/household/InvitePartnerCard";
+import { WhatYouShareCard } from "@/components/household/WhatYouShareCard";
 import { useHouseholdSettings } from "@/hooks/useHouseholdAdmin";
 import { useActiveProfile } from "@/hooks/useDatasets";
 import { useUserProfile } from "@/hooks/useProfile";
@@ -58,6 +59,9 @@ export function HouseholdSettings() {
           maxMembers={membership?.household.max_members}
           sentInvites={settings.sentInvites}
         />
+        {/* FR-17: what this member currently shows the other one, with the values they see. It
+          * renders nothing in household view, where the open ledger is not the member's own. */}
+        <WhatYouShareCard />
       </div>
     );
   }

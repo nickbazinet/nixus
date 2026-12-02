@@ -29,6 +29,8 @@ import {
   STOCK_STALE_AFTER_HOURS,
 } from "@/lib/assetUtils";
 import { StockRowDetail } from "@/components/assets/StockRowDetail";
+import { ShareAssetToggle } from "@/components/household/ShareItemToggles";
+import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import type { PassiveAsset } from "@/lib/types";
 
@@ -183,6 +185,7 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
           <Pencil aria-hidden="true" />
           {t("assets.editAsset_action")}
         </DropdownMenuItem>
+        <ShareAssetToggle asset={asset} testId="asset-share-toggle" />
         <DropdownMenuItem
           variant="destructive"
           onClick={() => setShowDeleteDialog(true)}
@@ -233,7 +236,10 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
         data-testid="asset-row"
       >
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-label font-bold text-ink">{asset.name}</h3>
+          <h3 className="flex min-w-0 items-center gap-2 text-label font-bold text-ink">
+            <span className="truncate">{asset.name}</span>
+            {asset.share_with_household && <SharedWithHouseholdChip />}
+          </h3>
           {holding ? (
             <StockRowDetail holding={holding} />
           ) : (
@@ -267,7 +273,10 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
       <div className="flex items-start gap-3 px-card-pad">
         <IconChip icon={TypeIcon} />
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-h1 text-ink">{asset.name}</h3>
+          <h3 className="flex min-w-0 items-center gap-2 text-h1 text-ink">
+            <span className="truncate">{asset.name}</span>
+            {asset.share_with_household && <SharedWithHouseholdChip />}
+          </h3>
           {holding ? (
             <StockRowDetail holding={holding} />
           ) : (

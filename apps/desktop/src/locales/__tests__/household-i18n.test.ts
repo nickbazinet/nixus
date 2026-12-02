@@ -111,7 +111,21 @@ const SETTINGS_KEYS = [
   "household.turnOnSync",
 ] as const;
 
-const ALL_KEYS = [...REQUIRED_KEYS, ...SETTINGS_KEYS] as const;
+/**
+ * Story 38.1's copy: the per-item share control, the list chip, and the Settings card that says
+ * what is currently shared (FR-17, UX-DR5, UX-DR7).
+ */
+const SHARING_KEYS = [
+  "household.shareHelper",
+  "household.shareHelperGeneric",
+  "household.shareWithHousehold",
+  "household.sharedChip",
+  "household.whatYouShareEmpty",
+  "household.whatYouShareHelp",
+  "household.whatYouShareTitle",
+] as const;
+
+const ALL_KEYS = [...REQUIRED_KEYS, ...SETTINGS_KEYS, ...SHARING_KEYS] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {
   return Object.keys(locale).filter((key) => key.startsWith(HOUSEHOLD_PREFIX));
@@ -242,5 +256,41 @@ describe("household shell i18n", () => {
     expect(fr["settings.aboutLimitSingleUser"]).not.toMatch(/pas encore de partage familial/i);
     expect(en["settings.aboutLimitSingleUser"]).toMatch(/household/i);
     expect(fr["settings.aboutLimitSingleUser"]).toMatch(/ménage/i);
+  });
+
+  it("says exactly what a shared item discloses, in both locales", () => {
+    // UX-DR7: the helper under the toggle is the whole informed-consent claim of FR-17. "The name
+    // and the balance" is what the projection carries (HD-8), so the copy may not promise less.
+    expect(en["household.shareHelper"]).toMatch(/name and balance/i);
+    expect(en["household.shareHelperGeneric"]).toMatch(/name and balance/i);
+    expect(fr["household.shareHelper"]).toMatch(/nom et le solde/i);
+    expect(fr["household.shareHelperGeneric"]).toMatch(/nom et le solde/i);
+
+    // The named form interpolates the partner; the fallback names nobody and must not leave the
+    // placeholder on screen.
+    for (const locale of [en, fr]) {
+      expect(locale["household.shareHelper"]).toContain("{{partner}}");
+      expect(locale["household.shareHelperGeneric"]).not.toContain("{{");
+    }
+  });
+
+  it("labels the chip and the control as sharing, never as a status", () => {
+    // The chip is a fact about visibility, so it reads "Shared with household" rather than a bare
+    // adjective, and it is not the same string as the control that sets it.
+    expect(en["household.sharedChip"]).toBe("Shared with household");
+    expect(fr["household.sharedChip"]).toContain("ménage");
+    for (const locale of [en, fr]) {
+      expect(locale["household.sharedChip"]).not.toBe(
+        locale["household.shareWithHousehold"],
+      );
+    }
+  });
+
+  it("tells a member the shared list is view-only for the partner", () => {
+    // FR-18: the partner never edits what you share, and the Settings card is where that is said.
+    expect(en["household.whatYouShareHelp"]).toMatch(/view-only/i);
+    expect(fr["household.whatYouShareHelp"]).toMatch(/lecture seule/i);
+    expect(en["household.whatYouShareEmpty"]).toMatch(/Share with household/);
+    expect(fr["household.whatYouShareEmpty"]).toMatch(/Partager avec le ménage/);
   });
 });

@@ -20,6 +20,8 @@ import {
 } from "@nixus/shared";
 import { InlineEditMoney } from "@/components/shared/InlineEdit";
 import { MetricInfoTooltip } from "@/components/financial-health/MetricInfoTooltip";
+import { ShareAccountToggle } from "@/components/household/ShareItemToggles";
+import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
 import { StockRowDetail } from "@/components/assets/StockRowDetail";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import {
@@ -201,8 +203,11 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
         <IconChip icon={TypeIcon} size="sm" />
 
         <div className="min-w-0 flex-1">
-          <span className="truncate text-label font-bold text-ink">
-            {account.name}
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-label font-bold text-ink">
+              {account.name}
+            </span>
+            {account.share_with_household && <SharedWithHouseholdChip />}
           </span>
           <p className="text-caption text-ink-dim">
             {account.institution} · {typeLabel} · {account.currency}
@@ -296,6 +301,10 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
               <Pencil aria-hidden="true" />
               {t("accounts.editAccount_action")}
             </DropdownMenuItem>
+            <ShareAccountToggle
+              account={account}
+              testId="account-share-toggle"
+            />
             <DropdownMenuItem
               variant="destructive"
               onClick={() => setShowDeleteDialog(true)}

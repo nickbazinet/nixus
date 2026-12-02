@@ -2319,5 +2319,12 @@
   "household.errorRequiresSync": "Activez d'abord la synchronisation pour ce profil — le ménage vit dans Nixus Cloud.",
   "household.errorUnsupportedOperation": "Ce n'est pas offert pour un registre de ménage.",
   "household.errorRateLimited": "Trop d'essais à l'instant. Réessayez dans un moment.",
-  "household.errorUnavailable": "Le ménage n'a pas pu être joint. Rien n'a changé — réessayez."
+  "household.errorUnavailable": "Le ménage n'a pas pu être joint. Rien n'a changé — réessayez.",
+  "household.shareWithHousehold": "Partager avec le ménage",
+  "household.shareHelper": "{{partner}} voit le nom et le solde",
+  "household.shareHelperGeneric": "Votre partenaire voit le nom et le solde",
+  "household.sharedChip": "Partagé avec le ménage",
+  "household.whatYouShareTitle": "Ce que vous partagez",
+  "household.whatYouShareHelp": "Les comptes, dettes et actifs personnels que vous avez activés. Votre partenaire les voit en lecture seule.",
+  "household.whatYouShareEmpty": "Rien pour l’instant. Activez « Partager avec le ménage » sur un compte, une dette ou un actif."
 }

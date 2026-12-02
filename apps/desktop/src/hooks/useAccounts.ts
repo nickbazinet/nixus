@@ -90,3 +90,25 @@ export function useDeleteAccount() {
     },
   });
 }
+
+/**
+ * FR-17: the share flag on one account.
+ *
+ * It invalidates `accounts` and nothing else: the flag is a privacy decision, not a balance, so no
+ * net-worth figure, no financial-health score and no budget reading changes with it (FR-21 keeps
+ * personal net worth untouched by sharing). The backend writes that one column and nothing more.
+ */
+export function useSetAccountShared() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: { id: number; share_with_household: boolean }) =>
+      invoke<Account>("set_account_share_with_household", {
+        id: input.id,
+        share_with_household: input.share_with_household,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.accounts });
+    },
+  });
+}

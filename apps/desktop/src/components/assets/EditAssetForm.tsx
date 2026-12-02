@@ -14,6 +14,7 @@ import {
 import { useUpdateAsset, useUpdateStockAccount, useUpdateStockQuantity } from "@/hooks/useAssets";
 import { isStockLinkableAccount } from "@/lib/accountUtils";
 import { OptionalAccountSelect } from "@/components/shared/OptionalAccountSelect";
+import { ShareAssetToggle } from "@/components/household/ShareItemToggles";
 import {
   ASSET_TYPE_KEYS,
   ASSET_TYPE_VALUES,
@@ -241,6 +242,10 @@ export function EditAssetForm({ asset, onClose }: EditAssetFormProps) {
           )}
         />
       )}
+
+      {/* FR-17: the row menu's control, in the form too — it saves on its own because it writes
+        * one column while Save writes the name and the type. */}
+      <ShareAssetToggle asset={asset} testId="edit-asset-share-toggle" />
 
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={isSaving}>

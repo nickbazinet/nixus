@@ -224,6 +224,10 @@ pub const COLUMNS: &[ColumnRule] = &[
     // THE set-plus-delta column (AD-5). Never captured by the generic hook.
     column("accounts", "balance_cents", Balance),
     column("accounts", "created_at", Immutable),
+    // FR-17: a preference about one person's own item, so the last decision that person made on
+    // any of THEIR computers wins. It is not a value two people edit — the partner never holds
+    // this row (HD-8), they hold a projection of it.
+    column("accounts", "share_with_household", Lww),
     column("accounts", "updated_at", Lww),
     column("audit_log", "id", LocalId),
     column("audit_log", "entity_type", Immutable),
@@ -347,6 +351,7 @@ pub const COLUMNS: &[ColumnRule] = &[
     column("passive_assets", "asset_type", Lww),
     column("passive_assets", "value_cents", Lww),
     column("passive_assets", "created_at", Immutable),
+    column("passive_assets", "share_with_household", Lww),
     column("passive_assets", "updated_at", Lww),
     column("project_contributions", "id", LocalId),
     column("project_contributions", "project_id", LocalId),

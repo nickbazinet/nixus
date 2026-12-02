@@ -102,6 +102,8 @@ export interface Account {
   balance_cents: number;
   created_at: string;
   updated_at: string;
+  /** FR-17: whether this account is published to the household its owner belongs to. */
+  share_with_household: boolean;
 }
 
 export interface CreateAccountInput {
@@ -131,6 +133,8 @@ export interface PassiveAsset {
   value_cents: number;
   created_at: string;
   updated_at: string;
+  /** FR-17: whether this asset is published to the household its owner belongs to. */
+  share_with_household: boolean;
   /** Present exactly when `asset_type` is `"stock"`. */
   stock: StockHolding | null;
 }

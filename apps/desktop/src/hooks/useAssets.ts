@@ -197,3 +197,22 @@ export function useRefreshStockPrices() {
     onSuccess: () => invalidateAssetsAndNetWorth(queryClient),
   });
 }
+
+/**
+ * FR-17: the share flag on one asset. `assets` only, for the same reason as on an account — a
+ * sharing decision moves no value, so no net-worth key is stale because of it.
+ */
+export function useSetAssetShared() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: { id: number; share_with_household: boolean }) =>
+      invoke<PassiveAsset>("set_asset_share_with_household", {
+        id: input.id,
+        share_with_household: input.share_with_household,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.assets });
+    },
+  });
+}

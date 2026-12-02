@@ -713,6 +713,9 @@ fn the_balance_column_is_never_captured_by_the_generic_hook() {
             "currency",
             "institution",
             "name",
+            // FR-17's share flag: an ordinary Lww field, so the generic hook carries it like any
+            // other — which is what makes one member's decision reach their own other computers.
+            "share_with_household",
             "updated_at"
         ]
     );

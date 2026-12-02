@@ -2319,5 +2319,12 @@
   "household.errorRequiresSync": "Turn on sync for this profile first — the household lives in Nixus Cloud.",
   "household.errorUnsupportedOperation": "That isn't available for a household ledger.",
   "household.errorRateLimited": "Too many tries just now. Try again in a moment.",
-  "household.errorUnavailable": "The household couldn't be reached. Nothing changed — try again."
+  "household.errorUnavailable": "The household couldn't be reached. Nothing changed — try again.",
+  "household.shareWithHousehold": "Share with household",
+  "household.shareHelper": "{{partner}} sees the name and balance",
+  "household.shareHelperGeneric": "Your partner sees the name and balance",
+  "household.sharedChip": "Shared with household",
+  "household.whatYouShareTitle": "What you share",
+  "household.whatYouShareHelp": "The personal accounts, debts and assets you've turned on. Your partner sees these, view-only.",
+  "household.whatYouShareEmpty": "Nothing yet. Turn on “Share with household” on any account, debt or asset."
 }

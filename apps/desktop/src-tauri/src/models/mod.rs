@@ -155,6 +155,9 @@ pub struct Account {
     pub balance_cents: i64,
     pub created_at: String,
     pub updated_at: String,
+    /// FR-17: whether this account is published to the household the owner belongs to. Always
+    /// `false` until the owner turns it on, on every row that existed before migration 043.
+    pub share_with_household: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -181,6 +184,8 @@ pub struct PassiveAsset {
     pub value_cents: i64,
     pub created_at: String,
     pub updated_at: String,
+    /// FR-17: whether this asset is published to the household the owner belongs to.
+    pub share_with_household: bool,
     /// Present exactly when `asset_type` is `"stock"`. `value_cents` above stays the single
     /// base-currency number net worth, projections and the AI read, so nothing downstream has to
     /// learn about this field.

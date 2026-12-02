@@ -311,6 +311,38 @@ fn a_net_worth_snapshot_is_identified_by_its_date_in_a_household() {
     );
 }
 
+/// FR-17 / HD-7: the share flag is classified in BOTH scopes, and as the same thing — an ordinary
+/// Lww field. It is a preference about one person's own item, so there is nothing for a household
+/// to treat differently, and a scope that classified it differently would make two of the member's
+/// own computers disagree about which decision is the latest one.
+#[test]
+fn the_share_flag_is_a_classified_lww_field_in_both_scopes() {
+    for scope in [personal(), household()] {
+        let scoped = scope.registry();
+
+        for table in ["accounts", "passive_assets"] {
+            assert!(
+                scoped.travels(table),
+                "{table} must travel for its share flag to mean anything ({scope:?})"
+            );
+            assert_eq!(
+                scoped.merge_kind(table, "share_with_household"),
+                Some(crate::sync::registry::MergeKind::Lww),
+                "{table}.share_with_household must merge as Lww in {scope:?}"
+            );
+        }
+    }
+
+    // Non-vacuity: the base table of facts is what both scopes read here, and `registry.rs`'s own
+    // coverage test is what fails if the live column were ever unclassified.
+    assert!(
+        registry::COLUMNS
+            .iter()
+            .any(|column| column.table == "accounts" && column.column == "share_with_household"),
+        "the flag is declared once, in the base registry"
+    );
+}
+
 // --------------------------------------------------------------------------------------------
 // AC 1 (behaviour): the overlay governs what capture emits
 // --------------------------------------------------------------------------------------------

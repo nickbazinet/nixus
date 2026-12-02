@@ -216,7 +216,7 @@ pub fn insert_account(conn: &Connection, input: &CreateAccountInput) -> Result<A
     let id = conn.last_insert_rowid();
 
     let account = conn.query_row(
-        "SELECT id, name, institution, account_type, currency, balance_cents, created_at, updated_at FROM accounts WHERE id = ?1",
+        "SELECT id, name, institution, account_type, currency, balance_cents, created_at, updated_at, share_with_household FROM accounts WHERE id = ?1",
         params![id],
         |row| {
             Ok(Account {
@@ -228,6 +228,7 @@ pub fn insert_account(conn: &Connection, input: &CreateAccountInput) -> Result<A
                 balance_cents: row.get(5)?,
                 created_at: row.get(6)?,
                 updated_at: row.get(7)?,
+                share_with_household: row.get(8)?,
             })
         },
     )
@@ -240,7 +241,7 @@ pub fn insert_account(conn: &Connection, input: &CreateAccountInput) -> Result<A
 
 pub fn get_all_accounts(conn: &Connection) -> Result<Vec<Account>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, institution, account_type, currency, balance_cents, created_at, updated_at
+        "SELECT id, name, institution, account_type, currency, balance_cents, created_at, updated_at, share_with_household
          FROM accounts
          ORDER BY name",
     )?;
@@ -256,6 +257,7 @@ pub fn get_all_accounts(conn: &Connection) -> Result<Vec<Account>, AppError> {
                 balance_cents: row.get(5)?,
                 created_at: row.get(6)?,
                 updated_at: row.get(7)?,
+                share_with_household: row.get(8)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -347,6 +349,35 @@ pub fn update_account(
     get_account_by_id(conn, id)
 }
 
+/// FR-17: the ONE statement that moves an account's share flag.
+///
+/// It writes that column and nothing else — `updated_at` is deliberately left alone, because that
+/// timestamp is the row's "this balance was believed on" signal the stale badge reads, and a
+/// privacy decision is not a new reading of the balance. Returning the row unchanged when the flag
+/// already holds the requested value keeps the toggle idempotent, so a double click costs no
+/// captured message.
+/// CAPTURE-SANCTIONED (AD-3): reached only through `ActiveDataset::write`.
+pub fn set_share_with_household(
+    conn: &Connection,
+    id: i64,
+    share: bool,
+) -> Result<Account, AppError> {
+    let current = get_account_by_id(conn, id).map_err(|_| AppError::Database {
+        message: "Account not found".to_string(),
+    })?;
+
+    if current.share_with_household == share {
+        return Ok(current);
+    }
+
+    conn.execute(
+        "UPDATE accounts SET share_with_household = ?1 WHERE id = ?2",
+        params![share, id],
+    )?;
+
+    get_account_by_id(conn, id)
+}
+
 /// CAPTURE-SANCTIONED (AD-3): reached only through `ActiveDataset::write`.
 pub fn delete_account(conn: &Connection, id: i64) -> Result<(), AppError> {
     let rows = conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
@@ -360,7 +391,7 @@ pub fn delete_account(conn: &Connection, id: i64) -> Result<(), AppError> {
 
 pub fn get_account_by_id(conn: &Connection, id: i64) -> Result<Account, AppError> {
     conn.query_row(
-        "SELECT id, name, institution, account_type, currency, balance_cents, created_at, updated_at FROM accounts WHERE id = ?1",
+        "SELECT id, name, institution, account_type, currency, balance_cents, created_at, updated_at, share_with_household FROM accounts WHERE id = ?1",
         params![id],
         |row| {
             Ok(Account {
@@ -372,6 +403,7 @@ pub fn get_account_by_id(conn: &Connection, id: i64) -> Result<Account, AppError
                 balance_cents: row.get(5)?,
                 created_at: row.get(6)?,
                 updated_at: row.get(7)?,
+                share_with_household: row.get(8)?,
             })
         },
     )
@@ -542,6 +574,7 @@ mod tests {
                 account_type TEXT NOT NULL,
                 currency TEXT NOT NULL DEFAULT 'CAD',
                 balance_cents INTEGER NOT NULL DEFAULT 0,
+                share_with_household INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );",

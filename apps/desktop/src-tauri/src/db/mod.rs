@@ -67,6 +67,8 @@ mod tests_migration_039;
 #[cfg(test)]
 mod tests_migration_041;
 #[cfg(test)]
+mod tests_migration_043;
+#[cfg(test)]
 mod tests_stock;
 #[cfg(test)]
 mod tests_stock_account;
@@ -515,6 +517,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         42,
         include_str!("../../migrations/042_recurring_transfers.sql"),
+    ),
+    (
+        43,
+        include_str!("../../migrations/043_share_with_household.sql"),
     ),
 ];
 
