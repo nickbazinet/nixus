@@ -53,3 +53,12 @@ Do NOT over-test per story. Full regression happens ONCE, in the final gate afte
 - NO full `cargo test`, NO full vitest, NO full Playwright suite, NO `pnpm desktop:build`, NO simulator beyond its default seeds inside targeted runs. Exception: sync-engine stories (36.6, 36.7) must run the existing sync module tests + simulator once (personal sync must not regress); story 36.9 must still update every spec's Tauri mock (mechanical; run a handful of specs, not all).
 - Static gates stay cheap and mandatory: `cargo clippy --all-targets -- -D warnings` (when Rust changed), `tsc --noEmit` (when TS changed), package lint/typecheck/sam:validate for api packages.
 - If an unrelated pre-existing test fails, record it in KNOWN ISSUES and move on.
+
+## 6. AWS read-only investigation (owner directive, amends "never run aws")
+
+You MAY run READ-ONLY AWS queries for investigation using `AWS_PROFILE=temp AWS_DEFAULT_REGION=us-east-1` (e.g. `aws cognito-idp describe-resource-server`, `aws cloudformation describe-stacks`, `aws ssm describe-parameters` (metadata only, NEVER get-parameter with decryption), `aws logs`, `aws dynamodb describe-table`, `aws iam simulate-principal-policy`). Always `export AWS_PAGER=""`. STILL FORBIDDEN: any create/update/delete/put/deploy call, `sam deploy`, `aws cloudformation deploy`, reading secrets/tokens/real user data, scanning real tables' items. Deploys happen only through CI.
+
+## 7. TIME-BOX AND PARALLELISM (owner directive)
+
+- A story should take ~15-20 minutes. Do not add tests beyond the acceptance criteria, do not polish; anything not required by an AC goes to KNOWN ISSUES as OPEN. Reuse existing seams; fakes over infrastructure.
+- Builders for DISJOINT trees may run concurrently on the same checkout (e.g. `apps/api-household/**` vs `apps/desktop/src-tauri/src/sync/**`). Rules for that: stage explicit paths only (never another builder's files); do NOT run `git pull --rebase` when the working tree has other builders' uncommitted files (nothing else pushes to origin, so `git push origin master` alone is enough); append ledger lines with `printf >>` only (never rewrite the file); edit your own row/sprint key with a targeted single-line replace; use the shared CARGO_TARGET_DIR (cargo locks it).
