@@ -132,4 +132,36 @@ describe("privacy and limits copy", () => {
     expect(fr["settings.aboutLimitLocal"]).toMatch(/profil local/i);
     expect(fr["settings.aboutLimitLocal"]).toMatch(/Nixus Cloud/);
   });
+
+  /*
+   * `settings.aboutLimitSingleUser` claims there is no household sharing. It is still TRUE of a
+   * build with no household surface, so Story 36.1 does not retire it the way the claims above
+   * were retired — it ties it to the feature's own copy instead. The moment the first household
+   * string lands in the locales, the claim is false in that build and this fails, which is the
+   * same "true of an earlier build, false now" failure mode this file exists to catch. PRD
+   * prd-household-2026-12-02 §8 lists this string among the disclosures the household release
+   * amends (Story 40.4); the guard is what makes forgetting it loud instead of silent.
+   */
+  const HOUSEHOLD_COPY_KEY = /^household\.|^settings\.household/;
+  const NO_HOUSEHOLD_SHARING_EN = /no household sharing/i;
+  const NO_HOUSEHOLD_SHARING_FR = /pas encore de partage familial/i;
+
+  it("retires the single-user limitation exactly when household copy lands", () => {
+    const householdKeys = Object.keys(en).filter((key) => HOUSEHOLD_COPY_KEY.test(key));
+
+    if (householdKeys.length === 0) {
+      expect(en["settings.aboutLimitSingleUser"]).toMatch(NO_HOUSEHOLD_SHARING_EN);
+      expect(fr["settings.aboutLimitSingleUser"]).toMatch(NO_HOUSEHOLD_SHARING_FR);
+      return;
+    }
+
+    expect(
+      en["settings.aboutLimitSingleUser"],
+      `household copy exists (${householdKeys.length} keys) so this claim is false — update it in en.json`,
+    ).not.toMatch(NO_HOUSEHOLD_SHARING_EN);
+    expect(
+      fr["settings.aboutLimitSingleUser"],
+      `household copy exists (${householdKeys.length} keys) so this claim is false — update it in fr.json`,
+    ).not.toMatch(NO_HOUSEHOLD_SHARING_FR);
+  });
 });

@@ -1,0 +1,745 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ONE-TIME bootstrap for the Nixus household delivery pipeline. Creates the single
+  GitHub OIDC deploy role household-ci.yml assumes, scoped to the nixus-household
+  CloudFormation stack and to resources named nixus-household-*, plus the artifact
+  bucket that stack's packages are uploaded to. Applied by hand from a workstation
+  with no static AWS keys.
+
+# Deliberately NOT part of apps/api-household/template.yaml, for the reason billing
+# AD-15 gives: an application stack must not define the role that deploys it. This
+# stack is the separately reviewed out-of-band step, and no workflow applies it - so
+# no static AWS key is involved at any point.
+#
+# Structured after infra/bootstrap/billing-oidc-deploy.yaml, including its three
+# defining choices:
+#
+#   - It does NOT create the GitHub OIDC identity provider. An AWS account may hold
+#     only one provider per issuer URL, the hosted-AI bootstrap already created this
+#     one with `DeletionPolicy: Retain`, and an IAM OIDC provider's ARN is fully
+#     determined by the account id and the issuer host - so the ARN is derived below
+#     rather than created or passed in.
+#
+#   - It creates ONE role rather than a deploy/execution pair, because household-ci.yml
+#     runs `sam deploy` without `--role-arn`: this role drives CloudFormation AND
+#     creates the stack's resources. Two guards keep that from being self-escalating -
+#     the IAM grant reaches only the application's own role-name prefix, and an explicit
+#     Deny, which no later Allow can override, forbids this role from touching its own
+#     policies or trust.
+#
+#   - It owns its artifact bucket, reviewed together with the role that writes to it.
+#
+# Three differences from the billing bootstrap, each forced by household HD-3/HD-5/HD-9:
+#
+#   1. The stack this role deploys creates an ASSUMABLE role (`HouseholdMemberRole`)
+#      whose session-policy-narrowed credentials reach household objects in the sync
+#      bucket. So this role may create and update roles under the application's prefix -
+#      unavoidable, since that role is part of the application - but it is DENIED every
+#      S3 data action outside its own artifact bucket (NotResource, below). A workflow
+#      run therefore cannot read one byte of user data with its own credentials.
+#
+#   2. It holds NO permission on the `nixus-sync` stack or its bucket. The household
+#      stack consumes the bucket ARN through `Fn::ImportValue` of an export `nixus-sync`
+#      publishes; resolving an export needs no caller permission, and the two reads
+#      granted here (`cloudformation:ListExports` and `DescribeStacks` on that stack)
+#      exist so the pipeline can assert the export is present BEFORE deploying, instead
+#      of failing mid-change-set.
+#
+#   3. EventBridge is in the grant set: HD-9's lapse state machine is an event rule on
+#      the default bus plus a daily schedule rule, both created by the application stack.
+
+Parameters:
+  GitHubOrg:
+    Type: String
+    Default: nickbazinet
+    Description: GitHub account that owns the repository.
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9-]*$'
+  GitHubRepo:
+    Type: String
+    Default: nixus
+    Description: Repository name.
+    AllowedPattern: '^[A-Za-z0-9._-]+$'
+  GitHubEnvironment:
+    Type: String
+    Default: production
+    Description: >-
+      GitHub environment whose deployments may assume this role. The trust policy
+      matches it exactly, so a workflow running outside this environment cannot
+      assume the role even from the default branch.
+    AllowedPattern: '^[A-Za-z0-9._-]+$'
+  ApplicationStackName:
+    Type: String
+    Default: nixus-household
+    Description: >-
+      The single application stack this role may act on. Every CloudFormation
+      permission below is scoped to this name, and every application resource
+      permission to the `<stack name>-` naming prefix CloudFormation derives from
+      it, so the role cannot touch another stack in the account.
+    AllowedPattern: '^[a-z][a-z0-9-]*$'
+  ApplicationRolePrefix:
+    Type: String
+    Default: Household
+    Description: >-
+      The logical-id prefix every IAM role in the application template carries, so
+      the grant below reaches `<stack>-<prefix>*` and NOT `<stack>-github-deploy`.
+      The application template is required to name its roles accordingly
+      (HouseholdApiFunctionRole, HouseholdLifecycleFunctionRole,
+      HouseholdMemberRole); a role outside this prefix fails to deploy rather than
+      being granted silently.
+    AllowedPattern: '^[A-Za-z][A-Za-z0-9]*$'
+  SyncStackName:
+    Type: String
+    Default: nixus-sync
+    Description: >-
+      The stack that owns the one object bucket (household HD-3: same bucket as
+      personal sync, one lifecycle policy, one budget). This role may only READ that
+      stack and the account's exports, to assert the bucket-ARN export exists before
+      deploying. It holds no permission to change that stack, and no S3 data
+      permission on the bucket at all.
+    AllowedPattern: '^[a-z][a-z0-9-]*$'
+  ApiDomainName:
+    Type: String
+    Default: api.nixusapp.com
+    Description: >-
+      The shared custom domain the application stack adds its `v1/household` API
+      mapping under. The role may READ this domain and manage mappings on it; it
+      holds no permission to update or delete the domain itself, which belongs to
+      stack nixus-bedrock-api.
+    AllowedPattern: '^[a-z0-9.-]+$'
+  CognitoUserPoolId:
+    Type: String
+    Default: us-east-1_7gfGQ0emg
+    Description: >-
+      The console-managed user pool. The role READS its `nixus-api` resource server
+      before deploying, to prove the `household` scope exists alongside `ai.invoke`,
+      `profile` and `billing`. It holds no write permission on the pool, its
+      resource server or any client: UpdateResourceServer is a full replace, so a
+      pipeline that could call it could delete `nixus-api/ai.invoke` and take hosted
+      AI down.
+    AllowedPattern: '^[\w-]+_[0-9a-zA-Z]+$'
+  InviteEmailHmacKeyParameterName:
+    Type: String
+    Default: /nixus-household/invite-email-hmac-key
+    Description: >-
+      Path of the invite-email HMAC key SecureString (HD-5: an invitee's address is
+      stored and looked up only as HMAC-SHA256 under this key). The role is granted
+      NO read of the VALUE - see the ProveTheHmacKeyExists statement. Granting
+      `ssm:GetParameter` here would hand a workflow run the key that makes every
+      stored invite hash reversible by dictionary attack over an email list.
+    AllowedPattern: '^/[A-Za-z0-9._/-]+$'
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # The artifact bucket `sam deploy` uploads this stack's package to.
+  # ---------------------------------------------------------------------------
+  SamArtifactBucket:
+    Type: AWS::S3::Bucket
+    # Retained: a deleted artifact bucket breaks rollback to any previously
+    # deployed version, because CloudFormation fetches the old package from here.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub '${ApplicationStackName}-artifacts-${AWS::AccountId}-${AWS::Region}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          # Superseded packages are only needed for rollback, so old versions are
+          # aged out rather than kept forever.
+          - Id: expire-noncurrent-packages
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: 90
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  SamArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SamArtifactBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Lambda packages are private build artifacts; plaintext transport is
+          # refused outright rather than merely discouraged.
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt SamArtifactBucket.Arn
+              - !Sub '${SamArtifactBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': false
+
+  HouseholdDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ApplicationStackName}-github-deploy'
+      Description: >-
+        Assumed by GitHub Actions via OIDC to deploy the Nixus household stack.
+        Scoped to one CloudFormation stack and to resources named after it.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              # Derived, not created: an account holds one provider per issuer URL
+              # and this one already exists, retained, from the hosted-AI
+              # bootstrap. The ARN of an IAM OIDC provider is exactly
+              # `oidc-provider/<issuer host>` in the account, so deriving it
+              # cannot drift from the real provider.
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                # Audience and subject are both EXACT matches. A loose subject is
+                # account-wide escalation reachable from any fork, branch or pull
+                # request. This repository has immutable subject claims disabled,
+                # so the plain `repo:owner/name` form is what GitHub emits.
+                'token.actions.githubusercontent.com:aud': sts.amazonaws.com
+                'token.actions.githubusercontent.com:sub': !Sub 'repo:${GitHubOrg}/${GitHubRepo}:environment:${GitHubEnvironment}'
+      Policies:
+        # -------------------------------------------------------------------
+        # Denies first. A Deny cannot be overridden by any later Allow, in this
+        # policy or any other.
+        # -------------------------------------------------------------------
+        - PolicyName: household-deny-self-escalation-and-data-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # This role's name starts with the same prefix the application's own
+              # roles do, so without this it could rewrite its own policies or
+              # trust policy and grant itself anything.
+              - Sid: NeverModifyThisRole
+                Effect: Deny
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:UpdateRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:PassRole
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-github-deploy'
+              # THE statement that bounds this pipeline's reach into user data.
+              #
+              # The household stack's data path is device -> S3 (HD-3); the only
+              # S3 object this pipeline legitimately touches is its own Lambda
+              # package. Expressed as NotResource rather than as a Deny naming the
+              # sync bucket on purpose: a Deny built from a bucket NAME goes
+              # silently inert the day the bucket is renamed or a second one is
+              # added, whereas this one denies every bucket that is not the
+              # artifact bucket, including buckets that do not exist yet.
+              #
+              # Consequence to accept, not to paper over: this role can still
+              # create and update `HouseholdMemberRole`, which by design reaches
+              # `hh/<hid>/*`, and iam:UpdateAssumeRolePolicy on it is part of
+              # deploying the stack. A compromised workflow run could point that
+              # trust at itself. What bounds THAT is the same control billing uses
+              # for its domain-mapping residue: the deployed trust and permission
+              # policy are asserted by the application's own template tests and by
+              # the live isolation matrix (HD-13), which runs after every deploy.
+              - Sid: NeverReachObjectDataOutsideTheArtifactBucket
+                Effect: Deny
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:DeleteObjectVersion
+                  - s3:GetObjectAcl
+                  - s3:PutObjectAcl
+                NotResource:
+                  - !Sub '${SamArtifactBucket.Arn}/*'
+              # The membership table is the only record of who belongs to which
+              # household, and of every membership event (HD-5). It is retained by
+              # policy in the application template; this makes it structural rather
+              # than a matter of remembering to omit the action from an Allow.
+              # Nothing reconstructs it: a lost table silently un-households every
+              # beta couple and orphans their household objects.
+              - Sid: NeverDeleteTheHouseholdTableOrItsBackups
+                Effect: Deny
+                Action:
+                  - dynamodb:DeleteTable
+                  - dynamodb:DeleteBackup
+                  - dynamodb:DisableKinesisStreamingDestination
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ApplicationStackName}-*'
+              # The domain belongs to nixus-bedrock-api. Mappings under it are this
+              # stack's business; the domain itself never is.
+              - Sid: NeverChangeTheSharedDomainItself
+                Effect: Deny
+                Action:
+                  - apigateway:PUT
+                  - apigateway:PATCH
+                  - apigateway:DELETE
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/domainnames/${ApiDomainName}'
+              # RESIDUAL EXPOSURE, stated rather than papered over: the mappings of
+              # `v1/profile`, `v1/billing` and the Bedrock catch-all live under the
+              # same domain, and API Gateway offers no way to scope a mapping grant
+              # to one KEY - a mapping is created against the collection resource,
+              # and an existing one is addressed by a service-generated id. A
+              # condition on a request parameter would be worse than nothing: an
+              # absent condition key makes StringNotEquals match, so a wrong guess
+              # would deny the `v1/household` create itself and read as a broken
+              # pipeline. What bounds it is the control account-ci.yml and
+              # billing-ci.yml already use: household-ci.yml asserts AFTER every
+              # deploy that the other mappings are unchanged and that their routes
+              # still answer from their own stacks.
+
+        # -------------------------------------------------------------------
+        # CloudFormation: one stack, plus the SAM transform and the reads the
+        # pipeline's pre-deploy and routing assertions need.
+        # -------------------------------------------------------------------
+        - PolicyName: household-cloudformation-one-stack
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DriveTheApplicationStackOnly
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListStackResources
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:ListChangeSets
+                  - cloudformation:TagResource
+                  - cloudformation:UntagResource
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ApplicationStackName}/*'
+              # Read-only, for two assertions the pipeline makes before and after
+              # deploying: that the stacks sharing api.nixusapp.com still own their
+              # own mappings, and that `nixus-sync` still exports the bucket ARN
+              # this stack imports. No change-set or update action reaches any of
+              # them.
+              - Sid: ReadTheStacksThisOneDependsOn
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackResource
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/nixus-bedrock-api/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/nixus-account/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/nixus-billing/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${SyncStackName}/*'
+              - Sid: TemplateValidationAndExportsAreNotStackScoped
+                Effect: Allow
+                Action:
+                  # None of the three carries a resource to scope to. SAM makes the
+                  # first two during `deploy`; `ListExports` is how the pipeline
+                  # proves the sync bucket-ARN export exists before a change set
+                  # that imports it is created.
+                  - cloudformation:ValidateTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListExports
+                Resource: '*'
+              - Sid: SamTransformNeedsTheServerlessRepo
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31'
+
+        # -------------------------------------------------------------------
+        # IAM: the application's own roles, and nothing else.
+        # -------------------------------------------------------------------
+        - PolicyName: household-application-roles
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # CloudFormation derives a role name from the stack name and the
+              # logical id, so this one prefix covers the two function roles and
+              # `HouseholdMemberRole` without covering this role, whose name ends
+              # `-github-deploy`. iam:AttachRolePolicy, iam:CreatePolicy and every
+              # user/group action are deliberately absent: an inline policy on a
+              # stack-owned role is the only IAM shape the application template
+              # declares.
+              - Sid: ApplicationRoles
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:TagRole
+                  - iam:UntagRole
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-${ApplicationRolePrefix}*'
+              # Two PassRole statements, each conditioned on a single service, for
+              # two different callers of the same grant:
+              #
+              #   - `lambda:CreateFunction` requires PassRole to
+              #     lambda.amazonaws.com, and that is the call THIS role makes
+              #     today because `sam deploy` runs without `--role-arn`; and
+              #   - cloudformation.amazonaws.com is what a later split into a
+              #     deploy/execution pair would pass through, so granting it now
+              #     means that split needs no bootstrap change.
+              #
+              # Both are scoped to exactly the one application role prefix, and the
+              # un-conditioned form is never granted: PassRole without a
+              # PassedToService condition is how a deploy role hands its own
+              # permissions to a service of the caller's choosing.
+              #
+              # `HouseholdMemberRole` is NOT passed to anything: it is assumed at
+              # runtime by the API Lambda's own role (HD-3), which is a trust-policy
+              # relationship the application template declares, not a PassRole.
+              - Sid: PassTheExecutionRolesToLambdaOnly
+                Effect: Allow
+                Action:
+                  - iam:PassRole
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-${ApplicationRolePrefix}*'
+                Condition:
+                  StringEquals:
+                    'iam:PassedToService': lambda.amazonaws.com
+              - Sid: PassTheExecutionRolesToCloudFormationOnly
+                Effect: Allow
+                Action:
+                  - iam:PassRole
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApplicationStackName}-${ApplicationRolePrefix}*'
+                Condition:
+                  StringEquals:
+                    'iam:PassedToService': cloudformation.amazonaws.com
+
+        # -------------------------------------------------------------------
+        # Compute: the API Lambda and the lifecycle Lambda, including reserved
+        # concurrency and the event-source permissions EventBridge needs.
+        # -------------------------------------------------------------------
+        - PolicyName: household-lambda
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: TheHouseholdFunctions
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:GetPolicy
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:ListTags
+                  - lambda:PutRuntimeManagementConfig
+                  # A reservation is a separate API from the function
+                  # configuration. Without these three the function deploys with
+                  # NO reservation and nothing fails, which is exactly the silent
+                  # outcome the reservation exists to prevent.
+                  - lambda:GetFunctionConcurrency
+                  - lambda:PutFunctionConcurrency
+                  - lambda:DeleteFunctionConcurrency
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ApplicationStackName}-*'
+
+        # -------------------------------------------------------------------
+        # Edge: the REST API, its stage, and the one mapping under the shared
+        # domain.
+        # -------------------------------------------------------------------
+        - PolicyName: household-api-gateway
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # API Gateway authorizes by HTTP verb, so this is the complete
+              # explicit set rather than a wildcard. `/restapis/*` covers the
+              # stage, deployment, resources, methods, authorizer, method settings
+              # and gateway responses the SAM transform creates.
+              - Sid: RestApiAndItsStage
+                Effect: Allow
+                Action:
+                  - apigateway:GET
+                  - apigateway:POST
+                  - apigateway:PUT
+                  - apigateway:PATCH
+                  - apigateway:DELETE
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis'
+                  - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis/*'
+                  - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*'
+              # The mappings under the shared domain, and a read of the domain
+              # itself for the routing assertions. The two Denies above keep every
+              # other verb off the domain resource and off another stack's mapping.
+              - Sid: ApiMappingsOnTheSharedDomain
+                Effect: Allow
+                Action:
+                  - apigateway:GET
+                  - apigateway:POST
+                  - apigateway:PATCH
+                  - apigateway:DELETE
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/domainnames/${ApiDomainName}'
+                  - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/domainnames/${ApiDomainName}/apimappings'
+                  - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/domainnames/${ApiDomainName}/apimappings/*'
+
+        # -------------------------------------------------------------------
+        # Storage: the membership table and its TTL. No DeleteTable at all, which
+        # is why the table carries `DeletionPolicy: Retain` - CloudFormation then
+        # skips deleting it on a rollback instead of stalling on an authorization
+        # failure.
+        # -------------------------------------------------------------------
+        - PolicyName: household-dynamodb
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: TheHouseholdTableWithoutDeletion
+                Effect: Allow
+                Action:
+                  - dynamodb:CreateTable
+                  - dynamodb:DescribeTable
+                  # A GSI is created and altered through UpdateTable rather than
+                  # through an API of its own.
+                  - dynamodb:UpdateTable
+                  - dynamodb:DescribeContinuousBackups
+                  - dynamodb:UpdateContinuousBackups
+                  # HD-5 expires invites by TTL rather than by a sweep, so a
+                  # missing TTL grant is a silently immortal invite.
+                  - dynamodb:DescribeTimeToLive
+                  - dynamodb:UpdateTimeToLive
+                  - dynamodb:TagResource
+                  - dynamodb:UntagResource
+                  - dynamodb:ListTagsOfResource
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ApplicationStackName}-*'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ApplicationStackName}-*/index/*'
+
+        # -------------------------------------------------------------------
+        # Cognito: a read for the pre-deploy scope assertion, and nothing else.
+        # -------------------------------------------------------------------
+        - PolicyName: household-cognito
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadTheResourceServerBeforeDeploying
+                Effect: Allow
+                Action:
+                  - cognito-idp:DescribeResourceServer
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${CognitoUserPoolId}'
+
+  # Customer-managed rather than inline: IAM caps a role's inline policies at
+  # 10,240 bytes in aggregate, and the full grant set exceeds it. Each is attached
+  # only to the deploy role, which holds no IAM permission on managed policies, so
+  # it cannot change them either.
+  #
+  # Observability and cost.
+  HouseholdDeployObservabilityPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${ApplicationStackName}-github-deploy-observability'
+      Roles:
+        - !Ref HouseholdDeployRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ExplicitLogGroups
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:DeleteLogGroup
+              - logs:PutRetentionPolicy
+              - logs:DeleteRetentionPolicy
+              - logs:TagResource
+              - logs:UntagResource
+              - logs:ListTagsForResource
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ApplicationStackName}-*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ApplicationStackName}-*:*'
+          - Sid: FindExplicitLogGroups
+            Effect: Allow
+            Action:
+              - logs:DescribeLogGroups
+            Resource: '*'
+          - Sid: ErrorRateAlarms
+            Effect: Allow
+            Action:
+              - cloudwatch:PutMetricAlarm
+              - cloudwatch:DeleteAlarms
+              - cloudwatch:DescribeAlarms
+              - cloudwatch:TagResource
+              - cloudwatch:UntagResource
+              - cloudwatch:ListTagsForResource
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ApplicationStackName}-*'
+          - Sid: AlarmTopicAndSubscription
+            Effect: Allow
+            Action:
+              - sns:CreateTopic
+              - sns:DeleteTopic
+              - sns:GetTopicAttributes
+              - sns:SetTopicAttributes
+              - sns:Subscribe
+              - sns:Unsubscribe
+              - sns:GetSubscriptionAttributes
+              - sns:ListSubscriptionsByTopic
+              - sns:TagResource
+              - sns:UntagResource
+              - sns:ListTagsForResource
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${ApplicationStackName}-*'
+          - Sid: MonthlySpendBudget
+            Effect: Allow
+            Action:
+              # AWS Budgets authorizes create, modify and delete through the single
+              # ModifyBudget action; there is no CreateBudget. Budget ARNs carry no
+              # stack name, so this is the account namespace.
+              - budgets:ModifyBudget
+              - budgets:ViewBudget
+              - budgets:TagResource
+              - budgets:UntagResource
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/*'
+
+  # The lapse state machine's event plumbing (HD-9), the artifact bucket, and the
+  # one Parameter Store call the pipeline is allowed to make.
+  HouseholdDeployEventsAndArtifactsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${ApplicationStackName}-github-deploy-events-artifacts'
+      Roles:
+        - !Ref HouseholdDeployRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Two rules on the DEFAULT bus: one matching `source = nixus.billing`
+          # (`entitlement.changed`, emitted by the billing webhook after its own
+          # transaction commits) and one daily schedule for the sweep that removes
+          # members past `grace_ends_at` without the client ever running. Rule
+          # names are derived from the stack name, so the prefix bounds them; no
+          # bus is created, and `events:PutEvents` is NOT granted - this pipeline
+          # never emits an event, it only wires the rules.
+          - Sid: TheLifecycleRulesOnTheDefaultBus
+            Effect: Allow
+            Action:
+              - events:PutRule
+              - events:DeleteRule
+              - events:DescribeRule
+              - events:EnableRule
+              - events:DisableRule
+              - events:PutTargets
+              - events:RemoveTargets
+              - events:ListTargetsByRule
+              - events:TagResource
+              - events:UntagResource
+              - events:ListTagsForResource
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${ApplicationStackName}-*'
+          - Sid: ReadTheDefaultBusTheRulesAttachTo
+            Effect: Allow
+            Action:
+              - events:DescribeEventBus
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'
+          # The pipeline asserts the HMAC key EXISTS; `DescribeParameters` returns
+          # metadata only - name, type, last-modified - and never a value.
+          # `ssm:GetParameter` and `ssm:GetParameters` are deliberately NOT granted
+          # at this path: either one would hand a workflow run the key under which
+          # every invite email is hashed (HD-5), turning an offline dictionary
+          # attack over an email list into a membership disclosure. Only the
+          # Lambda's own execution role may read the value, and only at cold start.
+          #
+          # The action takes no resource ARN at all - it is an account-level
+          # listing filtered by the caller - so `*` is the only form IAM accepts,
+          # and the bound is the action's own inability to return a value.
+          - Sid: ProveTheHmacKeyExists
+            Effect: Allow
+            Action:
+              - ssm:DescribeParameters
+            Resource: '*'
+          # The bucket this stack owns. `sam deploy` uploads under the
+          # `nixus-household` prefix. The object-level grant is narrower than it
+          # looks: the Deny above forbids every S3 object action on anything that
+          # is not this bucket.
+          - Sid: UploadPackagesOnly
+            Effect: Allow
+            Action:
+              - s3:PutObject
+              - s3:GetObject
+              - s3:GetObjectVersion
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+            Resource:
+              - !Sub '${SamArtifactBucket.Arn}/*'
+          - Sid: LocateTheArtifactBucket
+            Effect: Allow
+            Action:
+              - s3:ListBucket
+              - s3:GetBucketLocation
+              - s3:ListBucketMultipartUploads
+            Resource:
+              - !GetAtt SamArtifactBucket.Arn
+
+Outputs:
+  DeployRoleArn:
+    Description: >-
+      Set as the AWS_HOUSEHOLD_DEPLOY_ROLE_ARN secret on the production environment.
+    Value: !GetAtt HouseholdDeployRole.Arn
+  TrustedSubject:
+    Description: >-
+      The exact `sub` claim this role accepts. Compare it against the claim a
+      failing workflow run reports before changing anything.
+    Value: !Sub 'repo:${GitHubOrg}/${GitHubRepo}:environment:${GitHubEnvironment}'
+  OidcProviderArn:
+    Description: >-
+      The provider this role trusts. Created and retained by the hosted-AI
+      bootstrap; this stack only derives its ARN.
+    Value: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+  SamArtifactBucketName:
+    Description: >-
+      Set as the HOUSEHOLD_SAM_ARTIFACT_BUCKET variable on the production
+      environment. Retained, private, encrypted, versioned and TLS-only.
+    Value: !Ref SamArtifactBucket
+  ApplicationRoleNamePrefix:
+    Description: >-
+      The role-name prefix the application template must use for every role it
+      declares. A role named outside this prefix fails to deploy.
+    Value: !Sub '${ApplicationStackName}-${ApplicationRolePrefix}'
+  InviteEmailHmacKeyParameterPath:
+    Description: >-
+      The SecureString path the owner creates by hand. Echoed so a rollout can
+      confirm the pipeline asserts on the same path the stack reads, and NOT so
+      anything reads its value.
+    Value: !Ref InviteEmailHmacKeyParameterName

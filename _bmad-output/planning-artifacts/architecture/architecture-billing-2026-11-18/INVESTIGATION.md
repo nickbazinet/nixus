@@ -288,6 +288,20 @@ choose, and only one side's offline work survives automatically. Flagged in §9.
   on the page. `household_net_worth` is reserved as a capability name now and granted by Classic
   before any code consumes it, which §4.1 explicitly permits. **Custom dashboards already ship**
   (`ai/home_surface.rs`) and need no new capability — see §4.2.
+  > **Supersession note (2026-12-02):** The reservation is spent: `household_net_worth` is now
+  > **consumed** by the household feature ([`../../prds/prd-household-2026-12-02/prd.md`](../../prds/prd-household-2026-12-02/prd.md),
+  > [`../architecture-household-2026-12-02/ARCHITECTURE-SPINE.md`](../architecture-household-2026-12-02/ARCHITECTURE-SPINE.md)),
+  > and its **semantics are broader** than the name reads: it gates the whole household feature —
+  > forming a household, the co-owned ledger, the shared budget and the brokered credentials — not
+  > only a net-worth view (household FR-1, HD-4). **The wire name does not change**, because it is
+  > granted in live Stripe Product metadata and carried in issued entitlement statements that a
+  > released desktop verifies offline; renaming it would strand every statement in the field. Two
+  > consequences for this document's conclusions, both additive: the capability is now read
+  > **server-side** as well (the household broker refuses `create`/`invite`/`accept`/`credentials`
+  > without it, household HD-4 — a declared, scoped departure from AD-10, since the data at risk is
+  > another person's), and Advance must grant it too, which the committed Stripe fixture
+  > (`apps/api-billing/scripts/stripe-sandbox-setup.ts`) already does. §4.1's rule stands untouched:
+  > gates read capabilities, never `tier`.
 - **D11 — Two frozen devices that diverge offline: accepted.** Whichever relinks first publishes;
   the second is offered the existing link decision against a cloud copy it has not seen. No merge
   is built for this case (§4.3).

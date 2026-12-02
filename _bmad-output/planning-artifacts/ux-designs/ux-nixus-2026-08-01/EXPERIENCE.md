@@ -38,6 +38,8 @@ Single-window Tauri 2 desktop app, macOS and Windows. React 19 + TanStack Router
 
 **One user, one machine, no account required.** Local mode has no login, no sync, no household sharing. An optional Nixus Cloud **identity/sign-in** exists alongside this; it **currently gates no local functionality and sends no local profile data**. Nothing in this spine implies local mode requires an account, and nothing here should be read as banning an optional identity — but nothing here may promise a cloud *service* either.
 
+> **Supersession note (2026-12-02):** "No household sharing" is no longer a product-level absolute. It stays exactly true of **local mode**, which is what this Foundation statement governs, and it is now false of a signed-in Nixus Cloud member on a paid plan: see [`../../prds/prd-household-2026-12-02/prd.md`](../../prds/prd-household-2026-12-02/prd.md) and [`../../architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md`](../../architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md). Household is a *cloud* capability (`household_net_worth`) over a second, co-owned dataset; it adds no login to local mode and no household surface for a local profile. Logged as Entry 28 in `.decision-log.md`, in the same shape as Entry 26's amendment of this same statement.
+
 This spine **supersedes** `ux-design-specification.md` in three places, all logged in `.decision-log.md`: the primary user (power user → Marie), money typography (monospace → tabular Inter), and the onboarding wizard (5 sequential steps → one fork).
 
 ## Information Architecture

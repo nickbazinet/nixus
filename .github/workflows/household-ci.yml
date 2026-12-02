@@ -1,0 +1,75 @@
+name: Household CI
+
+# CI for the Nixus household feature's infrastructure (household HD-3, HD-13).
+#
+# SKELETON, Story 36.1. Today this workflow has exactly one job: it lints the
+# bootstrap template that creates the stack's GitHub OIDC deploy role. The
+# bootstrap is plain CloudFormation, so `sam validate` never sees it, and without
+# this step it is a deployable template whose syntax is checked by nothing while
+# holding the IAM grants that bound the whole pipeline.
+#
+# Story 36.3 adds the application stack (`apps/api-household`, stack
+# `nixus-household`) and grows this file into the shape account-ci.yml and
+# billing-ci.yml already have:
+#   - verify: pnpm lint / typecheck / test, template + IAM-isolation + bootstrap
+#     contract tests, `sam validate`, `sam build`;
+#   - deploy: default-branch-only, federating via GitHub OIDC into
+#     `nixus-household-github-deploy`, with the pre-deploy assertions the
+#     bootstrap's read-only grants exist for (the `nixus-api/household` scope, the
+#     invite-HMAC SecureString, and the `nixus-sync` bucket-ARN export) and the
+#     post-deploy routing and isolation assertions.
+#
+# When that deploy job lands, `infra/bootstrap/household-oidc-deploy.yaml` must
+# move OUT of the `push` paths below, for the reason billing-ci.yml documents: the
+# bootstrap stack is applied by hand, so a merge that also triggered a deploy would
+# run the application deploy against a role that does not yet hold the new grant -
+# failing closed on authorization, which reads as a broken check rather than a
+# missing re-apply. It stays in the push trigger only while this workflow deploys
+# nothing at all.
+
+on:
+  pull_request:
+    paths:
+      - "infra/bootstrap/household-oidc-deploy.yaml"
+      - ".github/workflows/household-ci.yml"
+      - "docs/runbooks/household-operations.md"
+  push:
+    branches: [master, main]
+    paths:
+      - "infra/bootstrap/household-oidc-deploy.yaml"
+      - ".github/workflows/household-ci.yml"
+      - "docs/runbooks/household-operations.md"
+  workflow_dispatch:
+
+concurrency:
+  group: household-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (cfn-lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Pinned to a minor series, following infra/sync/sync-infra.yml: a new
+      # cfn-lint release adding a rule must not turn an unrelated push red, and a
+      # release dropping one must not silently stop checking this template.
+      - name: Install cfn-lint
+        run: pip install "cfn-lint==1.57.*"
+
+      - name: cfn-lint the bootstrap template
+        run: >-
+          cfn-lint infra/bootstrap/household-oidc-deploy.yaml
+          --regions us-east-1 --format parseable

@@ -90,6 +90,7 @@ Platforms: macOS and Windows are both launch audiences.
 
 - **Nixus (builder/support):** needs to diagnose sync problems without opening the user's data, so a redacted diagnostics export is required.
 - **Partner / household member (not served in v1):** the product is single-user; sharing one account's data with another person is out of scope.
+  > **Supersession note (2026-12-02):** "Not served in v1" remains an accurate record of the sync release this brief scopes, but it is no longer the product's direction. Household sharing is specified in [`prds/prd-household-2026-12-02/prd.md`](prds/prd-household-2026-12-02/prd.md) and [`architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md`](architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md): two Nixus Cloud members holding the `household_net_worth` capability co-own a **separate household dataset** replicated by this same sync engine under a membership-brokered prefix (HD-1, HD-2). What this bullet rules out is still ruled out — neither member's **personal** ledger is ever shared; only a read-only projection of items the owner explicitly shares, and one-way messages, cross the boundary (HD-8).
 - **Advisors / accountants (future channel, not served by this feature):** the August addendum plans an advisor channel; sync does not give advisors access to a client's data.
 
 ### User Journey
@@ -183,6 +184,7 @@ _Open items: whether to add anonymous, opt-in sync diagnostics (success/failure 
 - Merging two computers that each already have different local data into one dataset (v1 picks one as the base).
 - Peer-to-peer or LAN sync; any push or real-time server channel.
 - Mobile companion app, partner or household sharing, advisor access to client data.
+  > **Supersession note (2026-12-02):** The **household sharing** item only. It was correctly out of scope for this MVP and is now a feature of its own — [`prds/prd-household-2026-12-02/prd.md`](prds/prd-household-2026-12-02/prd.md), [`architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md`](architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md) — built on top of this release rather than inside it: the household is another dataset, so the merge engine, object layout and retention rules below are reused unchanged. The mobile companion and advisor access are untouched by that work and stay out of scope.
 - A computer registry or per-computer management screens; self-serve deletion of cloud data (a manual, support-handled erasure path is to be defined for privacy-law reasons).
 - IAM-level tier enforcement and the final Classic / Advance / Privilege pricing.
 - Selective sync (only some modules or accounts), version history or time travel.

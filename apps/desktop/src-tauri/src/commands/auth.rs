@@ -65,14 +65,34 @@ pub(crate) const PROFILE_SCOPE: &str = "nixus-api/profile";
 /// acquire it and its absence is `reauthentication_required` rather than a retry.
 pub(crate) const BILLING_SCOPE: &str = "nixus-api/billing";
 
+/// Resource-server scope required by every `apps/api-household` route (household HD-3, HD-4).
+/// Classified exactly like the three above where it is used: the refresh grant replays the
+/// originally granted scopes, so a session granted before this scope existed can never acquire
+/// it and its absence is `reauthentication_required` rather than a retry.
+///
+/// WHY it is NOT in `REQUIRED_RESOURCE_SCOPES`: every session issued before this scope existed
+/// lacks it, and listing it there would report every one of them as stale — pushing every user
+/// through a sign-in for a feature they may never form a household with. The household client
+/// verifies it at its own call sites instead (Story 36.3), which is where the re-sign-in copy
+/// belongs.
+#[allow(dead_code)] // WHY: Phase 0 requests the scope (below) before any caller exists; the first reader is the household client in Story 36.3
+pub(crate) const HOUSEHOLD_SCOPE: &str = "nixus-api/household";
+
 /// The one scope set every authorize request asks for. A caller's required scope is
 /// only ever *verified* against the granted claim (AD-9) — narrowing a request to a
 /// single scope would hand back a token that no longer satisfies the other callers.
 ///
 /// Every scope is a member of this one set, billing included (billing AD-17): a client always
 /// asks for the whole set, so no caller's grant can leave another caller unable to be served.
+///
+/// `nixus-api/household` is requested even though no code calls the household API yet
+/// (household Phase 0): the scope must be on the grant before the first household build ships,
+/// and a scope this app client is allowed to request costs nothing until it is used. It must
+/// exist on the `nixus-api` resource server before a build carrying it is released — Cognito
+/// refuses an authorize request naming an unknown scope with `invalid_scope`. See
+/// `docs/runbooks/household-operations.md` §1.
 pub const COGNITO_SCOPES: &str =
-    "openid email profile nixus-api/ai.invoke nixus-api/profile nixus-api/billing";
+    "openid email profile nixus-api/ai.invoke nixus-api/profile nixus-api/billing nixus-api/household";
 
 /// The resource-server scopes a session must carry to be fully usable. A session granted before
 /// any of them existed keeps working for the callers whose scope it has and silently fails the
@@ -1533,13 +1553,27 @@ mod tests {
         assert_eq!(BILLING_SCOPE, "nixus-api/billing");
     }
 
+    /// Same reasoning again, for the household API (household HD-3, HD-4). The exact string is
+    /// pinned here because it is not only ours: the identical literal has to exist as scope
+    /// `household` on the `nixus-api` resource server, and Cognito refuses an authorize request
+    /// naming a scope it does not know (`invalid_scope`) — so a typo here is a sign-in outage,
+    /// not a household failure. Asserted on both the constant and the requested set, because
+    /// the set is a literal and the two can drift apart.
+    #[test]
+    fn scopes_include_the_household_resource_server_scope() {
+        let scopes: Vec<&str> = COGNITO_SCOPES.split(' ').collect();
+        assert_eq!(HOUSEHOLD_SCOPE, "nixus-api/household");
+        assert!(scopes.contains(&HOUSEHOLD_SCOPE));
+        assert!(scopes.contains(&"nixus-api/household"));
+    }
+
     /// Every resource-server scope travels on one grant, so no caller can be served by a
     /// token another cannot use (AD-9's "never narrows", billing AD-17's scope rollout).
     #[test]
     fn the_requested_scope_set_is_byte_exact() {
         assert_eq!(
             COGNITO_SCOPES,
-            "openid email profile nixus-api/ai.invoke nixus-api/profile nixus-api/billing"
+            "openid email profile nixus-api/ai.invoke nixus-api/profile nixus-api/billing nixus-api/household"
         );
     }
 
@@ -1637,7 +1671,7 @@ mod tests {
              &client_id=6525109r95las7odvuesf13joj\
              &redirect_uri=http%3A%2F%2F127.0.0.1%3A52847%2Fcallback\
              &scope=openid%20email%20profile%20nixus-api%2Fai.invoke%20nixus-api%2Fprofile\
-             %20nixus-api%2Fbilling\
+             %20nixus-api%2Fbilling%20nixus-api%2Fhousehold\
              &code_challenge=CHALLENGE\
              &code_challenge_method=S256\
              &state=STATE\
@@ -1657,7 +1691,7 @@ mod tests {
              &client_id=6525109r95las7odvuesf13joj\
              &redirect_uri=http%3A%2F%2F127.0.0.1%3A52847%2Fcallback\
              &scope=openid%20email%20profile%20nixus-api%2Fai.invoke%20nixus-api%2Fprofile\
-             %20nixus-api%2Fbilling\
+             %20nixus-api%2Fbilling%20nixus-api%2Fhousehold\
              &code_challenge=CHALLENGE\
              &code_challenge_method=S256\
              &state=STATE"
@@ -2255,6 +2289,20 @@ mod tests {
         for required in REQUIRED_RESOURCE_SCOPES {
             assert!(requested.contains(&required));
         }
+    }
+
+    /// The household scope is requested but deliberately NOT required: every session issued
+    /// before it existed lacks it, so requiring it here would report all of them as stale and
+    /// push every user through a sign-in for a feature they may never use. The household call
+    /// sites classify its absence themselves (Story 36.3).
+    #[test]
+    fn a_session_without_the_household_scope_is_not_reported_as_stale() {
+        assert!(!REQUIRED_RESOURCE_SCOPES.contains(&HOUSEHOLD_SCOPE));
+
+        let session = hosted_session(
+            "openid email profile nixus-api/ai.invoke nixus-api/profile nixus-api/billing",
+        );
+        assert!(!session_lacks_required_scope(&session));
     }
 
     /// The accessor is scope-agnostic: a profile-scope refusal must not take the hosted
