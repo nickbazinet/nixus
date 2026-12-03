@@ -132,7 +132,7 @@ jobs:
     name: Playwright (household journeys, accessibility, surfaces)
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - name: Checkout
