@@ -18,6 +18,18 @@ import { useSyncStatusValue } from "@/hooks/useSync";
 export const HOUSEHOLD_STATUS_EVENT = "household:status";
 
 /**
+ * HD-10's private copy, once a departure has left one behind (37.2's `household-departure.json`).
+ *
+ * Read from the marker rather than from an event, because a conversion can finish at launch
+ * before any surface has mounted: the notice has to survive that and be readable afterwards.
+ */
+export interface HouseholdDepartureNotice {
+  copy_dataset_id: string;
+  household_name: string;
+  copy_label: string;
+}
+
+/**
  * `commands::household::HouseholdStatus`, snake_case off the wire.
  *
  * Answered from this computer's own files with no network call (NFR-8), which is what lets the
@@ -32,6 +44,8 @@ export interface HouseholdStatus {
   read_only: boolean;
   eligible: boolean;
   sync_ready: boolean;
+  /** `null` both when nothing was converted and while a conversion is still owed. */
+  departure: HouseholdDepartureNotice | null;
 }
 
 /** Which side of the switcher the app is on. */

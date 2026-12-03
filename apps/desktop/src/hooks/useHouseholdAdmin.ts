@@ -196,3 +196,34 @@ export function useHouseholdSettings() {
     sentInvites: sent.data ?? [],
   };
 }
+
+/**
+ * FR-38: leaving. The command does the whole of HD-10 behind it (close sync, copy the household
+ * into a private profile, register it, activate it, delete the original), so the only thing the
+ * surface owns is the confirmation that preceded it and the refusal that may come back.
+ *
+ * `useHouseholdMutation` is what makes the departure notice appear: the status it invalidates is
+ * the one carrying 37.2's marker, and `datasets` / `activeDatasetId` are what the copy arrives in.
+ */
+export function useLeaveHousehold() {
+  return useHouseholdMutation(() =>
+    invoke<HouseholdStatus>("household_leave")
+  );
+}
+
+/**
+ * FR-39: removing the other member. Nothing local is converted — the remaining member keeps the
+ * household, and the departed member's copy is made on THEIR computer (37.2's decision).
+ */
+export function useRemoveMember() {
+  return useHouseholdMutation((memberSub: string) =>
+    invoke<HouseholdStatus>("household_remove_member", { member_sub: memberSub })
+  );
+}
+
+/** Forgets 37.2's departure marker, once the member has read the notice. */
+export function useDismissDeparture() {
+  return useHouseholdMutation(() =>
+    invoke<HouseholdStatus>("household_dismiss_departure")
+  );
+}

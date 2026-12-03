@@ -321,7 +321,7 @@ development_status:
   epic-37: in-progress
   37-1-leave-or-remove-a-member-service: done
   37-2-keep-a-private-copy-when-i-leave-or-am-removed: done
-  37-3-leave-and-remove-from-settings: backlog
+  37-3-leave-and-remove-from-settings: done
   37-4-billing-announces-entitlement-changes: done
   37-5-grace-and-removal-lifecycle-service: done
   37-6-read-only-grace-experience-on-the-desktop: backlog

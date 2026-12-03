@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HouseholdMe } from "@nixus/shared";
 import { HouseholdSettings } from "@/components/household/HouseholdSettings";
+import { ValuesVisibilityProvider } from "@/contexts/ValuesVisibilityContext";
 import type { HouseholdStatus } from "@/hooks/useHousehold";
 import type { SentInvite } from "@/hooks/useHouseholdAdmin";
 import en from "@/locales/en.json";
@@ -96,6 +97,7 @@ function status(over: Partial<HouseholdStatus> = {}): HouseholdStatus {
     read_only: false,
     eligible: true,
     sync_ready: true,
+    departure: null,
     ...over,
   };
 }
@@ -271,7 +273,11 @@ describe("Settings › Household", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
-          <HouseholdSettings />
+          {/* 38.1's `WhatYouShareCard` masks its figures through `useMaskProps`, which throws
+            * outside the provider — the shell always supplies it. */}
+          <ValuesVisibilityProvider>
+            <HouseholdSettings />
+          </ValuesVisibilityProvider>
         </QueryClientProvider>
       );
     });

@@ -21,6 +21,12 @@ export interface Dataset {
   kind: "local" | "cloud-linked" | { household?: { household_id: string } };
   cognito_sub: string | null;
   linked_from: string | null;
+  /**
+   * UX-DR24 / HD-10: this profile is the private copy a household departure left behind
+   * (`Dataset.household_copy`, written by `household::lifecycle`). A FLAG and not a derivation,
+   * because `linked_from` names the household profile the conversion then deleted.
+   */
+  household_copy: boolean;
   is_default: boolean;
   created_at: string;
 }

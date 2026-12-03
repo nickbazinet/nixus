@@ -110,6 +110,15 @@ export function ProfileRow({
                   {t("datasets.currentProfileBadge")}
                 </Badge>
               ) : null}
+              {/* UX-DR24: the private copy a household departure left behind says so, for as long
+                * as it exists. Without it the only thing telling it apart from an ordinary local
+                * profile is a name the user is free to change, and a member who left months ago
+                * has no way back to the household that explains where this ledger came from. */}
+              {entry.household_copy ? (
+                <Badge variant="neutral" data-testid="picker-household-copy-badge">
+                  {t("household.copyBadge")}
+                </Badge>
+              ) : null}
             </span>
           </span>
         </CardContent>

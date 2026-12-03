@@ -15,6 +15,7 @@ import { RecurringApplyListener } from "../components/shared/RecurringApplyListe
 import { CloudSignInNavigator } from "../components/shared/CloudSignInNavigator";
 import { SessionEndedNavigator } from "../components/shared/SessionEndedNavigator";
 import { HouseholdRouteGuard } from "../components/household/HouseholdRouteGuard";
+import { HouseholdDepartureNotice } from "../components/household/HouseholdDepartureNotice";
 import { ValuesVisibilityProvider } from "../contexts/ValuesVisibilityContext";
 import { SURFACE_HEADING_ID } from "../components/shared/PageHeader";
 import { normalizePeriodParam } from "../hooks/usePeriod";
@@ -200,6 +201,10 @@ function RootLayout() {
         {/* FR-12: in household view a surface with no household meaning is not merely hidden, it
           * is unreachable. Not mounted on the picker, where no dataset is open yet. */}
         {!isPicker && <HouseholdRouteGuard />}
+        {/* HD-10's notice. Mounted in the shell rather than on a surface: a departure can be
+          * completed at launch from 37.2's marker, before any surface exists to carry it. Not on
+          * the picker, which is where the copy it points at would be selected from anyway. */}
+        {!isPicker && <HouseholdDepartureNotice />}
         {/* Mounted on the picker too: a Cloud sign-in started there is switched by the OAuth callback,
           * so this is what leaves that screen for the profile it landed on. */}
         <CloudSignInNavigator />

@@ -51,6 +51,7 @@ function member(over: Partial<HouseholdStatus> = {}): HouseholdStatus {
     read_only: false,
     eligible: true,
     sync_ready: true,
+    departure: null,
     ...over,
   };
 }
@@ -76,6 +77,7 @@ const REGISTRY: Dataset[] = [
     kind: "cloud-linked",
     cognito_sub: "sub-1",
     linked_from: null,
+    household_copy: false,
     is_default: false,
     created_at: "2026-01-02T00:00:00+00:00",
   },
@@ -85,6 +87,7 @@ const REGISTRY: Dataset[] = [
     kind: { household: { household_id: "hh-1" } },
     cognito_sub: "sub-1",
     linked_from: null,
+    household_copy: false,
     is_default: false,
     created_at: "2026-01-03T00:00:00+00:00",
   },
@@ -169,12 +172,18 @@ describe("HouseholdSwitcher", () => {
 
   const settle = async () => {
     const deadline = Date.now() + 2_000;
-    do {
+    // TWO consecutive idle passes, not one: every query this control reads is gated on another's
+    // answer (status -> registry -> active id), and a dependent query only STARTS on the pass
+    // after its gate resolved — so a single idle observation is a false settling point and the
+    // surface is asserted mid-chain. That is the flake recorded against this file in 37.3.
+    let idlePasses = 0;
+    while (idlePasses < 2 && Date.now() < deadline) {
       await tick();
-    } while (
-      (queryClient.isFetching() > 0 || queryClient.isMutating() > 0) &&
-      Date.now() < deadline
-    );
+      idlePasses =
+        queryClient.isFetching() > 0 || queryClient.isMutating() > 0
+          ? 0
+          : idlePasses + 1;
+    }
     await tick();
   };
 
@@ -217,6 +226,7 @@ describe("HouseholdSwitcher", () => {
       read_only: false,
       eligible: false,
       sync_ready: false,
+      departure: null,
     };
 
     await mount();

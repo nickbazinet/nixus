@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { House, Pencil } from "lucide-react";
+import { House, MoreHorizontal, Pencil, UserMinus } from "lucide-react";
 import {
   Badge,
   Button,
@@ -13,6 +13,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Input,
   Label,
 } from "@nixus/shared";
@@ -20,6 +24,9 @@ import { HOUSEHOLD_NAME_MAX_LENGTH, type HouseholdMembership, type Member } from
 import { isHouseholdError, parseAppError } from "@/lib/appError";
 import { householdMessageKey } from "@/lib/household";
 import { formatHouseholdDate } from "@/lib/householdFormat";
+import { LeaveHouseholdDialog } from "@/components/household/LeaveHouseholdDialog";
+import { MemberLeftNote } from "@/components/household/MemberLeftNote";
+import { RemoveMemberDialog } from "@/components/household/RemoveMemberDialog";
 import { useRenameHousehold } from "@/hooks/useHouseholdAdmin";
 import { useHouseholdSwitcher } from "@/hooks/useHousehold";
 
@@ -39,9 +46,8 @@ const STATUS_KEYS: Record<string, string> = {
  * cache — the name and the member count are what the member came here for, and making them wait
  * on a network call would make Settings feel broken offline (NFR-8).
  *
- * The leave and remove affordances of the mockup are deliberately NOT here: they are Story 37.3's,
- * and a control that cannot complete its own consequence (the private copy) is worse than one that
- * is not there yet.
+ * Story 37.3 added the departure affordances: `Remove <Name>…` in the other member's row menu, the
+ * `Leave <household>` footer, and the one-time note naming a member who has left.
  */
 export function HouseholdMemberPanel({
   householdName,
@@ -53,12 +59,22 @@ export function HouseholdMemberPanel({
   const { t, i18n } = useTranslation();
   const switcher = useHouseholdSwitcher();
   const [renaming, setRenaming] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [removing, setRemoving] = useState<Member | null>(null);
 
   const members = membership?.members ?? [];
   const live = members.filter((member) => member.status !== "removed");
   const maxMembers = membership?.household.max_members ?? live.length;
   const full = live.length >= maxMembers;
   const name = membership?.household.name ?? householdName;
+  const selfSub = membership?.member_sub ?? null;
+  const partner = live.find((member) => member.member_sub !== selfSub) ?? null;
+  // The most recent tombstone, which is the departure the remaining member has not been told
+  // about yet. 37.1 keeps `MEMBER#` rows for ever, so a household can accumulate several.
+  const tombstones = members
+    .filter((member) => member.status === "removed" && member.removed_at !== null)
+    .sort((a, b) => (a.removed_at ?? "").localeCompare(b.removed_at ?? ""));
+  const departed: Member | undefined = tombstones[tombstones.length - 1];
 
   return (
     <Card data-testid="household-member-panel">
@@ -120,12 +136,52 @@ export function HouseholdMemberPanel({
               <MemberRow
                 key={member.member_sub}
                 member={member}
-                isSelf={member.member_sub === membership?.member_sub}
+                isSelf={member.member_sub === selfSub}
                 locale={i18n.language}
+                onRemove={() => setRemoving(member)}
               />
             ))}
           </ul>
         ) : null}
+
+        {departed !== undefined && departed.removed_at !== null ? (
+          <div className="border-t border-line pt-4">
+            <MemberLeftNote
+              householdId={membership?.household.household_id ?? ""}
+              householdName={name}
+              memberName={departed.display_name}
+              memberSub={departed.member_sub}
+              removedAt={departed.removed_at}
+            />
+          </div>
+        ) : null}
+
+        {/* Mockup `14-set-member`'s footer: leaving is the last thing on the page and it is stated
+          * with its consequence beside it, so the button is never the first mention of the copy. */}
+        <div className="flex items-start gap-3 border-t border-line pt-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-label text-ink">
+              {t("household.leaveSectionTitle", { household: name })}
+            </p>
+            <p className="mt-0.5 text-caption text-ink-dim">
+              {t("household.leaveSectionBody", {
+                name: partner?.display_name ?? t("household.leavePartnerFallback"),
+              })}
+            </p>
+          </div>
+          {/* `outline` here and `destructive` on the dialog's confirm: the entry point opens a
+            * dialog and destroys nothing, so the solid `--over` fill is reserved for the control
+            * that actually leaves (the mockup draws it exactly this way). */}
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0 border-over/40 text-over-ink hover:border-over hover:bg-over-bg"
+            onClick={() => setLeaving(true)}
+            data-testid="household-leave-open"
+          >
+            {t("household.leaveCta")}
+          </Button>
+        </div>
       </CardContent>
 
       <RenameHouseholdDialog
@@ -133,6 +189,28 @@ export function HouseholdMemberPanel({
         currentName={name}
         onOpenChange={setRenaming}
       />
+
+      <LeaveHouseholdDialog
+        open={leaving}
+        householdName={name}
+        partnerName={partner?.display_name ?? null}
+        // 38.1's share flags are not on this surface yet, so the fact is stated without naming the
+        // items. Never omitted: the partner loses sight of them either way.
+        sharedItemNames={[]}
+        onOpenChange={setLeaving}
+      />
+
+      {removing !== null ? (
+        <RemoveMemberDialog
+          open
+          householdName={name}
+          memberName={removing.display_name}
+          memberSub={removing.member_sub}
+          onOpenChange={(next: boolean) => {
+            if (!next) setRemoving(null);
+          }}
+        />
+      ) : null}
     </Card>
   );
 }
@@ -141,13 +219,20 @@ function MemberRow({
   member,
   isSelf,
   locale,
+  onRemove,
 }: {
   readonly member: Member;
   readonly isSelf: boolean;
   readonly locale: string;
+  readonly onRemove: () => void;
 }) {
   const { t } = useTranslation();
   const statusKey = STATUS_KEYS[member.status] ?? "household.statusActive";
+  // Offered for a LIVE OTHER member only: 37.1 refuses self-removal through this route as a
+  // malformed request and `client::delete_member` refuses it before the request is even formed, so
+  // a menu on one's own row could only ever be a control that fails. A `removed` tombstone has
+  // nothing left to remove.
+  const removable = !isSelf && member.status !== "removed";
 
   return (
     <li
@@ -179,6 +264,38 @@ function MemberRow({
       >
         {t(statusKey)}
       </Badge>
+      {removable ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0 text-ink-dim hover:text-ink"
+                aria-label={t("household.memberActions", { name: member.display_name })}
+                data-testid="household-member-menu"
+              />
+            }
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </DropdownMenuTrigger>
+          {/* The floor is load-bearing, the picker row menu's reasoning: anchored to an icon
+            * button the content collapses to `min-w-32`, narrower than the label in either
+            * locale, which breaks it onto two lines and reads as two actions. */}
+          <DropdownMenuContent align="end" className="min-w-56">
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={onRemove}
+              className="whitespace-nowrap"
+              data-testid="household-remove-open"
+            >
+              <UserMinus aria-hidden="true" />
+              {t("household.removeCta", { name: member.display_name })}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
     </li>
   );
 }

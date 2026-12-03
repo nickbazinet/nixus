@@ -125,7 +125,54 @@ const SHARING_KEYS = [
   "household.whatYouShareTitle",
 ] as const;
 
-const ALL_KEYS = [...REQUIRED_KEYS, ...SETTINGS_KEYS, ...SHARING_KEYS] as const;
+/**
+ * Story 37.3's and 37.7's copy: the leave dialog's four facts (mockup `19-leave`), the member-row
+ * removal confirmation, the one-time note naming a member who has left, HD-10's departure notice,
+ * and the UX-DR24 picker badge.
+ */
+const DEPARTURE_KEYS = [
+  "household.copyBadge",
+  "household.departureBody",
+  "household.departureDismiss",
+  "household.departureOpenCopy",
+  "household.departureOpenFailed",
+  "household.departureTitle",
+  "household.leaveCta",
+  "household.leaveFactCopyBody",
+  "household.leaveFactCopyTitle",
+  "household.leaveFactPersonalBody",
+  "household.leaveFactPersonalTitle",
+  "household.leaveFactReturnBody",
+  "household.leaveFactReturnTitle",
+  "household.leaveFactSharedBody",
+  "household.leaveFactSharedBodyUnnamed",
+  "household.leaveFactSharedTitle",
+  "household.leavePartnerFallback",
+  "household.leaveSectionBody",
+  "household.leaveSectionTitle",
+  "household.leaveSubmit",
+  "household.leaveSubtitle",
+  "household.leaveTitle",
+  "household.leaving",
+  "household.memberActions",
+  "household.memberLeftDismiss",
+  "household.memberLeftNote",
+  "household.removeCta",
+  "household.removeFactCopyBody",
+  "household.removeFactCopyTitle",
+  "household.removeFactKeepBody",
+  "household.removeFactKeepTitle",
+  "household.removeSubmit",
+  "household.removeSubtitle",
+  "household.removeTitle",
+] as const;
+
+const ALL_KEYS = [
+  ...REQUIRED_KEYS,
+  ...SETTINGS_KEYS,
+  ...SHARING_KEYS,
+  ...DEPARTURE_KEYS,
+] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {
   return Object.keys(locale).filter((key) => key.startsWith(HOUSEHOLD_PREFIX));
@@ -292,5 +339,54 @@ describe("household shell i18n", () => {
     expect(fr["household.whatYouShareHelp"]).toMatch(/lecture seule/i);
     expect(en["household.whatYouShareEmpty"]).toMatch(/Share with household/);
     expect(fr["household.whatYouShareEmpty"]).toMatch(/Partager avec le ménage/);
+  });
+
+  it("states the four facts of leaving, with the copy's name and the partner's", () => {
+    // UX-DR19 / mockup `19-leave`: the private copy, what the partner stops seeing, what is NOT
+    // touched, and how to come back. The copy's own name is interpolated, because the whole point
+    // of the first fact is that the member recognises the profile afterwards.
+    for (const locale of [en, fr]) {
+      expect(locale["household.leaveFactCopyBody"]).toContain("{{copy}}");
+      expect(locale["household.leaveFactCopyBody"]).toContain("{{name}}");
+      expect(locale["household.leaveFactSharedBody"]).toContain("{{items}}");
+      expect(locale["household.leaveFactSharedBodyUnnamed"]).not.toContain("{{items}}");
+      expect(locale["household.leaveFactPersonalBody"]).toBeTruthy();
+      expect(locale["household.leaveFactReturnBody"]).toContain("{{name}}");
+    }
+    expect(en["household.leaveFactPersonalBody"]).toMatch(/stay in your budget/i);
+    expect(fr["household.leaveFactPersonalBody"]).toMatch(/restent dans votre budget/i);
+  });
+
+  it("promises the removed member a private copy rather than a deletion", () => {
+    // FR-39: removing takes nothing from the person removed, and the remaining member is deciding
+    // on that basis — copy that read as a deletion would be a false claim about someone's money.
+    expect(en["household.removeFactCopyBody"]).toMatch(/private profile/i);
+    expect(en["household.removeFactCopyBody"]).toMatch(/nothing of theirs is deleted/i);
+    expect(fr["household.removeFactCopyBody"]).toMatch(/profil priv/i);
+    for (const locale of [en, fr]) {
+      expect(locale["household.removeFactCopyBody"]).toContain("{{name}}");
+      expect(locale["household.removeFactKeepBody"]).toContain("{{household}}");
+    }
+  });
+
+  it("names the household, the member and the day in the one-time departure note", () => {
+    for (const locale of [en, fr]) {
+      for (const placeholder of ["{{name}}", "{{household}}", "{{date}}"]) {
+        expect(locale["household.memberLeftNote"]).toContain(placeholder);
+      }
+    }
+  });
+
+  it("tells a departed member where their data went, and never that it is gone", () => {
+    // HD-10's notice is the only thing standing between "the shared ledger disappeared" and "it
+    // is a profile of my own now", so it names the household and the copy and offers to open it.
+    expect(en["household.departureTitle"]).toMatch(/no longer in/i);
+    expect(en["household.departureBody"]).toMatch(/saved a copy/i);
+    expect(fr["household.departureBody"]).toMatch(/copie/i);
+    for (const locale of [en, fr]) {
+      expect(locale["household.departureTitle"]).toContain("{{household}}");
+      expect(locale["household.departureBody"]).toContain("{{copy}}");
+      expect(locale["household.departureOpenCopy"]).toBeTruthy();
+    }
   });
 });

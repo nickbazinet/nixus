@@ -60,6 +60,7 @@ function status(over: Partial<HouseholdStatus> = {}): HouseholdStatus {
     read_only: false,
     eligible: true,
     sync_ready: true,
+    departure: null,
     ...over,
   };
 }

@@ -17,6 +17,7 @@ function entry(over: Partial<Dataset> & Pick<Dataset, "id">): Dataset {
     kind: "local",
     cognito_sub: null,
     linked_from: null,
+    household_copy: false,
     is_default: false,
     created_at: "2026-01-01T00:00:00+00:00",
     ...over,
