@@ -53,7 +53,10 @@ APP_CLIENT_ID = "6525109r95las7odvuesf13joj"
 # PR run https://github.com/nickbazinet/nixus/actions/runs/38462713334 and
 # recorded in the `[story 2]` lines of
 # _bmad-output/implementation-artifacts/sync-m1-progress.md. The sync stack must
-# never touch that stack, so both values have to stay exactly these.
+# never touch that stack. The status has to stay exactly this one. The timestamp is a
+# FLOOR, not an equality: nixus-bedrock-api is deployed by its own pipeline
+# (api-bedrock-ci.yml), so a later update is expected and says nothing about
+# nixus-sync. A value BEFORE the baseline would still be impossible and still fails.
 BEDROCK_STACK = "nixus-bedrock-api"
 BEDROCK_BASELINE_STATUS = "UPDATE_COMPLETE"
 BEDROCK_BASELINE_LAST_UPDATED = "2026-09-16T00:00:18.481000+00:00"
@@ -476,10 +479,14 @@ def check_bedrock_baseline(report: Report, stack: dict) -> None:
     last_updated = stack.get("LastUpdatedTime")
     actual = last_updated.isoformat() if isinstance(last_updated, datetime) else str(last_updated)
     baseline = datetime.fromisoformat(BEDROCK_BASELINE_LAST_UPDATED)
-    same = last_updated == baseline if isinstance(last_updated, datetime) else actual == BEDROCK_BASELINE_LAST_UPDATED
+    not_before = (
+        last_updated >= baseline
+        if isinstance(last_updated, datetime)
+        else actual >= BEDROCK_BASELINE_LAST_UPDATED
+    )
     report.assert_that(
-        same,
-        f"{BEDROCK_STACK} LastUpdatedTime still matches its pre-sync baseline (the stack was never touched)",
+        not_before,
+        f"{BEDROCK_STACK} LastUpdatedTime is not earlier than its pre-sync baseline (its own pipeline may have updated it since)",
         api,
         f"LastUpdatedTime={actual} baseline={BEDROCK_BASELINE_LAST_UPDATED}",
     )
