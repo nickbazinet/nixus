@@ -175,13 +175,21 @@ pub async fn run(
         Err(error) => {
             // The error's own code and never its message: a household failure must carry no
             // household name, email or object key into a log (NFR-5).
-            let code = code_of(&error);
+            let label = match &error {
+                // A sync fault's own discriminator is a stable label too, and "sync" alone says
+                // nothing about which of its two dozen causes it was.
+                AppError::Sync { code, .. } => format!("sync/{code}"),
+                other => code_of(other).to_string(),
+            };
             warn!(
-                "Household {:?} did not complete for dataset {} ({code}); it will be retried",
+                "Household {:?} did not complete for dataset {} ({label}); it will be retried",
                 work, dataset.id
             );
             ledger.release(&dataset.id, work);
-            Outcome::Failed { work, code }
+            Outcome::Failed {
+                work,
+                code: code_of(&error),
+            }
         }
     }
 }

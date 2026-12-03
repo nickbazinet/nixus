@@ -676,7 +676,11 @@ pub async fn post_household(
     expected_sub: &str,
     request: &CreateHouseholdRequestWire,
 ) -> Result<HouseholdMembershipWire, HouseholdRefusal> {
-    send(Route::Create, Some(&to_body(request)?), expected_sub).await
+    // The service answers with the whole `HouseholdMe`, as it does for every other membership
+    // change; the membership is the part the caller adopts.
+    let me: HouseholdMeWire = send(Route::Create, Some(&to_body(request)?), expected_sub).await?;
+
+    membership_of(me)
 }
 
 /// `PATCH /v1/household/` (FR-15): renames the household.
@@ -721,8 +725,19 @@ pub async fn post_accept(
     request: &AcceptInviteRequestWire,
 ) -> Result<HouseholdMembershipWire, HouseholdRefusal> {
     let id = invite_path_segment(invite_id)?;
+    let me: HouseholdMeWire =
+        send(Route::Accept(id), Some(&to_body(request)?), expected_sub).await?;
 
-    send(Route::Accept(id), Some(&to_body(request)?), expected_sub).await
+    membership_of(me)
+}
+
+/// The membership a create or an accept just formed. An answer that carries none contradicts the
+/// request that was acknowledged, so it is refused as an unnamed failure rather than adopted.
+fn membership_of(me: HouseholdMeWire) -> Result<HouseholdMembershipWire, HouseholdRefusal> {
+    me.membership.ok_or(HouseholdRefusal::Refused {
+        code: None,
+        recoverable: false,
+    })
 }
 
 /// `POST /v1/household/invites/{id}/decline` (FR-5).
@@ -1498,6 +1513,55 @@ mod tests {
             "error": { "code": code, "message": "refused", "request_id": "req-1" }
         })
         .to_string()
+    }
+
+    /// The service answers a create and an accept with the whole `HouseholdMe` (a regression: the
+    /// client once expected the bare membership, so a household that WAS formed read as a failure
+    /// and the retry hit `already_in_household`).
+    #[test]
+    fn a_create_and_an_accept_are_read_from_the_whole_me_answer() {
+        let me = fixtures()["me_member"].to_string();
+        let ((created, accepted), _stub) = with_stub(vec![(200, me)], || {
+            let created = tauri::async_runtime::block_on(post_household(
+                SUBJECT,
+                &CreateHouseholdRequestWire {
+                    name: "Our home".to_string(),
+                    display_name: "Nicolas".to_string(),
+                },
+            ));
+            let accepted = tauri::async_runtime::block_on(post_accept(
+                SUBJECT,
+                "11111111-2222-4333-8444-555555555555",
+                &AcceptInviteRequestWire {
+                    display_name: "Émilie".to_string(),
+                },
+            ));
+            (created, accepted)
+        });
+
+        let created = created.expect("the create answer parses");
+        assert_eq!(created.member_sub, accepted.expect("the accept answer parses").member_sub);
+        assert!(!created.members.is_empty());
+    }
+
+    /// An acknowledged create whose answer holds no membership is a contradiction, not a success.
+    #[test]
+    fn a_create_answer_without_a_membership_is_refused() {
+        let body = serde_json::json!({ "membership": null, "pending_invites": [] }).to_string();
+        let (outcome, _stub) = with_stub(vec![(200, body)], || {
+            tauri::async_runtime::block_on(post_household(
+                SUBJECT,
+                &CreateHouseholdRequestWire {
+                    name: "Our home".to_string(),
+                    display_name: "Nicolas".to_string(),
+                },
+            ))
+        });
+
+        assert!(matches!(
+            outcome,
+            Err(HouseholdRefusal::Refused { code: None, .. })
+        ));
     }
 
     /// AD-9's single refresh-and-retry, on the one route that exists: the second attempt must
