@@ -45,6 +45,16 @@ export const TERMS_FR: LegalDocument = {
       ],
     },
     {
+      heading: "Les ménages Nixus",
+      paragraphs: [
+        "Un ménage vous permet de partager un registre avec une autre personne. Vous devez tous les deux avoir un forfait Nixus Cloud qui comprend la capacité de ménage, et un ménage compte deux personnes, pas plus. Chaque membre peut inviter l'autre et renommer le ménage, et chacun peut partir ou retirer l'autre membre ; ces deux dernières actions demandent une confirmation et prennent effet immédiatement.",
+        "Un ménage possède son propre registre partagé, distinct de celui de chaque membre. Ce que vous choisissez de partager depuis vos données personnelles — un compte, un actif ou une dette — est publié dans le ménage sous la forme d'une seule ligne : son nom, son type, son institution et son solde. Vos propres transactions, votre budget et le reste de votre registre personnel n'en font jamais partie et ne sont jamais lisibles par l'autre membre.",
+        "Lorsqu'un membre part ou est retiré, il conserve une copie privée complète du registre partagé sur son propre ordinateur, sous la forme d'un nouveau profil local qui ne se synchronise plus. Ses éléments partagés disparaissent du ménage, et les copies qu'il avait publiées dans Nixus Cloud — ainsi que tout ce qui attendait encore de lui être livré — sont supprimées. Le membre restant conserve le ménage actif.",
+        "Si le forfait d'un membre cesse de comprendre la capacité de ménage, son accès au ménage devient en lecture seule pendant 7 jours et l'autre membre n'est pas touché. Si la capacité ne revient pas durant ces 7 jours, Nixus le retire du ménage, en lui laissant la copie décrite ci-dessus. Le retrait est appliqué par les serveurs de Nixus et ne dépend pas de la réouverture de l'application.",
+        "Un ménage où il ne reste qu'un membre demeure actif, et ce membre peut inviter quelqu'un de nouveau. Lorsque le dernier membre part, le ménage est archivé : sa copie infonuagique est conservée et n'est jamais supprimée par un événement de facturation. Pour faire effacer un ménage archivé, écrivez à l'adresse indiquée dans la Politique de confidentialité ; cette demande est traitée manuellement aujourd'hui.",
+      ],
+    },
+    {
       heading: "Votre profil Nixus Cloud",
       paragraphs: [
         "Chaque compte Nixus Cloud possède un seul profil — prénom et nom, date de naissance, tranche de revenu et sa devise, pays et état, province ou région, ainsi qu'une photo facultative — stocké dans une base de données exploitée par Nixus sur Amazon Web Services, aux États-Unis. Vous pouvez le modifier depuis l'application de bureau ou depuis account.nixusapp.com ; les deux nécessitent une connexion Internet pour enregistrer. Un profil local sans compte Nixus Cloud garde ces renseignements uniquement sur votre appareil.",
@@ -122,6 +132,17 @@ export const PRIVACY_POLICY_FR: LegalDocument = {
         "La synchronisation est désactivée pour un profil local, qui est la façon par défaut d'utiliser Nixus et ne demande aucun compte. Lorsque vous vous connectez avec un compte Nixus Cloud dont le forfait comprend la synchronisation, celle-ci est activée automatiquement pour ce profil Cloud et ses données sont copiées vers Nixus Cloud. Vous pouvez la désactiver pour ce profil à tout moment, et vous pouvez continuer d'utiliser un profil local à la place si vous préférez que rien ne soit téléversé.",
         "Cette copie est stockée sur Amazon Web Services, aux États-Unis, et elle est chiffrée en transit et au repos. Elle n'est pas chiffrée de bout en bout : Nixus ne lit pas vos données, mais un administrateur de Nixus ayant accès à ce compte AWS pourrait techniquement le faire, et AWS aussi.",
         "Désactiver une fonction infonuagique arrête les transferts, mais ne supprime pas la copie. Pour la faire supprimer, écrivez à l'adresse au bas de cette page ; les demandes sont traitées manuellement.",
+      ],
+    },
+    {
+      heading: "Les ménages Nixus",
+      paragraphs: [
+        "Un ménage est partagé entre deux personnes et exige, des deux côtés, un forfait Nixus Cloud qui le comprend. Deux choses distinctes sont stockées pour lui, et il vaut la peine de savoir laquelle est laquelle.",
+        "Le registre d'appartenance lui-même est conservé dans une base de données exploitée par Nixus sur Amazon Web Services, aux États-Unis, et il ne contient que des métadonnées d'appartenance : l'identifiant de compte Nixus Cloud de chaque membre, le nom d'affichage qu'il a choisi, le nom du ménage, des horodatages et un journal d'audit des événements d'appartenance. L'adresse courriel d'une personne invitée n'est jamais stockée — une invitation n'en garde qu'une empreinte à clé, qui ne peut pas être ramenée à une adresse.",
+        "Le registre du ménage lui-même — le budget, les transactions, les comptes et l'historique de valeur nette que vous tenez ensemble — est stocké exactement comme l'est la synchronisation personnelle de Nixus Cloud : dans un espace de stockage infonuagique exploité par Nixus sur Amazon Web Services, aux États-Unis, chiffré en transit et au repos, et sans chiffrement de bout en bout. Il est lisible par les membres de ce ménage et, comme pour la synchronisation personnelle, un administrateur de Nixus ayant accès à ce compte AWS pourrait techniquement le lire, tout comme AWS.",
+        "Qui peut lire quoi : les deux membres lisent le registre partagé. Aucun membre ne peut lire le registre personnel de l'autre — il ne se trouve pas sur son ordinateur, et les serveurs de Nixus ne le remettent pas. Un élément que vous partagez depuis vos données personnelles est publié dans le ménage sous la forme d'une seule ligne, qui ne porte que son nom, son type, son institution et son solde ; les transactions derrière lui restent personnelles.",
+        "Lorsqu'un membre part ou est retiré, les éléments qu'il avait publiés dans le ménage, et tout ce qui attendait encore de lui être livré, sont supprimés de Nixus Cloud. Il conserve une copie privée du registre partagé sur son propre ordinateur, et la copie du ménage reste au membre restant. Lorsque le dernier membre part, le ménage est archivé plutôt que supprimé : la copie infonuagique est conservée, et aucun événement de facturation ne la supprime.",
+        "Pour faire effacer un ménage archivé, ou les données stockées d'un ménage, écrivez à l'adresse au bas de cette page ; les demandes sont traitées manuellement. Nixus n'enregistre dans ses journaux ni adresse courriel, ni nom d'affichage, ni nom de ménage, ni valeur financière.",
       ],
     },
     {

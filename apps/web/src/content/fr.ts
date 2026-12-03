@@ -419,8 +419,11 @@ export const FR: SiteCopy = {
         name: "NixusCloud Classic",
         shortName: "Classic",
         tagline: "Votre argent, pour tout votre ménage.",
-        teaser: "La valeur nette du ménage, dans une seule vue.",
-        features: ["Tout ce qu'il y a dans Gratuit", "Valeur nette du ménage"],
+        teaser: "Valeur nette, comptes et budget partagés.",
+        features: [
+          "Tout ce qu'il y a dans Gratuit",
+          "Ménage : valeur nette, comptes et budget partagés",
+        ],
       },
       advance: {
         name: "NixusCloud Advance",
@@ -505,8 +508,8 @@ export const FR: SiteCopy = {
               values: { free: false, classic: true, advance: true },
             },
             {
-              label: "Valeur nette du ménage",
-              hint: "Une seule vue de ce que votre ménage possède et de ce qu'il doit.",
+              label: "Partage du ménage",
+              hint: "Partagez un ménage avec une autre personne : une valeur nette partagée, des comptes partagés et un budget partagé. Chacun garde son propre registre privé, et chacun peut partir avec une copie.",
               values: { free: false, classic: true, advance: true },
             },
           ],
@@ -776,6 +779,12 @@ export const FR: SiteCopy = {
           sent: "Une copie chiffrée de vos données : budgets, transactions, comptes et historique de valeur nette. Conservée sur des serveurs sécurisés.",
           control:
             "Désactivée pour un profil local, qui ne demande aucun compte. Activée automatiquement pour un profil Nixus Cloud dont le forfait la comprend, et vous pouvez la désactiver pour ce profil. La désactiver arrête les transferts, et vous pouvez nous demander par courriel de supprimer la copie conservée.",
+        },
+        {
+          situation: "Partage du ménage",
+          sent: "Le registre du ménage que vous tenez ensemble : son budget, ses transactions, ses comptes et son historique de valeur nette, ainsi que les éléments que chacun choisit de partager, sous la forme d'un nom, d'un type, d'une institution et d'un solde. L'appartenance elle-même n'est gardée que sous forme de métadonnées — identifiants de compte, noms d'affichage, nom du ménage et horodatages — et une invitation garde une adresse courriel sous forme d'empreinte à clé, jamais comme adresse.",
+          control:
+            "Uniquement avec un forfait Nixus Cloud qui le comprend, et seulement après avoir formé ou accepté un ménage. Chacun peut partir ou retirer l'autre : celui qui part garde une copie privée, et les éléments qu'il partageait sont supprimés de l'infonuagique. Écrivez-nous par courriel pour faire effacer un ménage archivé.",
         },
         {
           situation: "Compte Nixus Cloud",

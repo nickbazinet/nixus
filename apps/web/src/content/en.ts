@@ -400,8 +400,8 @@ export const EN: SiteCopy = {
         name: "NixusCloud Classic",
         shortName: "Classic",
         tagline: "Your money, across your whole household.",
-        teaser: "Household net worth, in one view.",
-        features: ["Everything in Free", "Household net worth"],
+        teaser: "Shared net worth, accounts and budget.",
+        features: ["Everything in Free", "Household: shared net worth, accounts and budget"],
       },
       advance: {
         name: "NixusCloud Advance",
@@ -486,8 +486,8 @@ export const EN: SiteCopy = {
               values: { free: false, classic: true, advance: true },
             },
             {
-              label: "Household net worth",
-              hint: "One view of what your household owns and owes.",
+              label: "Household sharing",
+              hint: "Share a household with one other person: a shared net worth, shared accounts and a shared budget. Each of you keeps your own ledger private, and either of you can leave with a copy.",
               values: { free: false, classic: true, advance: true },
             },
           ],
@@ -752,6 +752,12 @@ export const EN: SiteCopy = {
           sent: "An encrypted copy of your records: budgets, transactions, accounts and net worth history. Kept on secure servers.",
           control:
             "Off for a local profile, which needs no account. On automatically for a Nixus Cloud profile on a plan that includes it, and you can turn it off for that profile. Turning it off stops transfers, and you can ask us by email to delete the stored copy.",
+        },
+        {
+          situation: "Household sharing",
+          sent: "The household ledger you keep together: its budget, transactions, accounts and net worth history, plus the items each of you chooses to share, as a name, type, institution and balance. Membership itself is kept as metadata only — account identifiers, display names, the household name and timestamps — and an invitation keeps an email address as a keyed hash, never as the address.",
+          control:
+            "Only with a Nixus Cloud plan that includes it, and only once you form or accept a household. Either of you can leave or remove the other: whoever leaves keeps a private copy, and the items they shared are deleted from the cloud. Ask us by email to erase an archived household.",
         },
         {
           situation: "Nixus Cloud account",

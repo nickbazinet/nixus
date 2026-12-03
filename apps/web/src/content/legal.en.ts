@@ -41,6 +41,16 @@ export const TERMS_EN: LegalDocument = {
       ],
     },
     {
+      heading: "Nixus households",
+      paragraphs: [
+        "A household lets you and one other person share a ledger. Both of you need a Nixus Cloud plan that includes the household capability, and a household holds two people and no more. Either member can invite the other and rename the household, and either can leave or remove the other member; both of those ask for confirmation and take effect immediately.",
+        "A household has its own shared ledger, separate from each member's own one. What you choose to share from your personal records — an account, an asset or a debt — is published to the household as a single line: its name, its type, its institution and its balance. Your own transactions, your budget and the rest of your personal ledger are never part of it and are never readable by the other member.",
+        "When a member leaves or is removed, they keep a full private copy of the shared ledger on their own computer, as a new local profile that no longer syncs. Their shared items disappear from the household, and the copies they had published to Nixus Cloud — together with anything still waiting to be delivered to them — are deleted. The remaining member keeps the live household.",
+        "If a member's plan stops including the household capability, that member's household access becomes read-only for 7 days and the other member is unaffected. If the capability does not come back within those 7 days, Nixus removes them from the household, keeping the copy described above. Removal is enforced by Nixus's servers and does not depend on the app ever being opened again.",
+        "A household left with one member stays active, and that member can invite someone again. When the last member leaves, the household is archived: its cloud copy is retained and is never deleted by a billing event. To have an archived household erased, email the address in the Privacy Policy; this is handled manually today.",
+      ],
+    },
+    {
       heading: "Your Nixus Cloud profile",
       paragraphs: [
         "Every Nixus Cloud account has one profile — first and last name, date of birth, income bracket and its currency, country and state, province, or region, and an optional picture — stored in a Nixus-operated database on Amazon Web Services in the United States. You can edit it from the desktop app or from account.nixusapp.com; both require an internet connection to save. A local profile with no Nixus Cloud account keeps this information on your device only.",
@@ -118,6 +128,17 @@ export const PRIVACY_POLICY_EN: LegalDocument = {
         "Sync is off for a local profile, which is the default way to use Nixus and needs no account. When you sign in with a Nixus Cloud account on a plan that includes sync, sync is turned on automatically for that Cloud profile and its records are copied to Nixus Cloud. You can turn it off for that profile at any time, and you can keep using a local profile instead if you would rather nothing was uploaded.",
         "That copy is stored on Amazon Web Services in the United States and is encrypted in transit and at rest. It is not end-to-end encrypted: Nixus does not read your records, but a Nixus administrator with access to that AWS account could technically do so, and so could AWS.",
         "Turning a cloud feature off stops transfers but does not delete the copy. To have it deleted, email the address at the bottom of this page; requests are handled manually.",
+      ],
+    },
+    {
+      heading: "Nixus households",
+      paragraphs: [
+        "A household is shared between two people and needs, on both sides, a Nixus Cloud plan that includes it. Two separate things are stored for it, and it is worth knowing which is which.",
+        "The membership record itself is held in a Nixus-operated database on Amazon Web Services in the United States, and it holds membership metadata only: each member's Nixus Cloud account identifier, the display name they chose, the household's name, timestamps, and an audit trail of membership events. An invitee's email address is never stored — an invitation keeps it only as a keyed hash, which cannot be turned back into an address.",
+        "The household ledger itself — the budget, transactions, accounts and net worth history you keep together — is stored exactly the way personal Nixus Cloud sync is stored: in Nixus-operated cloud storage on Amazon Web Services in the United States, encrypted in transit and at rest, and not end-to-end encrypted. It is readable by that household's members and, as with personal sync, a Nixus administrator with access to that AWS account could technically read it, and so could AWS.",
+        "Who can read what: the two members read the shared ledger. Neither member can read the other's personal ledger — it is not on their computer, and Nixus's servers do not hand it over. An item you share from your personal records is published to the household as one line, carrying only its name, its type, its institution and its balance; the transactions behind it stay personal.",
+        "When a member leaves or is removed, the items they had published to the household, and anything still waiting to be delivered to them, are deleted from Nixus Cloud. They keep a private copy of the shared ledger on their own computer, and the household's own copy stays with the remaining member. When the last member leaves, the household is archived rather than deleted: the cloud copy is retained, and no billing event deletes it.",
+        "To have an archived household, or a household's stored data, erased, email the address at the bottom of this page; requests are handled manually. Nixus does not record an email address, a display name, a household name or any financial value in its logs.",
       ],
     },
     {
