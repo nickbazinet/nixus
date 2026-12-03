@@ -62,3 +62,10 @@ You MAY run READ-ONLY AWS queries for investigation using `AWS_PROFILE=temp AWS_
 
 - A story should take ~15-20 minutes. Do not add tests beyond the acceptance criteria, do not polish; anything not required by an AC goes to KNOWN ISSUES as OPEN. Reuse existing seams; fakes over infrastructure.
 - Builders for DISJOINT trees may run concurrently on the same checkout (e.g. `apps/api-household/**` vs `apps/desktop/src-tauri/src/sync/**`). Rules for that: stage explicit paths only (never another builder's files); do NOT run `git pull --rebase` when the working tree has other builders' uncommitted files (nothing else pushes to origin, so `git push origin master` alone is enough); append ledger lines with `printf >>` only (never rewrite the file); edit your own row/sprint key with a targeted single-line replace; use the shared CARGO_TARGET_DIR (cargo locks it).
+
+## 8. FAST MODE (owner directive, supersedes §2 step 7 push and any per-story review)
+
+- COMMIT LOCALLY, DO NOT PUSH (no `git push`, no `git pull`). The orchestrator pushes once at the end. Everything else about committing (explicit paths, only your hunks of shared files) is unchanged.
+- No per-story REVIEWER passes any more: one final review wave runs at the end. Do your own quick self-check only.
+- Time-box 15 min per story. Implement the acceptance criteria with the simplest correct code; ONE focused test per AC; run only those tests + `tsc --noEmit`/`cargo clippy` only if cheap on the files you touched (skip clippy if the shared tree is red from another builder's hunks; the final gate runs it). No Playwright unless the story's AC explicitly asks; vitest only for your new files. Skip polish, record OPEN items in the ledger in one line each.
+- Keep your final message to <= 5 lines (RESULT, COMMIT, OPEN).
