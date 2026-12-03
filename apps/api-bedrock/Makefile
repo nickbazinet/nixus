@@ -18,7 +18,7 @@ build-HostedAiFunction:
 	$(ESBUILD) $(ENTRY_POINT) \
 		--bundle \
 		--platform=node \
-		--target=node22 \
+		--target=node26 \
 		--format=cjs \
 		--main-fields=module,main \
 		--log-level=warning \

@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >-
   Nixus hosted-AI gateway (apps/api-bedrock). One Regional REST streaming API
-  behind the existing Cognito user pool, one Node.js 22 ARM64 Lambda, and one
+  behind the existing Cognito user pool, one Node.js 26 ARM64 Lambda, and one
   retained on-demand DynamoDB table holding per-user and GLOBAL quota state.
   Hosted traffic stays off until GLOBAL#CONFIG is manually seeded and flipped to
   enabled=true per docs/runbooks/hosted-ai-rollout.md.
@@ -129,7 +129,7 @@ Parameters:
       short timeout rather than inheriting the streaming budget.
 Globals:
   Function:
-    Runtime: nodejs22.x
+    Runtime: nodejs26.x
     Architectures:
       - arm64
     MemorySize: 512

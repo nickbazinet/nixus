@@ -94,9 +94,9 @@ function singleResourceOfType(type: string): Record<string, unknown> {
 }
 
 describe("template metadata and conventions", () => {
-  it("is a SAM template with the Node 22 ARM64 function conventions", () => {
+  it("is a SAM template with the Node 26 ARM64 function conventions", () => {
     expect(TEMPLATE.Transform).toBe("AWS::Serverless-2016-10-31");
-    expect(TEMPLATE.Globals.Function.Runtime).toBe("nodejs22.x");
+    expect(TEMPLATE.Globals.Function.Runtime).toBe("nodejs26.x");
     expect(TEMPLATE.Globals.Function.Architectures).toEqual(["arm64"]);
     expect(TEMPLATE.Globals.Function.MemorySize).toBe(512);
     expect(TEMPLATE.Globals.Function.Timeout).toBe(300);
@@ -295,6 +295,8 @@ describe("AD-4 compute topology", () => {
     // silently export-less artifact can never reach a deploy.
     expect(makefile).toContain('{"type":"commonjs"}');
     expect(makefile).toContain("exports no handler");
+    // The bundle target must equal the runtime, or a newer-syntax bundle fails at load.
+    expect(makefile).toContain("--target=node26");
 
     const entryPoints = [...makefile.matchAll(/src\/functions\/\S+\.ts/g)];
     expect(new Set(entryPoints.map((match) => match[0])).size).toBe(1);

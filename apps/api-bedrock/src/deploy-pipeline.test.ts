@@ -270,9 +270,9 @@ describe("verify job runs every prescribed check", () => {
     expect(commands).toContain("pnpm --filter @nixus/shared test");
   });
 
-  it("provisions the SAM CLI and Node 22 the service targets", () => {
+  it("provisions the SAM CLI and Node 26 the service targets", () => {
     expect(stepNames(VERIFY)).toContain("Setup AWS SAM CLI");
-    expect(step(VERIFY, "actions/setup-node").with["node-version"]).toBe(22);
+    expect(step(VERIFY, "actions/setup-node").with["node-version"]).toBe(26);
   });
 
   /* The bootstrap stack holds the IAM grants that bound this entire pipeline, and its
