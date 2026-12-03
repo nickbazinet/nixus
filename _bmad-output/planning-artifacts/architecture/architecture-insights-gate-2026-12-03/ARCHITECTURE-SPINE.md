@@ -124,12 +124,16 @@ apps/web     ─ compare row moves to the Cloud group, free:false; Classic card 
   |---|---|---|
   | 1 | Decision-log Entry 29 + supersession notes (IG-13) | Docs merged |
   | 2 | Contract commit (IG-2) deployed: `nixus-billing`, `nixus-account`, `api-bedrock`, `nixus-household` | CI green on `master` |
-  | 3 | Stripe sandbox, then live: `nixus_capabilities` updated on Classic and Advance Products | Runbook §3 check `REQUIRED_CAPABILITY=insights` passes for all five lookup keys |
+  | 3 | **Owner (Stripe is live):** `nixus_capabilities` updated on the Classic and Advance Products. The agent records it as an owner action and does not block on it | Runbook §3 check `REQUIRED_CAPABILITY=insights` passes for all five lookup keys |
   | 4 | Reconverge existing records (IG-4) | Script dry-run reports 0 paid records lacking `insights` |
   | 5 | Desktop release with the gate | Manual QA matrix (IMPLEMENTATION-PLAN P6) |
   | 6 | Marketing copy deployed | `copy.test.ts` pin green; live page shows the new row |
 
-  - Steps 3–6 are **owner actions**. An unattended agent prepares them and never performs them.
+  - **Who does what:**
+    - Steps 2 and 4 are done by the agent: the deploy goes through GitHub Actions, and the
+      reconverge runs with AWS profile `temp` once the catalog check passes.
+    - Step 3 (Stripe, live) is **owner-only**. The agent records it and never blocks on it.
+    - Steps 5–6 (desktop release, web patch) are owner-only.
   - Old desktop builds ignore the new name (AD-13) and stay ungated until they update. This is
     accepted.
 

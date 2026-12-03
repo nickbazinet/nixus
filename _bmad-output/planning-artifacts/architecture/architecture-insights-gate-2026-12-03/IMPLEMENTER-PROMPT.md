@@ -39,19 +39,19 @@ You run **UNATTENDED and AUTONOMOUSLY**. No human will answer questions.
   approval point, auto-continue and keep every goal.
 
 **Three working rules shape the whole run. Read them now; details are in §4 and §6.**
-1. **The whole feature takes 2 hours at most, including the final end-to-end validation**
-   (§4.1). This is not new design work. It adds one capability name to an existing closed list,
-   and puts an existing destination behind an existing gating pattern. Every piece has a template
-   already in the repo, so copy it.
-2. **Every story is time-boxed in minutes** (§4.1). At 2× a story's budget, ship what meets the
-   acceptance criteria or mark it `PARTIAL`, and move on. Never sink unbounded time into one
-   story.
+1. **Be time-aware. This is a small feature** (§4.1). It adds one capability name to an existing
+   closed list, and puts an existing destination behind an existing gating pattern. Every piece
+   has a template already in the repo, so copy it. Expect about 2 hours in total. Treat that as
+   a guide, not a guillotine.
+2. **Pick the smallest correct change.** There's a rough target per story (§4.1). If a story runs
+   well past it, stop and ask yourself whether you're over-engineering. Simplify toward the
+   existing pattern, record why it took longer, and move on. Never trade correctness for speed.
 3. **Testing is light per story and heavy at the end** (§6).
    - Per story: run only the minimal checks that prove the story compiles and its own new
      behaviour works.
    - The real verification is one final phase: the full suites, plus one end-to-end journey spec
      that walks a user through the whole feature.
-   - That phase has its own 25-minute budget, and it is never skipped.
+   - That phase is never skipped.
 
 Work until every story is implemented, the final end-to-end validation is green or explicitly
 reported, and the final report is written.
@@ -108,20 +108,41 @@ Grounding facts you will need, verified on 2026-12-03:
   `apps/web/src/content/{en,fr}.ts`. The Insights row is at EN L464–468 / FR L486–490, and the
   Cloud group at EN L481–494 / FR L503–516. Tests are in `apps/web/src/content/copy.test.ts`.
 
-## 2. Owner pre-flight (assume done; verify, don't block)
+## 2. Pre-flight (2 minutes, verify, don't block)
 
-1. **The owner's working tree is committed.** On 2026-12-03, uncommitted owner work touched
-   `apps/desktop/src/lib/billing.ts`, `components/billing/BillingUpgradeAction.tsx`,
-   `components/home/*`, `components/auth/*`, `packages/shared/src/ui/{badge,segmented-nav}.tsx`,
-   the locales and several specs.
-
-   Run `git status --short` first. For any path you need that still has someone else's
+1. **Working tree.** Run `git status --short`. For any path you need that holds someone else's
    uncommitted changes:
-   - Do **not** stage it, revert it or work around it.
-   - Record the OWNER ACTION "commit WIP in <paths>".
-   - Implement every story that doesn't need those paths, and mark the ones that do as
+   - Don't stage it, revert it or work around it.
+   - Record the OWNER ACTION "commit WIP in <paths>" and mark the stories that need it as
      `BLOCKED (owner WIP)`.
-2. Nothing else. Every AWS, Stripe and release step is an owner action **after** your run.
+2. **AWS access: always use the AWS profile `temp`.**
+   - Every AWS CLI call and every script that touches AWS runs with
+     `AWS_PROFILE=temp AWS_REGION=us-east-1`, or `--profile temp --region us-east-1`.
+   - Never use the default profile, other profiles, or static keys.
+   - First, check the profile works: `aws sts get-caller-identity --profile temp`. Record only
+     the account id in the ledger.
+   - If the profile fails (expired SSO session, for example), record an OWNER ACTION
+     "refresh AWS profile temp". Finish every non-AWS story, and do the OPS step (§4.3) at the end
+     if access comes back. Otherwise leave it as an owner action.
+3. **GitHub access.** Run `gh auth status`. Deployments happen **through GitHub Actions**, which
+   you trigger by pushing to `master`, or with `gh workflow run` where §5 allows it. You may watch
+   them and act on the result.
+4. **Stripe is LIVE, and Stripe belongs to the owner.**
+   - Never change anything in Stripe:
+     - no Dashboard actions, Stripe API calls or Stripe CLI;
+     - no running `stripe-sandbox-setup.ts`;
+     - no reading the Stripe key from SSM.
+   - When a Stripe change is needed, don't wait and don't block. Write it as an OWNER ACTION with
+     the exact change (Product, field, full new value), **assume it will be done**, and keep
+     developing as if it were already live.
+   - The only Stripe change this feature needs: on the Classic and Advance **Products**, set
+     metadata `nixus_capabilities` to
+     - Classic: `household_net_worth,insights,multi_device_sync`
+     - Advance: `hosted_ai,household_net_worth,insights,multi_device_sync`
+
+     The field is replaced, not merged, so the owner pastes the full value.
+   - Editing `stripe-sandbox-setup.ts`'s `PLANS` in code (story 41.2) is fine; it's code, and
+     nothing runs it.
 
 ## 3. Ledger and sprint tracking (keep it light)
 
@@ -129,7 +150,7 @@ Grounding facts you will need, verified on 2026-12-03:
 with:
 - the run start time;
 - `OWNER ACTIONS`;
-- one line per story (`<id> <status> <minutes> (budget N) <sha>`);
+- one line per story (`<id> <status> ~<minutes> <sha>`);
 - `KNOWN ISSUES`;
 - `Decisions`, one line each.
 
@@ -155,9 +176,13 @@ Don't touch other epics' entries.
 
 ## 4. Orchestration loop
 
-Process stories **strictly in document order**: 41.1 → 41.2 → 41.3 → 41.4 → 42.1 → 42.2 → 42.3
-→ 42.4 → 42.5 → 43.1 → 43.2 → **Final end-to-end validation (§6.3)**.
-### 4.1 Time scope — the whole feature is 2 hours, maximum
+Process stories **strictly in this order**: 41.1 → 41.2 → 41.3 → 41.4 → 42.1 → 42.2 →
+**OPS (§4.3)** → 42.3 → 42.4 → 42.5 → 43.1 → 43.2 → **Final end-to-end validation (§6.3)**.
+
+OPS sits after 42.2 on purpose. The billing deploys that the 41.2 and 41.4 pushes trigger finish
+in GitHub Actions while you build 42.1 and 42.2, so you don't sit waiting on CI.
+
+### 4.1 Time awareness — rough targets, not hard limits
 
 This feature **reuses patterns that already exist**:
 - the capability union (household added one the same way);
@@ -170,44 +195,50 @@ This feature **reuses patterns that already exist**:
 It is small. Nothing here needs investigation, because the plan already did it. Copy the nearest
 existing pattern, adapt it, and move on.
 
-**Hard ceiling: 2 hours of wall-clock time for the whole run**, including the final end-to-end
-validation. Target about 1h40.
+The whole run should land at **about 2 hours**. The targets below say how big each piece is
+expected to be, so you can tell when something is taking more effort than it should. They are
+not deadlines.
 
-| Story | Budget | Where the time should go |
+| Story | Rough target | Expected shape |
 |---|---|---|
-| 41.1 Decisions on paper | 5 min | Short notes copying the household supersession shape. No essays |
-| 41.2 Contract (one commit) | 15 min | Add one name to the union and the Rust mirror, add the account label, grep-and-update the fixtures |
-| 41.3 Runbook §3a | 3 min | A short numbered list, plus one assertion in the runbook test |
-| 41.4 Reconverge script | 12 min | Copy `backfill-entitlements.ts`'s skeleton. One test file covering the listed cases |
-| 42.1 Access model | 6 min | One pure function, one sibling hook, one test file |
-| 42.2 Rust gate | 10 min | One shared refusal helper. The same 3-line guard at the top of each command, then make them `async` |
-| 42.3 Gate + locked page | 18 min | Layout route, `InsightsGate`, locked page copied from `HomeUpgradePitch`, `grantInsights()` helper with a one-line change per Insights spec |
-| 42.4 Moved notice | 4 min | Copy `homeUpgradePrompt.ts` |
-| 42.5 Gate matrix spec | 7 min | One spec file, one mock factory, one test per state |
-| 43.1 Web copy patch | 5 min | Edit the strings, add one pin test, write the patch |
-| 43.2 Release pack | 2 min | Checklist and release notes, short |
-| **Stories subtotal** | **about 1h27** | |
-| **Final end-to-end validation (§6.3)** | **25 min** | Full suites and the journey spec, fixes, report |
-| **Total** | **under 2 h** | |
+| 41.1 Decisions on paper | ~5 min | Short notes copying the household supersession shape. No essays |
+| 41.2 Contract (one commit) | ~15 min | Add one name to the union and the Rust mirror, add the account label, grep-and-update the fixtures |
+| 41.3 Runbook §3a | ~5 min | A short numbered list, plus one assertion in the runbook test |
+| 41.4 Reconverge script | ~10 min | Copy `backfill-entitlements.ts`'s skeleton. One test file covering the listed cases |
+| 42.1 Access model | ~5 min | One pure function, one sibling hook, one test file |
+| 42.2 Rust gate | ~10 min | One shared refusal helper. The same 3-line guard at the top of each command, then make them `async` |
+| OPS Deploy and converge (§4.3) | ~10 min active | GitHub deploy check, catalog check, reconverge. CI wait time overlaps with 42.1–42.2. Stripe is an owner action |
+| 42.3 Gate + locked page | ~15 min | Layout route, `InsightsGate`, locked page copied from `HomeUpgradePitch`, `grantInsights()` helper with a one-line change per Insights spec |
+| 42.4 Moved notice | ~5 min | Copy `homeUpgradePrompt.ts` |
+| 42.5 Gate matrix spec | ~5 min | One spec file, one mock factory, one test per state |
+| 43.1 Web copy patch | ~5 min | Edit the strings, add one pin test, write the patch |
+| 43.2 Release pack | ~2 min | Checklist and release notes, short |
+| Final end-to-end validation (§6.3) | ~25 min | Full suites and the journey spec, fixes, report |
 
-**How to use the budget:**
-- **Write the run's start time** at the top of the ledger. At the end of each story, add one line:
-  `41.2 done 14 min (budget 15) <sha>`.
-- **Overrun:** at 2× a story's budget, stop.
+**How to stay time-aware:**
+- **Write the run's start time** at the top of the ledger. At the end of each story, add one line
+  with its rough duration: `41.2 done ~15 min <sha>`.
+- **If a story runs well past its target** (around twice the target is a good signal), pause and
+  check:
+  - Am I re-investigating something the plan already answers?
+  - Am I building beyond the acceptance criteria?
+  - Is there an existing pattern I should copy instead?
+
+  Simplify, then continue. Add one ledger line saying why it took longer.
+- **If you are genuinely stuck** (the same failure after a couple of real attempts):
   - Commit what is safe.
-  - Mark it `PARTIAL` with the exact missing acceptance criterion or failing command.
-  - Move on. Never let one story eat the end-to-end phase.
-- **Running total:** if it passes 1h35 before §6.3 starts, cut the remaining stories down to
-  their acceptance criteria only. §6.3 still runs.
-- **Never spend time on:** polish, refactors outside the story, extra edge tests beyond the
+  - Mark the story `PARTIAL` with the exact missing acceptance criterion or failing command.
+  - Move on. Come back to it in §6.3 if time and context allow.
+- **Don't spend time on:** polish, refactors outside the story, extra edge tests beyond the
   acceptance criteria, long comments, or long doc prose.
+- The final end-to-end validation is never cut to make up for time spent earlier.
 
 ### 4.2 Per-story steps (lean)
 
 Work **sequentially, yourself**. Don't spawn a builder sub-agent per story; the overhead is
 bigger than the stories. Spawning one VALIDATOR sub-agent for §6.3 is optional.
 
-Don't run the `bmad-build` workflow per story either; its ceremony doesn't fit these budgets.
+Don't run the `bmad-build` workflow per story either; its ceremony is heavier than these stories.
 Implement directly from the acceptance criteria.
 
 1. **Read** the story's acceptance criteria and the cited IG rule. Open the existing file you're
@@ -222,7 +253,60 @@ Implement directly from the acceptance criteria.
    - **42.3:** does no gated invoke happen while locked, and is there no upsell when
      `unverified`?
 5. **Commit and push** per §5. Add the one-line ledger entry.
-6. **If blocked:** apply the overrun rule above. Never fake a pass.
+6. **If stuck:** apply the §4.1 guidance (simplify, or mark `PARTIAL` and move on). Never fake a pass.
+
+### 4.3 OPS — deploy and converge (after 42.2, AWS profile `temp`)
+
+This covers IG-3 steps 2–4. You handle the deploy and the converge. **Stripe is live and belongs
+to the owner** (§2.4): you never change it, you assume the owner will, and you never wait for it.
+
+1. **Confirm the GitHub deploy.** The 41.2 and 41.4 pushes triggered `billing-ci.yml` and
+   `account-ci.yml`.
+   - Find the runs: `gh run list --workflow billing-ci.yml --branch master -L 3`, and the same
+     for `account-ci.yml`.
+   - Wait on the newest run of each with `gh run watch <id> --exit-status`.
+   - If a deploy failed, read `gh run view <id> --log-failed`, fix the cause, push, and watch
+     again.
+   - Never deploy from your machine (`sam deploy` is forbidden). GitHub Actions is the only
+     deploy path.
+2. **Read the stack outputs:**
+   `aws cloudformation describe-stacks --stack-name nixus-billing --profile temp --region us-east-1 --query "Stacks[0].Outputs"`
+   gives `ApiEndpoint` and `BillingTableName`. Record the names in the ledger, never secrets.
+3. **Stripe: owner action, non-blocking.**
+   - Add the §2.4 metadata change at the top of OWNER ACTIONS, marked **"needed before the
+     desktop release"**.
+   - Don't wait. Continue as if it's done.
+4. **Catalog check** (runbook §3, read-only): `BILLING_API_ENDPOINT=<ApiEndpoint> REQUIRED_CAPABILITY=insights`
+   with the §3 snippet.
+   - `OK insights` for all five lookup keys means the owner has already made the Stripe change.
+     Go on to step 5 in full.
+   - `MISSING` is expected if they haven't yet. Record the output, and go on to step 5 in
+     dry-run mode only.
+5. **Reconverge existing records** with `AWS_PROFILE=temp AWS_REGION=us-east-1` and the table
+   from step 2:
+   - **Always** run a dry run, and record the counters. The Epic G admin records (about 8) should
+     appear as `admin_would_update`. If anything looks off, stop and record it.
+   - **Only if step 4 printed OK:**
+     - run `--apply`;
+     - then a dry run again, which must report 0 to update;
+     - record all three counter sets.
+   - **If step 4 printed MISSING:**
+     - Don't apply. Stripe-sourced records would be recomputed without `insights`.
+     - Add an OWNER ACTION with the exact commands to run after the Stripe change, in order:
+       catalog check → reconverge dry run → `--apply` → dry run showing 0.
+     - Re-run step 4 once in §6.3 Step 4. If it passes by then, do the apply yourself.
+6. **Commit** the runbook §3a record update as `docs(insights): OPS deploy and converge record`.
+   This commit touches only `docs/`, so it triggers no deploy.
+
+**Exit check:**
+- Billing and account deploys are green.
+- The catalog check and reconverge are either done, or recorded as owner actions with exact
+  commands.
+
+Then continue to 42.3. Nothing in development depends on the Stripe change: specs and tests use
+mocks and fixtures.
+
+If AWS access fails, follow §2.2. Never improvise another way in.
 
 **Final phase, after 43.2: §6.3 end-to-end validation.** This is where the feature is proven, so
 it is never skipped.
@@ -255,7 +339,8 @@ Then write the final report (§8).
   - Reuse `lib/entitlement.ts` / `lib/catalog.ts` derive helpers. Never re-implement capability
     derivation.
   - Read `ENTITLEMENT_ATTRIBUTES` for attribute names.
-  - Never run the script against AWS.
+  - Don't run it against AWS in this story. It runs only in OPS (§4.3), with profile `temp`, dry
+    run first.
 - **42.2:**
   - Making a `State<DbState>` command `async` needs `State<'_, DbState>`. Follow an existing
     async command in `commands/household.rs`.
@@ -308,14 +393,24 @@ PRs.
 untracked files (`docs/mockups/`, `HomeUpgradePitch.tsx`, `PlanTierBadge.tsx`,
 `homeUpgradePrompt.ts` and similar, if still untracked).
 
+**Deploying through GitHub Actions is allowed and expected.**
+- Pushing to `master` is how you deploy.
+- You may watch any run (`gh run list`, `gh run watch <id> --exit-status`,
+  `gh run view <id> --log-failed`).
+- You may re-trigger a failed deploy of `billing-ci.yml`, `account-ci.yml`,
+  `api-bedrock-ci.yml` or `household-ci.yml` with `gh workflow run <file> --ref master`.
+- Never dispatch `release.yml` or `web-ci.yml`.
+- Never deploy from your machine (`sam deploy`, `aws s3 sync` to the sites, CloudFormation
+  writes).
+
 **CI side effects of pushing to `master` (know them):**
 - `billing-ci.yml` deploys `nixus-billing` on `apps/api-billing/**` and `packages/shared/**`.
-  **This is intended for 41.2**: the server must know `insights` before Stripe lists it.
+  **This is intended for 41.2 and 41.4**: the server must know `insights` before Stripe lists it.
 - `account-ci.yml` deploys `nixus-account` on `apps/account/**` and `packages/shared/**`.
   Intended for 41.2.
 - `web-ci.yml` deploys production web on `apps/web/**`, `packages/shared/**` and
   `pnpm-lock.yaml`. A shared-only change redeploys unchanged content, which is acceptable.
-  **Never push `apps/web/**`** (43.1 is a patch).
+  **Never push `apps/web/**`** (43.1 is a patch, applied by the owner after the desktop release).
 - `desktop-ci.yml` tests only. Pushing the desktop gate does not release it.
 
 **No releases.** Never bump the app version, tag, dispatch `release.yml`, or publish a release.
@@ -343,8 +438,21 @@ The owner ships.
 - Never use `!holdsCapability` for an upsell; use `lacksCapability`.
 
 **Safety:**
-- NEVER run `aws`, `sam deploy`, Stripe API calls, or the billing scripts with `--apply`.
-  `sam validate` / `sam build` and offline tests are fine.
+- **AWS:** only ever through the profile `temp` (`--profile temp --region us-east-1`, or
+  `AWS_PROFILE=temp AWS_REGION=us-east-1`).
+  - Allowed:
+    - read-only calls (`sts get-caller-identity`, `cloudformation describe-stacks`, CloudWatch
+      log reads, DynamoDB reads);
+    - `reconverge-entitlements.ts` exactly as §4.3 describes (dry run first; `--apply` only once
+      the catalog check prints OK).
+  - Forbidden:
+    - `sam deploy` or any CloudFormation write (deploys go through GitHub Actions);
+    - IAM, Cognito, KMS or SSM writes;
+    - deleting any resource;
+    - writes to any table other than through the reconverge script;
+    - touching stacks unrelated to this feature.
+- **Stripe:** live and owner-only. Never call it, never run `stripe-sandbox-setup.ts`, never read
+  its key (§2.4). Needed changes go in OWNER ACTIONS, and you continue as if they're done.
 - NEVER print, log or commit secrets or tokens.
 - NEVER read or modify the owner's real app data (`~/Library/Application Support/org.nixusapp.nixus`)
   or launch the real Tauri app against its default data dir.
@@ -386,7 +494,7 @@ The story's acceptance-criteria tests exist and pass in the targeted run, it com
 committed. Wider regressions, cross-app behaviour and the full flow are proven once, in §6.3. Not
 running them per story is the plan, not a shortcut.
 
-### 6.3 Final end-to-end validation (25 min budget, mandatory)
+### 6.3 Final end-to-end validation (about 25 min, mandatory)
 
 Run this once, after 43.2. This is where the feature is actually proven. Start the long suites
 **in the background first**, and write the journey spec while they run.
@@ -434,10 +542,15 @@ as `fix(insights): final validation …`.
 **Step 4 — Report (about 3 min).**
 - Glance at `gh run list` for `desktop-ci.yml`, `billing-ci.yml`, `account-ci.yml` and
   `web-ci.yml`; never wait on them.
+- If OPS left the reconverge pending because the catalog check printed MISSING, re-run the
+  catalog check once.
+  - If it prints OK now (the owner made the Stripe change), run the reconverge: dry run, then
+    `--apply`, then a dry run showing 0.
+  - Then drop that owner action.
 - Update `sprint-status.yaml`.
 - Write the §8 report.
 
-**If the 2-hour ceiling hits during §6.3:** stop fixing and write the report anyway. List exactly
+**If something can't be fixed in reasonable time:** write the report anyway. List exactly
 which suites or journey steps are unverified, with the commands to run them.
 
 ## 7. Working style (replaces the `bmad-build` workflow for this run)
@@ -454,12 +567,12 @@ which suites or journey steps are unverified, with the commands to run them.
 ## 8. Definition of done and final report
 
 Done means:
-- The feature is implemented **A to Z** within the **2-hour ceiling**: all 11 stories are `done`,
+- The feature is implemented **A to Z**: all 11 stories are `done`,
   or `PARTIAL`/`BLOCKED` with evidence.
 - Every acceptance criterion has a test or a recorded verification.
 - The §6.3 final end-to-end validation has run: full suites green, and `insights-journey.spec.ts`
   green across all 10 steps.
-- The ledger has one line per story with its minutes against budget.
+- The ledger has one line per story with its rough duration.
 - `git status --porcelain` shows nothing of yours uncommitted. The web patch file is committed;
   `apps/web` edits are not.
 
@@ -470,15 +583,17 @@ short summary (at most 25 lines):
 RESULT: DONE | PARTIAL (n blocked)
 COMMITS: first..last sha on origin/master
 STORIES: done x/11 · blocked [ids + one-line reason]
-TIME: total actual vs 2 h ceiling · stories over 2× budget [id: actual/budget, why]
+TIME: total run time (target ~2 h) · stories that ran well past target [id, why]
 GATES: each §6.3 Step 1 command -> pass/fail (+counts)
 E2E JOURNEY: insights-journey.spec.ts steps 1–10 -> pass/fail
 CI: latest desktop-ci / billing-ci / account-ci / web-ci -> status
-OWNER ACTIONS (in this order, HARD STOP before 4):
-  1. confirm nixus-billing deployed with the 4-member union
-  2. Stripe sandbox --apply; live nixus_capabilities on Classic + Advance; §3 check insights
-  3. reconverge-entitlements dry-run → --apply → dry-run shows 0 (8 admin records included)
-  4. version-bump v0.6.0 + desktop release (manual QA matrix in the release checklist)
-  5. git apply insights-gate-web-copy.patch, commit, push (web-ci deploys)
+OPS: billing/account deploy -> status · catalog check -> OK/MISSING · reconverge -> applied (counters) / pending owner
+OWNER ACTIONS (in this order, HARD STOP before 3):
+  1. Stripe (live), skip if OPS says OK: nixus_capabilities on
+     Classic = household_net_worth,insights,multi_device_sync
+     Advance = hosted_ai,household_net_worth,insights,multi_device_sync
+  2. if reconverge is pending: the exact catalog-check + reconverge commands from the ledger (AWS profile temp)
+  3. version-bump v0.6.0 + desktop release (manual QA matrix in the release checklist)
+  4. git apply insights-gate-web-copy.patch, commit, push (web-ci deploys)
 DECISIONS: top 5 auto-decisions worth the owner's review
 ```

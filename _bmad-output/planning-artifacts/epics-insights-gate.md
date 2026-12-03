@@ -64,7 +64,7 @@ NFR-6: Offline behaviour follows the existing 24h statement window (D-2).
 - The capability union is closed in `packages/shared/src/types/billing.ts`, with a Rust mirror in `entitlements.rs`. The parity test `the_capability_union_matches_the_shared_contract_exactly` reads the TS file from disk.
 - `apps/account` `locale-parity.test.ts` L139–142 requires a label for every union member.
 - Billing scripts are dry-run by default with `--apply`, hold no KMS grant, and sign nothing. The read path re-signs a record whose `statement` is `""`.
-- No AWS or Stripe calls from an agent's machine. Scripts are written and tested offline; the owner runs them.
+- AWS only through the profile `temp`; deploys only through GitHub Actions. Stripe is live and owner-only: the agent never calls it, records the needed change, and continues as if it's done.
 
 ### UX Design Requirements
 
@@ -226,13 +226,12 @@ So that Stripe and stored records are converged in the right order (IG-3, IG-4).
 **Given** `docs/runbooks/billing-operations.md`
 **When** this story is done
 **Then** a new §3a "Adding a capability to an existing tier" lists, in order:
-1. deploy the contract
-2. run the sandbox script `--apply`
-3. edit the live Product `nixus_capabilities` (full replacement, with the exact strings for Classic and Advance)
-4. run the §3 `REQUIRED_CAPABILITY=insights` check
-5. run `reconverge-entitlements.ts` dry-run, then `--apply`
-6. re-run the dry-run, expecting 0 to update
-7. record the counters in a dated table
+1. deploy the contract (GitHub Actions)
+2. owner edits the live Product `nixus_capabilities` in Stripe (full replacement, with the exact strings for Classic and Advance)
+3. run the §3 `REQUIRED_CAPABILITY=insights` check
+4. run `reconverge-entitlements.ts` dry-run, then `--apply` (AWS profile `temp`)
+5. re-run the dry-run, expecting 0 to update
+6. record the counters in a dated table
 
 **And** the §5 admin-override example body lists the four capabilities.
 
@@ -540,11 +539,10 @@ So that I can ship without re-reading the plan (IG-3).
 
 **Given** `_bmad-output/implementation-artifacts/insights-gate-release-checklist.md`
 **When** this story is done
-**Then** it lists IG-3 steps 3–6 as checkboxes with exact commands:
-- sandbox script `--apply`
-- the exact live `nixus_capabilities` strings
+**Then** it lists the remaining steps as checkboxes with exact commands, skipping any the agent already completed in OPS:
+- the exact live Stripe `nixus_capabilities` strings (owner)
 - the §3 check command
-- reconverge dry-run then `--apply`, and the expected counters
+- reconverge dry-run then `--apply` (AWS profile `temp`), and the expected counters
 - the manual QA matrix (local, Free → Checkout → unlock, Classic offline over 24h → unverified → reconnect, retirement settings survive)
 - version bump to v0.6.0 via the `version-bump` skill
 - desktop release

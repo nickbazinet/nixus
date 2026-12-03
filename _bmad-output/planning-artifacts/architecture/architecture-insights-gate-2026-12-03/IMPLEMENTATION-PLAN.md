@@ -17,37 +17,42 @@ the work and separates what an agent builds from what the owner runs.
 ## Order
 
 ```
-P0 ──► P1+P3 ──► P2-tooling ──► P4 ──────────────► P5 (patch) ──► P6 (pack)
-41.1   41.2      41.3, 41.4     42.1 → 42.5        43.1            43.2
-                    │
-                    └── OWNER: deploy, Stripe, reconverge ──► OWNER: desktop release ──► OWNER: apply web patch
+P0 ──► P1+P3 ──► P2-tooling ──► 42.1, 42.2 ──► OPS ──► 42.3 → 42.5 ──► P5 (patch) ──► P6 (pack) ──► E2E validation
+41.1   41.2      41.3, 41.4                    │                       43.1            43.2
+                    │                          └─ agent: GitHub deploy check, catalog check, reconverge (AWS profile temp)
+                    └── GitHub Actions deploys billing + account on push
+OWNER: Stripe metadata (live, non-blocking) ──► OWNER: desktop release v0.6.0 ──► OWNER: apply web patch
 ```
 
-- **Agent work** is every story, in document order. Each story depends only on earlier ones.
-- **Owner work** is IG-3 steps 3–6. Nothing an agent pushes changes user-visible behaviour in
+- **Agent work:** every story in order, the OPS step, and the final end-to-end validation.
+  - Deploys go through GitHub Actions only.
+  - AWS access goes through the profile `temp` only.
+- **Owner work:** the live Stripe metadata change (the agent never blocks on it), the desktop
+  release, and applying the web patch. Nothing the agent pushes changes user-visible behaviour in
   production:
   - The contract commit adds a capability nobody gates on yet.
   - The desktop gate sits on `master` unreleased until the owner cuts v0.6.0.
   - The web copy is a patch file, not a commit.
 
-**Time scope: 2 hours maximum for the whole feature, agent wall-clock**, including the final
-end-to-end validation. Every piece copies an existing pattern. Per-story budgets are in
-IMPLEMENTER-PROMPT §4.1:
+**Time awareness:** expect about 2 hours of agent time for the whole feature, including the final
+validation. Every piece copies an existing pattern. Rough targets per story (guidance, not hard
+limits; see IMPLEMENTER-PROMPT §4.1):
 
-| Story | Budget |
+| Story | Rough target |
 |---|---|
-| 41.1 | 5 min |
-| 41.2 | 15 min |
-| 41.3 | 3 min |
-| 41.4 | 12 min |
-| 42.1 | 6 min |
-| 42.2 | 10 min |
-| 42.3 | 18 min |
-| 42.4 | 4 min |
-| 42.5 | 7 min |
-| 43.1 | 5 min |
-| 43.2 | 2 min |
-| Final end-to-end validation | 25 min |
+| 41.1 | ~5 min |
+| 41.2 | ~15 min |
+| 41.3 | ~5 min |
+| 41.4 | ~10 min |
+| 42.1 | ~5 min |
+| 42.2 | ~10 min |
+| OPS | ~10 min |
+| 42.3 | ~15 min |
+| 42.4 | ~5 min |
+| 42.5 | ~5 min |
+| 43.1 | ~5 min |
+| 43.2 | ~2 min |
+| Final end-to-end validation | ~25 min |
 
 **Testing strategy:** minimal per story (it compiles, and its own new tests pass). Full suites
 and one end-to-end journey spec (`insights-journey.spec.ts`) run once, at the end.
@@ -78,21 +83,25 @@ moment the TS union grows alone (IG-2).
 - **41.4:** `reconverge-entitlements.ts` plus tests (IG-4).
 
 Real data today:
-- Live Stripe mode is **not enabled** (runbook §11), so Stripe-sourced records are test-mode
-  only.
-- **The real users are the 8 `source = admin` Advance records** from the Epic G backfill
-  (runbook §8). They must gain `insights` or they lose a feature they have today. The reconverge
-  script handles them.
+- **Stripe is live.** Every Stripe change is made by the owner. The agent records the exact
+  change, assumes it is done, and never blocks on it.
+- Stripe-sourced subscribers, and the 8 `source = admin` Advance records from the Epic G backfill
+  (runbook §8), must all gain `insights`, or paying users lose a feature they have today. The
+  reconverge script handles both.
 
-Owner runs (recorded in the 43.2 checklist):
-1. Confirm `nixus-billing` is deployed with the four-member union (CI green after 41.2).
-2. Run `stripe-sandbox-setup.ts` as a dry run, then `--apply`.
-3. Live Products (when live mode exists): set `nixus_capabilities` to
+Who does what (agent with AWS profile `temp`; deploys via GitHub Actions only):
+1. **Agent:** confirm `nixus-billing` and `nixus-account` deployed green via GitHub Actions after
+   41.2 / 41.4 (`gh run watch`).
+2. **Owner (Stripe, live):** set `nixus_capabilities` on the Products to
    `household_net_worth,insights,multi_device_sync` (Classic) and
-   `hosted_ai,household_net_worth,insights,multi_device_sync` (Advance).
-4. Run the §3 check with `REQUIRED_CAPABILITY=insights`. All five lookup keys must pass.
-5. Run `reconverge-entitlements.ts` as a dry run, then `--apply`, then a dry run again
-   (expect 0 to update).
+   `hosted_ai,household_net_worth,insights,multi_device_sync` (Advance). The field is replaced,
+   not merged.
+3. **Agent:** run the §3 check with `REQUIRED_CAPABILITY=insights` (read-only). All five lookup
+   keys must pass.
+4. **Agent, once step 3 passes:** run `reconverge-entitlements.ts` as a dry run, then `--apply`,
+   then a dry run again (expect 0 to update). If step 3 hasn't passed by the end of the run, these
+   become owner actions with the exact commands.
+5. **Owner:** desktop release (v0.6.0), then apply the web patch.
 
 ## P4 — Desktop gate → Stories 42.1 to 42.5
 
@@ -137,7 +146,7 @@ and the web patch apply step.
 
 | Risk | Mitigation |
 |---|---|
-| The 8 admin-granted Advance users lose Insights | 41.4 handles `source = admin`. The owner must run the reconverge before releasing v0.6.0 (checklist hard stop) |
+| Paying users (Stripe subscribers and the 8 admin-granted Advance users) lose Insights | 41.4 handles both. The reconverge must run (by the agent in OPS, or by the owner if the Stripe change came later) before v0.6.0 is released. That's the hard stop on the checklist |
 | Owner releases a desktop build from `master` before reconverge | The checklist's first line is a hard stop. The ledger's OWNER ACTIONS repeat it |
 | Locked page leaks real numbers or costs IPC | IG-7: the locked page replaces `<Outlet/>`. The spec asserts no gated invoke |
 | Upsell shown offline to a paying user | IG-5: `unverified` never renders Checkout. Unit and e2e tests pin it |
