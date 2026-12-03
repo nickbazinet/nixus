@@ -14,6 +14,8 @@
 // `sync/scope.rs` is their first caller, and 36.8 is the first command one.
 #![allow(dead_code)]
 
+pub mod assign;
+pub mod categories;
 pub mod client;
 pub mod contributions;
 pub mod credentials;

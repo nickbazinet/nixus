@@ -187,8 +187,18 @@ pub fn household_delivered_row(member_sub: &str, source_uuid: &str, kind: &str) 
     )
 }
 
-/// A `household_ingest_log` row: `(member_sub, seq)`, the message's own name.
+/// A `household_links` row: `(household_id, source row uuid)` — Story 39.2.
 ///
+/// `Natural`, so the member's two computers recording "this expense of mine is in the household
+/// budget" record ONE link rather than two rows the chip would then disagree about.
+pub fn household_link(household_id: &str, source_uuid: &str) -> RowUuid {
+    derive(
+        "household_link",
+        &[household_id.as_bytes(), source_uuid.as_bytes()],
+    )
+}
+
+/// A `household_ingest_log` row: `(member_sub, seq)`, the message's own name.
 /// `Natural`, so the member's two computers recording "I applied this message" record ONE row —
 /// which is what makes the applied set, and therefore the tombstone history, converge instead of
 /// diverging per computer.

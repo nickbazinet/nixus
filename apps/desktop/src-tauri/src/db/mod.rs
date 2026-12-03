@@ -25,6 +25,7 @@ pub mod home_surface;
 pub mod household;
 pub mod household_ai;
 pub mod household_delivery;
+pub mod household_links;
 pub mod household_seed;
 pub mod income;
 pub mod maintenance;
@@ -534,6 +535,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         45,
         include_str!("../../migrations/045_household_delivery.sql"),
     ),
+    (46, include_str!("../../migrations/046_household_links.sql")),
 ];
 
 /// The scalar SQL function migration 030 backfills `project_images.image_sha256` with.

@@ -155,6 +155,13 @@ export const queryKeys = {
      */
     contributions: ["household", "contributions"] as const,
     /**
+     * Story 39.2. Both under the `household` prefix the switcher's sweep keeps and invalidates:
+     * one is a read of the open dataset's links, the other of this computer's category cache, and
+     * both are answers about the household rather than about the ledger on screen.
+     */
+    assignedExpenses: ["household", "assigned-expenses"] as const,
+    budgetCategories: ["household", "budget-categories"] as const,
+    /**
      * Story 38.5's cached glance on PERSONAL Today. Under the `household` prefix like the rest:
      * it is a fact about the household rather than a reading of the ledger on screen, so the
      * switcher's sweep keeps it and re-reads it after a swap — which is the swap that just wrote

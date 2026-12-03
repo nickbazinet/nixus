@@ -399,17 +399,32 @@ pub enum ActiveRole {
 }
 
 fn active_role(app: &AppHandle, member_sub: &str, household_id: &str) -> ActiveRole {
+    role_and_dataset(app, member_sub, household_id).0
+}
+
+/// The role AND the dataset id it was decided from, which is what every later step has to be
+/// pinned to.
+///
+/// The id is not a convenience: the jobs below `await` the broker and the object store between
+/// their database calls, and the user can switch context during those awaits. Carrying the id
+/// means each call can assert it is still talking to the dataset the decision was made about,
+/// instead of to whatever is open by then (39.1 review finding).
+fn role_and_dataset(
+    app: &AppHandle,
+    member_sub: &str,
+    household_id: &str,
+) -> (ActiveRole, Option<String>) {
     let Ok(active_id) = datasets::active_dataset_id(&app.state::<DbState>()) else {
-        return ActiveRole::Neither;
+        return (ActiveRole::Neither, None);
     };
     let Ok(registry) = datasets::load_registry(app) else {
-        return ActiveRole::Neither;
+        return (ActiveRole::Neither, None);
     };
     let Ok(entry) = crate::commands::datasets::find_registered(registry, &active_id) else {
-        return ActiveRole::Neither;
+        return (ActiveRole::Neither, None);
     };
 
-    match &entry.kind {
+    let role = match &entry.kind {
         crate::models::DatasetKind::CloudLinked
             if entry.cognito_sub.as_deref() == Some(member_sub) =>
         {
@@ -419,7 +434,24 @@ fn active_role(app: &AppHandle, member_sub: &str, household_id: &str) -> ActiveR
             ActiveRole::TheHousehold
         }
         _ => ActiveRole::Neither,
+    };
+
+    (role, Some(active_id))
+}
+
+/// The one guard both delivery jobs run before every statement: is the open dataset still the one
+/// this job was started for?
+///
+/// `ActiveDataset::write` cannot answer this — it knows whether the dataset is writable, not WHICH
+/// dataset it is — so a job that awaited a network call has to ask here. `NotConfigured` rather
+/// than a household-specific error: the caller's whole reaction is to defer and retry on the next
+/// cycle, by which time the role is re-decided from scratch.
+fn still_the_same_dataset(open: Option<&str>, expected: &str) -> Result<(), AppError> {
+    if open == Some(expected) {
+        return Ok(());
     }
+
+    Err(AppError::NotConfigured)
 }
 
 /// The shared rows of whichever personal dataset is open.
@@ -458,11 +490,14 @@ impl SharedItems for ActivePersonalItems {
 ///
 /// Every method takes `DbState`'s guard, acts and releases it: the drain awaits the store BETWEEN
 /// these calls, and a guard held across an await would both block every command and make the
-/// spawned future non-`Send`.
+/// spawned future non-`Send`. Which is exactly why `dataset_id` is here — see
+/// [`still_the_same_dataset`].
 struct ActiveOutbox {
     app: AppHandle,
     household_id: String,
     member_sub: String,
+    /// The dataset this drain was started for. Every operation refuses if it is no longer open.
+    dataset_id: String,
 }
 
 impl ActiveOutbox {
@@ -474,6 +509,7 @@ impl ActiveOutbox {
         let active = state.0.lock().map_err(|_| AppError::Database {
             message: "the dataset was unavailable".to_string(),
         })?;
+        still_the_same_dataset(active.id.as_deref(), &self.dataset_id)?;
 
         operation(&active)
     }
@@ -519,8 +555,16 @@ impl outbox::OutboxQueue for ActiveOutbox {
 }
 
 /// The household ledger of whichever dataset is open, on the same per-operation lock.
+///
+/// The `dataset_id` is load-bearing and was the 39.1 review's first finding: `ingest::run` decides
+/// the role once and then awaits a LIST, a GET and a PUT per message. A switch to the member's own
+/// profile during any of those awaits would otherwise make the next `apply` write the delivered
+/// expense and its `household_ingest_log` row into the PERSONAL dataset — where they would be
+/// captured and replicated to that member's other computers — and then acknowledge the message, so
+/// the sender would delete the only copy. The check is per operation because the lock is.
 struct ActiveHouseholdLedger {
     app: AppHandle,
+    dataset_id: String,
 }
 
 impl ActiveHouseholdLedger {
@@ -532,6 +576,7 @@ impl ActiveHouseholdLedger {
         let active = state.0.lock().map_err(|_| AppError::Database {
             message: "the dataset was unavailable".to_string(),
         })?;
+        still_the_same_dataset(active.id.as_deref(), &self.dataset_id)?;
 
         operation(&active)
     }
@@ -554,6 +599,19 @@ impl ingest::HouseholdLedger for ActiveHouseholdLedger {
         // ORDINARY CAPTURED WRITE (HD-8): what this writes replicates to the other member through
         // the same log, segment and apply path as any household edit.
         self.with(|active| active.write(|tx| ingest::apply_one(tx, message, now)))
+    }
+
+    fn acknowledged(
+        &self,
+        member_sub: &str,
+        seq: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        self.with(|active| {
+            active.write(|tx| {
+                delivery_db::record_acknowledged(tx, member_sub, seq, &now.to_rfc3339())
+            })
+        })
     }
 }
 
@@ -660,10 +718,10 @@ async fn deliver(app: &AppHandle) -> Delivery {
         return Delivery::Nothing;
     };
 
-    let role = active_role(app, &member_sub, &household_id);
-    if role == ActiveRole::Neither {
+    let (role, dataset_id) = role_and_dataset(app, &member_sub, &household_id);
+    let Some(dataset_id) = dataset_id.filter(|_| role != ActiveRole::Neither) else {
         return Delivery::Nothing;
-    }
+    };
 
     let store = match crate::sync::household_host::brokered_delivery_store(app, &household_id).await
     {
@@ -687,22 +745,71 @@ async fn deliver(app: &AppHandle) -> Delivery {
                     app: app.clone(),
                     household_id,
                     member_sub: member_sub.clone(),
+                    dataset_id,
                 },
                 &member_sub,
                 now,
             )
             .await,
         ),
-        ActiveRole::TheHousehold => Delivery::Ingested(
-            ingest::run(
-                &store,
-                &ActiveHouseholdLedger { app: app.clone() },
-                &household_id,
-                now,
+        ActiveRole::TheHousehold => {
+            // While the shared ledger is the open one, write down its budget categories for the
+            // personal-side picker (Story 39.2): this is the only context that can read them, and
+            // the dialog that needs them opens in the other one.
+            refresh_category_cache(app, &household_id, &dataset_id);
+
+            Delivery::Ingested(
+                ingest::run(
+                    &store,
+                    &ActiveHouseholdLedger {
+                        app: app.clone(),
+                        dataset_id,
+                    },
+                    &household_id,
+                    now,
+                )
+                .await,
             )
-            .await,
-        ),
+        }
         ActiveRole::Neither => Delivery::Nothing,
+    }
+}
+
+/// Caches the household's own budget categories on this computer (Story 39.2).
+///
+/// Best effort and silent: it is a picker's convenience, the delivered message carries the chosen
+/// name and uuid anyway, and the household side defers on a name it cannot resolve (39.1). Guarded
+/// on the dataset for the same reason every other operation on this loop is — the categories of
+/// whatever is open now would otherwise be cached as the household's.
+fn refresh_category_cache(app: &AppHandle, household_id: &str, dataset_id: &str) {
+    let read = || -> Result<Vec<crate::household::categories::HouseholdCategory>, AppError> {
+        let state = app.state::<DbState>();
+        let active = state.0.lock().map_err(|_| AppError::NotConfigured)?;
+        still_the_same_dataset(active.id.as_deref(), dataset_id)?;
+        let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+        Ok(
+            crate::db::household_links::budget_categories_for_cache(conn)?
+                .into_iter()
+                .map(|(name, group_name, identity)| {
+                    crate::household::categories::HouseholdCategory {
+                        name,
+                        group_name,
+                        identity,
+                    }
+                })
+                .collect(),
+        )
+    };
+
+    let Ok(categories) = read() else {
+        return;
+    };
+    let Ok(root) = datasets::global_root(app) else {
+        return;
+    };
+    if let Err(error) = crate::household::categories::save(&root, household_id, categories) {
+        tracing::debug!("the household category cache was not refreshed: {error}");
     }
 }
 
@@ -1247,5 +1354,29 @@ mod tests {
             None,
             "no household, no writes"
         );
+    }
+
+    /// REVIEW FIX (39.1): both delivery jobs refuse the moment the open dataset is not the one
+    /// they were started for.
+    ///
+    /// This is the predicate `ActiveOutbox::with` and `ActiveHouseholdLedger::with` run before
+    /// every statement. It exists because the jobs await the broker and the object store between
+    /// their writes, and a context switch during those awaits used to send the ingest's household
+    /// rows into the member's PERSONAL ledger (where they replicate) and then acknowledge the
+    /// message — see `ingest::tests::a_ledger_that_stops_being_the_household_...` for the
+    /// consequence this returns instead.
+    #[test]
+    fn a_delivery_job_refuses_a_dataset_that_is_no_longer_the_one_it_was_started_for() {
+        assert!(still_the_same_dataset(Some("household-1"), "household-1").is_ok());
+
+        for open in [None, Some("my-profile"), Some("household-2")] {
+            assert!(
+                matches!(
+                    still_the_same_dataset(open, "household-1"),
+                    Err(AppError::NotConfigured)
+                ),
+                "a job started for household-1 may not write to {open:?}"
+            );
+        }
     }
 }

@@ -13,6 +13,10 @@ import {
   DatePicker,
   Dialog,
   DialogContent,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -45,11 +49,21 @@ import {
   type SortDirection,
 } from "@nixus/shared";
 import { toast } from "sonner";
-import { Plus, Receipt, Search, Tag } from "lucide-react";
+import { Home, MoreHorizontal, Plus, Receipt, Search, Tag } from "lucide-react";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { InlineEditMoney } from "@/components/shared/InlineEdit";
 import { OptionalAccountSelect } from "@/components/shared/OptionalAccountSelect";
 import { RowAttributionNote } from "@/components/household/RowAttributionNote";
+import { AddToHouseholdBudgetDialog } from "@/components/household/AddToHouseholdBudgetDialog";
+import { InHouseholdBudgetChip } from "@/components/household/InHouseholdBudgetChip";
+import {
+  useAssignedExpenses,
+  useAssignToHousehold,
+  useCanAssignToHousehold,
+  useDeleteAssignedExpense,
+  useRemoveFromHouseholdBudget,
+} from "@/hooks/useHouseholdBudget";
+import { useHouseholdStatus } from "@/hooks/useHousehold";
 import { rampColor } from "@/components/spending-trends/insights-chart";
 import {
   useUpdateExpense,
@@ -387,6 +401,23 @@ export function ExpenseList({
   const deleteExpense = useDeleteExpense();
   const updateExpense = useUpdateExpense();
 
+  // FR-24/FR-26: the household affordances. Every one of them is absent — not disabled — unless
+  // this is an active member in their personal view, so a ledger with no household is unchanged.
+  const canAssign = useCanAssignToHousehold();
+  const householdStatus = useHouseholdStatus().data ?? null;
+  const { data: assigned = [] } = useAssignedExpenses();
+  const assignedById = useMemo(
+    () => new Map(assigned.map((row) => [row.expense_id, row.category_name])),
+    [assigned]
+  );
+  const assignToHousehold = useAssignToHousehold();
+  const removeFromHousehold = useRemoveFromHouseholdBudget();
+  const deleteAssigned = useDeleteAssignedExpense();
+  const [assigning, setAssigning] = useState<Expense[] | null>(null);
+  const [confirmAssignedDelete, setConfirmAssignedDelete] = useState<Expense | null>(
+    null
+  );
+
   // Sorting happens over the rows already in hand. `get_expenses` takes no ORDER BY or offset
   // parameter, so there is no server sort to defer to — and because the whole month is loaded,
   // reordering it locally is the true order rather than a reordered page.
@@ -604,6 +635,17 @@ export function ExpenseList({
             onClear={clearSelection}
             data-testid="expense-bulk-bar"
           >
+            {canAssign && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setAssigning(selected)}
+                data-testid="bulk-add-to-household"
+              >
+                <Home aria-hidden="true" />
+                {t("household.assignAction")}
+              </Button>
+            )}
             <Button
               variant="destructive"
               size="sm"
@@ -676,6 +718,11 @@ export function ExpenseList({
                 >
                   {t("common.amount")}
                 </TableHead>
+                {canAssign && (
+                  <TableHead className="w-10">
+                    <span className="sr-only">{t("expenses.rowActions")}</span>
+                  </TableHead>
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -708,6 +755,13 @@ export function ExpenseList({
                       {expense.merchant}
                       {/* FR-14, in the one cell that is always present: a transaction's row is a
                         * table row, so the cue is a caption under the merchant. */}
+                      {assignedById.has(expense.id) && (
+                        <div className="mt-1">
+                          <InHouseholdBudgetChip
+                            categoryName={assignedById.get(expense.id)}
+                          />
+                        </div>
+                      )}
                       <RowAttributionNote
                         table="expenses"
                         rowId={expense.id}
@@ -744,6 +798,65 @@ export function ExpenseList({
                         data-testid="expense-amount-edit"
                       />
                     </TableCell>
+                    {canAssign && (
+                      <TableCell onClick={(event) => event.stopPropagation()}>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={t("expenses.rowMenu", {
+                                  merchant: expense.merchant,
+                                })}
+                                data-testid="expense-row-menu"
+                              >
+                                <MoreHorizontal aria-hidden="true" />
+                              </Button>
+                            }
+                          />
+                          <DropdownMenuContent>
+                            {assignedById.has(expense.id) ? (
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  removeFromHousehold.mutate([expense.id], {
+                                    onSuccess: () =>
+                                      toast.success(t("household.assignRemoved")),
+                                    onError: () =>
+                                      toast.error(t("household.assignFailed")),
+                                  })
+                                }
+                                data-testid="remove-from-household"
+                              >
+                                {t("household.assignRemoveAction")}
+                              </DropdownMenuItem>
+                            ) : (
+                              <DropdownMenuItem
+                                onClick={() => setAssigning([expense])}
+                                data-testid="add-to-household"
+                              >
+                                {t("household.assignAction")}
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (assignedById.has(expense.id)) {
+                                  setConfirmAssignedDelete(expense);
+                                  return;
+                                }
+                                deleteExpense.mutate(expense.id, {
+                                  onError: () =>
+                                    toast.error(t("expenses.deleteFailed", { count: 1 })),
+                                });
+                              }}
+                              data-testid="delete-expense-row"
+                            >
+                              {t("common.delete")}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </TableCell>
+                    )}
                   </TableRow>
                 );
               })}
@@ -757,6 +870,7 @@ export function ExpenseList({
                   <TableCell numeric data-testid="expense-total">
                     <Money cents={totalCents} locale={i18n.language} {...maskProps} />
                   </TableCell>
+                  {canAssign && <TableCell />}
                 </TableRow>
               </TableFooter>
             )}
@@ -775,6 +889,98 @@ export function ExpenseList({
           <EditExpenseForm expense={editing} onClose={() => setEditing(null)} />
         )}
       </SlideOver>
+
+      <AddToHouseholdBudgetDialog
+        open={assigning !== null}
+        onOpenChange={(open) => !open && setAssigning(null)}
+        expenses={assigning ?? []}
+        personalCategoryName={
+          assigning?.length === 1
+            ? categoryNameById.get(assigning[0].budget_category_id)
+            : undefined
+        }
+        accountName={
+          assigning?.length === 1 && assigning[0].account_id != null
+            ? accountNameById.get(assigning[0].account_id)
+            : undefined
+        }
+        householdName={householdStatus?.household_name ?? ""}
+        partnerName={householdStatus?.partner?.display_name ?? undefined}
+        pending={assignToHousehold.isPending}
+        onConfirm={(category) => {
+          assignToHousehold.mutate(
+            {
+              expense_ids: (assigning ?? []).map((expense) => expense.id),
+              category_name: category.name,
+              category_identity: category.identity,
+            },
+            {
+              onSuccess: () => {
+                toast.success(t("household.assignAdded"));
+                setAssigning(null);
+                clearSelection();
+              },
+              onError: () => toast.error(t("household.assignFailed")),
+            }
+          );
+        }}
+      />
+
+      {/* FR-26: deleting an assigned original is a CHOICE, not a confirmation — the household copy
+        * is the partner's view of shared spending, and deleting my own row says nothing about
+        * whether it should stay. */}
+      <Dialog
+        open={confirmAssignedDelete !== null}
+        onOpenChange={(open) => !open && setConfirmAssignedDelete(null)}
+      >
+        <DialogContent data-testid="delete-assigned-expense-dialog">
+          <DialogHeader>
+            <DialogTitle>{t("household.deleteAssignedTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("household.deleteAssignedBody")}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmAssignedDelete(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                const expense = confirmAssignedDelete;
+                if (!expense) return;
+                deleteAssigned.mutate(
+                  { expense_id: expense.id, keep_household_copy: true },
+                  {
+                    onSuccess: () => setConfirmAssignedDelete(null),
+                    onError: () => toast.error(t("household.assignFailed")),
+                  }
+                );
+              }}
+              data-testid="keep-household-copy"
+            >
+              {t("household.deleteAssignedKeep")}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const expense = confirmAssignedDelete;
+                if (!expense) return;
+                deleteAssigned.mutate(
+                  { expense_id: expense.id, keep_household_copy: false },
+                  {
+                    onSuccess: () => setConfirmAssignedDelete(null),
+                    onError: () => toast.error(t("household.assignFailed")),
+                  }
+                );
+              }}
+              data-testid="remove-both"
+            >
+              {t("household.deleteAssignedBoth")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <DialogContent data-testid="delete-expense-dialog">

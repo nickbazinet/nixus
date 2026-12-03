@@ -92,7 +92,18 @@ pub fn update_expense(
         date,
         account_id,
     };
-    let result = active.write(|tx| expense_db::update_expense(tx, id, &input))?;
+    // FR-25, Story 39.2: an expense that is in the household budget owes the household another
+    // `assign_upsert` for its new amount, date or merchant — in the SAME transaction as the edit,
+    // so a committed change can never be missing its message. A no-op for every unassigned
+    // expense, and for every row of a household dataset (nothing there holds a link), so a
+    // household copy cannot trigger a personal change.
+    let result = active.write(|tx| {
+        let updated = expense_db::update_expense(tx, id, &input)?;
+        let install = crate::sync::state::ensure_install_on(tx)?.install_id;
+        crate::household::assign::reenqueue_after_edit(tx, &install, id, chrono::Utc::now())?;
+
+        Ok(updated)
+    })?;
     let expense = result.expense;
 
     let new_json = serde_json::to_string(&expense).unwrap_or_default();
