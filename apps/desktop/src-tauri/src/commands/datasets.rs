@@ -639,10 +639,13 @@ pub async fn get_active_profile(app: AppHandle) -> Result<ActiveProfile, AppErro
     let active_id = datasets::active_dataset_id(&app.state::<DbState>())?;
     let entry = find_registered(datasets::load_registry(&app)?, &active_id)?;
 
-    // Resolved only for a cloud-linked dataset: `current_subject` can refresh an
-    // expired session over the network, and a local profile must never trigger
-    // that just to render its own menu.
-    let subject = if entry.kind == DatasetKind::CloudLinked {
+    // Resolved for a cloud-linked dataset AND for a household one: `current_subject` can refresh
+    // an expired session over the network, and a LOCAL profile must never trigger that just to
+    // render its own menu. A household dataset records the account it belongs to (36.8), so
+    // omitting it made `is_signed_in` false while the shared ledger was open — the member's own
+    // avatar and profile document were unreachable there, which contradicts `is_signed_in`'s own
+    // rule that a household dataset counts (Story 36.11 closes 36.9's open item).
+    let subject = if entry.kind.is_household() || entry.kind == DatasetKind::CloudLinked {
         crate::commands::auth::current_subject().await.ok()
     } else {
         None

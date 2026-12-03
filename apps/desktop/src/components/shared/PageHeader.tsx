@@ -100,7 +100,14 @@ export function PageHeader({ title, subtitle, actions, eyebrow, period }: PageHe
         >
           {title}
         </h1>
-        {subtitle && <p className="mt-2 max-w-3xl text-body text-ink-dim">{subtitle}</p>}
+        {subtitle && (
+          <p
+            className="mt-2 max-w-3xl text-body text-ink-dim"
+            data-testid="page-subtitle"
+          >
+            {subtitle}
+          </p>
+        )}
       </div>
       {(actions || showsPeriod) && (
         <div className="flex shrink-0 flex-wrap items-center gap-3">

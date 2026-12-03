@@ -29,6 +29,7 @@ import { AddAccountForm } from "@/components/accounts/AddAccountForm";
 import { EditAccountForm } from "@/components/accounts/EditAccountForm";
 import { NetWorthBreakdownBar } from "@/components/net-worth/NetWorthBreakdownBar";
 import { useAccounts } from "@/hooks/useAccounts";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useAssets } from "@/hooks/useAssets";
 import { useCurrentNetWorth } from "@/hooks/useNetWorth";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
@@ -230,6 +231,7 @@ function AccountsPage() {
   const maskProps = useMaskProps();
   const [showForm, setShowForm] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
+  const { inHousehold } = useInHouseholdView();
   const { data: accounts, isLoading } = useAccounts();
   const { data: assets } = useAssets();
   const netWorth = useCurrentNetWorth();
@@ -290,6 +292,19 @@ function AccountsPage() {
       sumLinkedStockValueCents(investmentSection.accounts, stocksByAccount)
     : 0;
 
+  // Two cards in household view, four in a personal one. Cash and Investments split a person's
+  // OWN money into the two figures they think in; a joint ledger's question is what we hold
+  // together and what we owe together (mockup `02-hh-accounts`).
+  const statGridClass = inHousehold
+    ? "grid gap-grid-gap md:grid-cols-2"
+    : "grid gap-grid-gap md:grid-cols-2 xl:grid-cols-4";
+
+  // What the featured card's FIGURE is made of, so the caption and the money agree: the figure is
+  // the asset side (`positions[0].assets`), and a debt is counted by the Joint debts card.
+  const jointAccountCount = accounts
+    ? accounts.length - liabilityAccounts.length
+    : 0;
+
   const openAddForm = () => {
     setEditingAccount(null);
     setShowForm(true);
@@ -299,7 +314,9 @@ function AccountsPage() {
     <div>
       <PageHeader
         title={t("nav.accounts")}
-        subtitle={t("accounts.subtitle")}
+        subtitle={
+          inHousehold ? t("household.accountsSubtitle") : t("accounts.subtitle")
+        }
         actions={
           <>
             <Button
@@ -308,24 +325,35 @@ function AccountsPage() {
               render={<Link to="/wealth/net-worth" />}
               data-testid="view-net-worth-button"
             >
-              {t("accounts.viewNetWorth")}
+              {inHousehold
+                ? t("household.seeNetWorth")
+                : t("accounts.viewNetWorth")}
             </Button>
+            {/* In household view this is the PRIMARY action and the only way to add one, because
+              * the import route is hidden (FR-12) and nothing else on the surface creates a row. */}
             <Button
               size="sm"
-              variant="outline"
+              variant={inHousehold ? undefined : "outline"}
               onClick={openAddForm}
               data-testid="add-account-button"
             >
               <Plus aria-hidden="true" />
-              {t("accounts.addAccount")}
+              {inHousehold
+                ? t("household.addJointAccount")
+                : t("accounts.addAccount")}
             </Button>
-            <Button
-              size="sm"
-              render={<Link to="/import" />}
-              data-testid="accounts-import-button"
-            >
-              {t("wealth.v2.importStatement")}
-            </Button>
+            {/* FR-12/FR-44: a statement belongs to one person's account and loading it into a
+              * shared ledger would publish it to the other member. The route is guarded, so a CTA
+              * here would be a control that bounces — absent is better than refused. */}
+            {!inHousehold && (
+              <Button
+                size="sm"
+                render={<Link to="/import" />}
+                data-testid="accounts-import-button"
+              >
+                {t("wealth.v2.importStatement")}
+              </Button>
+            )}
           </>
         }
       />
@@ -348,7 +376,9 @@ function AccountsPage() {
               action={
                 <Button size="sm" onClick={openAddForm}>
                   <Plus aria-hidden="true" />
-                  {t("accounts.addAccount")}
+                  {inHousehold
+                    ? t("household.addJointAccount")
+                    : t("accounts.addAccount")}
                 </Button>
               }
             />
@@ -398,11 +428,15 @@ function AccountsPage() {
               ))}
             </div>
           ) : (
-            <div className="grid gap-grid-gap md:grid-cols-2 xl:grid-cols-4">
+            <div className={statGridClass}>
               <MetricTile
                 featured
                 icon={Landmark}
-                label={t("wealth.v2.accounts.haveLabel")}
+                label={
+                  inHousehold
+                    ? t("household.jointAccounts")
+                    : t("wealth.v2.accounts.haveLabel")
+                }
                 value={
                   <Money
                     cents={positions[0]?.assets ?? 0}
@@ -410,43 +444,57 @@ function AccountsPage() {
                     {...maskProps}
                   />
                 }
-                caption={t("wealth.v2.accounts.haveCaption")}
+                caption={
+                  inHousehold
+                    ? t("household.jointAccountsCaption", {
+                        count: jointAccountCount,
+                      })
+                    : t("wealth.v2.accounts.haveCaption")
+                }
                 data-testid="accounts-total"
               />
-              <MetricTile
-                icon={Wallet}
-                label={t("wealth.v2.accounts.cash")}
-                value={
-                  <Money
-                    cents={cashCents}
-                    locale={i18n.language}
-                    {...maskProps}
-                  />
-                }
-                caption={t("wealth.v2.accounts.accountCount", {
-                  count: cashSection?.accounts.length ?? 0,
-                })}
-                data-testid="accounts-cash-total"
-              />
-              <MetricTile
-                icon={ChartNoAxesColumn}
-                label={t("wealth.v2.accounts.investments")}
-                value={
-                  <Money
-                    cents={investmentsCents}
-                    locale={i18n.language}
-                    {...maskProps}
-                  />
-                }
-                caption={t("wealth.v2.accounts.accountCount", {
-                  count: investmentSection?.accounts.length ?? 0,
-                })}
-                data-testid="accounts-investments-total"
-              />
+              {!inHousehold && (
+                <MetricTile
+                  icon={Wallet}
+                  label={t("wealth.v2.accounts.cash")}
+                  value={
+                    <Money
+                      cents={cashCents}
+                      locale={i18n.language}
+                      {...maskProps}
+                    />
+                  }
+                  caption={t("wealth.v2.accounts.accountCount", {
+                    count: cashSection?.accounts.length ?? 0,
+                  })}
+                  data-testid="accounts-cash-total"
+                />
+              )}
+              {!inHousehold && (
+                <MetricTile
+                  icon={ChartNoAxesColumn}
+                  label={t("wealth.v2.accounts.investments")}
+                  value={
+                    <Money
+                      cents={investmentsCents}
+                      locale={i18n.language}
+                      {...maskProps}
+                    />
+                  }
+                  caption={t("wealth.v2.accounts.accountCount", {
+                    count: investmentSection?.accounts.length ?? 0,
+                  })}
+                  data-testid="accounts-investments-total"
+                />
+              )}
               {liabilityAccounts.length > 0 && (
                 <MetricTile
                   icon={CreditCard}
-                  label={t("wealth.v2.accounts.owed")}
+                  label={
+                    inHousehold
+                      ? t("household.jointDebts")
+                      : t("wealth.v2.accounts.owed")
+                  }
                   value={
                     <Money
                       cents={positions[0]?.debt ?? 0}
@@ -514,7 +562,11 @@ function AccountsPage() {
       <SlideOver
         open={showForm}
         onClose={() => setShowForm(false)}
-        title={t("accounts.addAccount")}
+        title={
+          inHousehold
+            ? t("household.addJointAccount")
+            : t("accounts.addAccount")
+        }
         description={t("accounts.addAccountDescription")}
         data-testid="account-slide-over"
       >

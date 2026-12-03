@@ -295,6 +295,17 @@ pub fn field_state_accepts(
         .is_none_or(|current| hlc > current.hlc.as_str()))
 }
 
+/// The install that made the most recent field change recorded for one row, read straight out of
+/// the packed map.
+///
+/// Here rather than in the caller because the packing and Story 13's frozen `{ntp64}-{install}`
+/// encoding are this module's facts (project-context rule 1: `db/` owns the stored form). HD-6's
+/// attribution is the one consumer: it resolves the install through the roster into a member, for
+/// display only.
+pub fn latest_install(packed_columns: &[u8]) -> Option<&str> {
+    packed::max_hlc(packed_columns).and_then(|hlc| hlc.split_once('-').map(|(_, install)| install))
+}
+
 /// Every column a row currently has state for, sorted by name. Story 22's reconcile walks this.
 // Story 22 is the first production caller.
 #[allow(dead_code)]

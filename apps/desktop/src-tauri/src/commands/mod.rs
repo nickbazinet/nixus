@@ -17,6 +17,7 @@ pub mod financial_health;
 pub mod home;
 pub mod household;
 pub mod household_admin;
+pub mod household_ledger;
 pub mod import;
 pub mod income;
 pub mod maintenance;

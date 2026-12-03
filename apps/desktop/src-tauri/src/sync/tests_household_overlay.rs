@@ -310,3 +310,135 @@ fn two_members_net_worth_for_one_day_converges_on_a_single_row() {
         .collect();
     assert_eq!(totals[0], totals[1], "the two members converged");
 }
+
+/// FR-13 / Story 36.11: both members edit the SAME transaction on two computers while one is
+/// offline, and the result is the existing field-level last-change-wins with NO dialog.
+///
+/// Three claims, and the first is the one a merge dialog would exist for:
+///
+/// 1. Edits to DIFFERENT fields of one row both survive. That is what "per field" means and it is
+///    deterministic whatever the stamps are — two fields never compete — so a lost update here
+///    would be a real defect rather than a coin toss.
+/// 2. Edits to the SAME field converge: both computers end on one value, and it is one of the two
+///    that were typed. Which one is AD-4's `(hlc, install)` order and nothing this test fixes;
+///    asserting a winner would be asserting the clock, not the merge.
+/// 3. Nothing is parked, pending or quarantined, and nothing asks the user anything. `sync_pending`
+///    and `sync_quarantine` are the only two places the engine can put a message it will not
+///    apply, so both being empty IS "no dialog" stated in terms the engine has.
+///
+/// "One member is offline" is modelled the way every other test in this file models the wire: the
+/// offline member's batches are held and delivered later. Being offline is exactly that — the
+/// writes happen, the segments are cut, and the exchange comes after.
+#[test]
+fn two_members_editing_one_transaction_merge_per_field_with_nothing_to_ask() {
+    use crate::db::capture_fixtures as fixtures;
+
+    let one = Member::in_a_household();
+    let two = Member::in_a_household();
+
+    // The row is created on one computer and replicated, so both are editing the SAME transaction
+    // rather than two rows that happen to look alike.
+    let expense_on_one = one.write(|tx| {
+        let group = fixtures::insert_budget_group(tx, "Food", 0)?;
+        let category = fixtures::insert_budget_category(tx, group, "Groceries")?;
+        tx.execute(
+            "INSERT INTO accounts (name, institution, account_type, balance_cents, currency) \
+             VALUES ('Joint Visa', 'Desjardins', 'credit_card', -10_000, 'CAD')",
+            [],
+        )?;
+        let account = tx.last_insert_rowid();
+
+        fixtures::insert_expense_row(tx, category, account, 12_884)
+    });
+
+    two.receive(&one.ship());
+    let expense_on_two: i64 = two
+        .conn()
+        .query_row("SELECT id FROM expenses", [], |row| row.get(0))
+        .expect("the transaction arrived on the other computer");
+
+    // --- Claim 1: different fields, nothing lost ---------------------------------------------
+    one.write(|tx| {
+        fixtures::rename_expense_merchant(tx, expense_on_one, "Costco Wholesale")?;
+        Ok(())
+    });
+    two.write(|tx| {
+        tx.execute(
+            "UPDATE expenses SET amount_cents = 9_900 WHERE id = ?1",
+            rusqlite::params![expense_on_two],
+        )?;
+        Ok(())
+    });
+
+    let from_one = one.ship();
+    let from_two = two.ship();
+    two.receive(&from_one);
+    one.receive(&from_two);
+
+    for member in [&one, &two] {
+        let (merchant, cents): (String, i64) = member
+            .conn()
+            .query_row("SELECT merchant, amount_cents FROM expenses", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("the merged row reads");
+        assert_eq!(
+            (merchant.as_str(), cents),
+            ("Costco Wholesale", 9_900),
+            "each member's field survived the other's write: the merge is per field, not per row"
+        );
+    }
+
+    // --- Claim 2: the same field, one value, no question -------------------------------------
+    one.write(|tx| {
+        fixtures::rename_expense_merchant(tx, expense_on_one, "Costco #456")?;
+        Ok(())
+    });
+    two.write(|tx| {
+        fixtures::rename_expense_merchant(tx, expense_on_two, "Costco Boisbriand")?;
+        Ok(())
+    });
+
+    let from_one = one.ship();
+    let from_two = two.ship();
+    two.receive(&from_one);
+    one.receive(&from_two);
+
+    let merchants: Vec<String> = [&one, &two]
+        .iter()
+        .map(|member| {
+            member
+                .conn()
+                .query_row("SELECT merchant FROM expenses", [], |row| row.get(0))
+                .expect("the merged row reads")
+        })
+        .collect();
+    assert_eq!(
+        merchants[0], merchants[1],
+        "the two computers converged on one merchant"
+    );
+    assert!(
+        ["Costco #456", "Costco Boisbriand"].contains(&merchants[0].as_str()),
+        "the surviving value is one of the two that were typed, not a merge of them: {}",
+        merchants[0]
+    );
+
+    // --- Claim 3: nothing was held back, so there is nothing to ask about --------------------
+    for member in [&one, &two] {
+        assert_eq!(
+            member.count("expenses", ""),
+            1,
+            "one transaction stayed one transaction"
+        );
+        assert_eq!(
+            member.count("sync_pending", ""),
+            0,
+            "no message is waiting on a row that never arrived"
+        );
+        assert_eq!(
+            member.count("sync_quarantine", ""),
+            0,
+            "no message was kept back for a human to resolve (FR-13: no merge dialogs)"
+        );
+    }
+}

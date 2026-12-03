@@ -49,6 +49,7 @@ import { Plus, Receipt, Search, Tag } from "lucide-react";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { InlineEditMoney } from "@/components/shared/InlineEdit";
 import { OptionalAccountSelect } from "@/components/shared/OptionalAccountSelect";
+import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { rampColor } from "@/components/spending-trends/insights-chart";
 import {
   useUpdateExpense,
@@ -705,6 +706,13 @@ export function ExpenseList({
                     </TableCell>
                     <TableCell className="font-bold" data-testid="expense-merchant">
                       {expense.merchant}
+                      {/* FR-14, in the one cell that is always present: a transaction's row is a
+                        * table row, so the cue is a caption under the merchant. */}
+                      <RowAttributionNote
+                        table="expenses"
+                        rowId={expense.id}
+                        block
+                      />
                     </TableCell>
                     {showCategory && (
                       <TableCell data-testid="expense-category">

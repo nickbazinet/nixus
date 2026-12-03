@@ -20,6 +20,7 @@ import {
 } from "@nixus/shared";
 import { InlineEditMoney } from "@/components/shared/InlineEdit";
 import { MetricInfoTooltip } from "@/components/financial-health/MetricInfoTooltip";
+import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { ShareAccountToggle } from "@/components/household/ShareItemToggles";
 import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
 import { StockRowDetail } from "@/components/assets/StockRowDetail";
@@ -212,6 +213,9 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
           <p className="text-caption text-ink-dim">
             {account.institution} · {typeLabel} · {account.currency}
             {updatedLabel && !isStale ? ` · ${updatedLabel}` : null}
+            {/* FR-14: in household view the row says WHO made the last change, beside the
+              * "when" the personal ledger already shows. Renders nothing anywhere else. */}
+            <RowAttributionNote table="accounts" rowId={account.id} />
           </p>
           {hasEarmarks && (
             <p

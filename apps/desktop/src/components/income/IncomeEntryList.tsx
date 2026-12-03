@@ -34,6 +34,7 @@ import { Trash2, Wallet } from "lucide-react";
 import { MoneyInput } from "@/components/shared/MoneyInput";
 import { InlineEditMoney } from "@/components/shared/InlineEdit";
 import { OptionalAccountSelect } from "@/components/shared/OptionalAccountSelect";
+import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import {
   useUpdateIncomeEntry,
   useDeleteIncomeEntry,
@@ -361,7 +362,14 @@ export function IncomeEntryList({ entries, isLoading = false, onAddEntry }: Inco
                 data-testid="income-entry-row"
               >
                 <TableCell dim>{formatShortDate(entry.date, i18n.language)}</TableCell>
-                <TableCell className="font-bold">{entry.source_name}</TableCell>
+                <TableCell className="font-bold">
+                  {entry.source_name}
+                  <RowAttributionNote
+                    table="income_entries"
+                    rowId={entry.id}
+                    block
+                  />
+                </TableCell>
                 <TableCell>
                   <Badge variant="brand">
                     {t(TYPE_LABEL_KEYS[entry.income_type] ?? TYPE_LABEL_KEYS.other)}

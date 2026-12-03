@@ -934,6 +934,17 @@ impl Roster {
         self.member_subs.get(install).map(String::as_str)
     }
 
+    /// The whole attribution map, for the ONE caller that has to write it down rather than ask a
+    /// question of it: `db::sync_roster` stores it so a surface can name a member offline.
+    ///
+    /// Still display-only, and still unforgeable in the only way that matters — it is EMPTY in
+    /// account scope by construction, because `SyncScope::roster_entry` records no `member_sub`
+    /// there and `normalized` drops any that arrive. The storing caller therefore needs no idea
+    /// of which scope it is in, which is HD-2's rule.
+    pub(in crate::sync) fn member_subs(&self) -> &BTreeMap<String, String> {
+        &self.member_subs
+    }
+
     pub fn body(&self) -> Vec<u8> {
         let list = self
             .installs
@@ -1169,6 +1180,15 @@ pub(crate) struct PollReport {
 impl PullCursor {
     pub fn knows(&self, install: &str) -> bool {
         self.installs.contains_key(install)
+    }
+
+    /// HD-6's attribution, as this cursor last read the roster object.
+    ///
+    /// Exposed so the manager can write it down (`db::sync_roster`): the roster is read here and
+    /// nowhere else, and a surface that renders "Updated 2 hours ago by Émilie" runs on another
+    /// thread with no network (NFR-3).
+    pub fn roster_members(&self) -> &BTreeMap<String, String> {
+        self.roster.member_subs()
     }
 
     /// Starts tracking an install at the seq it owes next, which is one past whatever the apply

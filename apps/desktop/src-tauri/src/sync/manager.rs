@@ -2332,6 +2332,13 @@ impl<H: SyncHost> SyncActor<H> {
             segment::poll_roster(&session.store, &mut self.pull, install, epoch, &mut report)
                 .await?;
 
+        // HD-6: write down who each computer belongs to, so a money surface can name a member
+        // offline (NFR-3) without the roster object. Scope-free by construction — the map is empty
+        // in account scope, and `record_roster_members` then writes nothing at all.
+        let members = self.pull.roster_members().clone();
+        self.host
+            .with_dataset(|conn| crate::db::sync_roster::record_roster_members(conn, &members))?;
+
         for remote in &installs {
             if !self.pull.knows(remote) {
                 // Resume from the apply path's durable watermark, so a relaunch does not re-fetch

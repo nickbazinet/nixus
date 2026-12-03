@@ -16,6 +16,7 @@ import {
   TableCell,
   TableRow,
 } from "@nixus/shared";
+import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { useDeleteIncomeSource } from "@/hooks/useIncome";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import type { IncomeSourceWithLastEntry } from "@/lib/types";
@@ -72,7 +73,14 @@ export function IncomeSourceRow({ source, yearTotalCents }: IncomeSourceRowProps
         aria-label={t("income.openSource", { name: source.name })}
         data-testid="income-source-row"
       >
-        <TableCell className="font-bold">{source.name}</TableCell>
+        <TableCell className="font-bold">
+          {source.name}
+          <RowAttributionNote
+            table="income_sources"
+            rowId={source.id}
+            block
+          />
+        </TableCell>
         <TableCell>
           <Badge variant="brand">{t(typeLabelKey)}</Badge>
         </TableCell>

@@ -10,6 +10,7 @@ import { AddExpenseForm } from "@/components/expenses/AddExpenseForm";
 import { useBudgetGroups } from "@/hooks/useBudget";
 import { useExpensesByMonth } from "@/hooks/useExpenses";
 import { useIncomeEntriesByMonth, useIncomeTotal } from "@/hooks/useIncome";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import { usePeriod } from "@/hooks/usePeriod";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 
@@ -24,6 +25,7 @@ export const Route = createFileRoute("/spending/transactions")({
 function TransactionsPage() {
   const { t, i18n } = useTranslation();
   const maskProps = useMaskProps();
+  const { inHousehold } = useInHouseholdView();
   const { year, month, label } = usePeriod();
   const { data: expenses } = useExpensesByMonth(year, month);
   const { data: incomeEntries } = useIncomeEntriesByMonth(year, month);
@@ -105,10 +107,14 @@ function TransactionsPage() {
                   {t("common.add")}
                 </Button>
               )}
-              <Button size="sm" render={<Link to="/import" />}>
-                <Sparkles aria-hidden="true" />
-                {t("dashboard.importStatement")}
-              </Button>
+              {/* FR-12: the import route is hidden in household view, so a CTA here would only
+                * bounce back to Today. */}
+              {!inHousehold && (
+                <Button size="sm" render={<Link to="/import" />}>
+                  <Sparkles aria-hidden="true" />
+                  {t("dashboard.importStatement")}
+                </Button>
+              )}
             </div>
           }
           onAddExpense={hasGroups ? () => setShowExpenseForm(true) : undefined}

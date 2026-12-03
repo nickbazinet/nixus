@@ -167,11 +167,27 @@ const DEPARTURE_KEYS = [
   "household.removeTitle",
 ] as const;
 
+/**
+ * Story 36.11's copy: the joint-ledger wording on Accounts and Budget, and FR-14's row cue.
+ */
+const LEDGER_KEYS = [
+  "household.accountsSubtitle",
+  "household.addJointAccount",
+  "household.budgetSubtitle",
+  "household.jointAccounts",
+  "household.jointAccountsCaption",
+  "household.jointDebts",
+  "household.seeNetWorth",
+  "household.updatedByMember",
+  "household.updatedByYou",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
   ...SETTINGS_KEYS,
   ...SHARING_KEYS,
   ...DEPARTURE_KEYS,
+  ...LEDGER_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {
@@ -209,6 +225,39 @@ describe("household shell i18n", () => {
       expect(locale["household.searchPlaceholder"]).not.toBe(
         locale["topbar.searchPlaceholder"],
       );
+    }
+  });
+
+  it("says what a household budget contains, in both locales (FR-24/FR-25)", () => {
+    // The subtitle is the one place the surface explains why a transaction nobody paid from a
+    // joint account is on it, so the "personal card" half is load-bearing in both locales.
+    expect(en["household.budgetSubtitle"]).toBe(
+      "Joint spending plus anything one of you added from a personal card.",
+    );
+    expect(fr["household.budgetSubtitle"]).toContain("carte personnelle");
+  });
+
+  it("attributes a change to a person and never to a device", () => {
+    // FR-14 replaces the "changed on another device" cue with a NAME, so both forms carry the
+    // age and the named one carries the name.
+    for (const locale of [en, fr]) {
+      expect(locale["household.updatedByMember"]).toContain("{{age}}");
+      expect(locale["household.updatedByMember"]).toContain("{{name}}");
+      expect(locale["household.updatedByYou"]).toContain("{{age}}");
+      expect(locale["household.updatedByYou"]).not.toContain("{{name}}");
+    }
+  });
+
+  it("calls the joint sections joint, in both locales", () => {
+    expect(en["household.jointAccounts"]).toBe("Joint accounts");
+    expect(en["household.jointDebts"]).toBe("Joint debts");
+    expect(en["household.addJointAccount"]).toBe("Add a joint account");
+    for (const key of [
+      "household.jointAccounts",
+      "household.jointDebts",
+      "household.addJointAccount",
+    ]) {
+      expect(fr[key]?.toLowerCase()).toContain("conjoint");
     }
   });
 

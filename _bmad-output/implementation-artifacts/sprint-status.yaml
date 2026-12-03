@@ -303,7 +303,7 @@ development_status:
   epic-35-retrospective: optional
 
   # Epic 36: Form a household and share a joint ledger
-  epic-36: in-progress
+  epic-36: done
   36-1-record-the-household-scope-change-and-provision: done
   36-2-household-wire-contract-and-error-envelope: done
   36-3-household-service-stack-and-who-am-i-in-a-househ: done
@@ -314,7 +314,7 @@ development_status:
   36-8-create-join-and-discover-a-household-on-the-desk: done
   36-9-switch-between-me-and-the-household: done
   36-10-household-settings-eligibility-create-invite-joi: done
-  36-11-existing-money-pages-work-as-the-joint-ledger: backlog
+  36-11-existing-money-pages-work-as-the-joint-ledger: done
   epic-36-retrospective: optional
 
   # Epic 37: Leave, remove, and plan lapse — safely

@@ -30,6 +30,7 @@ import {
 } from "@/lib/assetUtils";
 import { StockRowDetail } from "@/components/assets/StockRowDetail";
 import { ShareAssetToggle } from "@/components/household/ShareItemToggles";
+import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import type { PassiveAsset } from "@/lib/types";
@@ -245,6 +246,9 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
           ) : (
             <p className="text-caption text-ink-dim">{typeLabel}</p>
           )}
+          {/* FR-14. Its own line rather than inline: a holding's detail row already fills the
+            * metadata line, and an unattributed row adds no element at all. */}
+          <RowAttributionNote table="passive_assets" rowId={asset.id} block />
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {statusNode}
@@ -282,6 +286,9 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
           ) : (
             <p className="text-caption text-ink-dim">{typeLabel}</p>
           )}
+          {/* FR-14. Its own line rather than inline: a holding's detail row already fills the
+            * metadata line, and an unattributed row adds no element at all. */}
+          <RowAttributionNote table="passive_assets" rowId={asset.id} block />
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button

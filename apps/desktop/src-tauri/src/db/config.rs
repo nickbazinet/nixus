@@ -20,6 +20,10 @@ pub(crate) const LOCAL_ONLY_KEYS: &[&str] = &[
     "ai_configured",
     "ai_provider",
     "aws_region",
+    // HD-6's attribution, as this computer last saw the roster object (Story 36.11). A fact about
+    // which computer belongs to whom, re-derived on every poll from the roster the engine already
+    // reads, so a replicated copy would be a second authority on a question the roster answers.
+    crate::db::sync_roster::ROSTER_MEMBERS_KEY,
     crate::db::sync_wipe::WIPE_EPOCH_KEY,
     crate::db::sync_wipe::WIPE_PENDING_KEY,
     crate::db::sync_wipe::IMPORT_PENDING_KEY,

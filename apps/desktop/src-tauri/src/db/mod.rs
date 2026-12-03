@@ -44,6 +44,7 @@ pub mod sync_capture;
 pub mod sync_dedupe;
 pub mod sync_identity;
 pub mod sync_reconcile;
+pub mod sync_roster;
 pub mod sync_segment;
 pub mod sync_state;
 pub mod sync_wipe;

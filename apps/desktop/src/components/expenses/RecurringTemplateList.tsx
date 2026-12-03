@@ -62,6 +62,8 @@ import {
 import { EditRecurringTemplateForm } from "./EditRecurringTemplateForm";
 import { EditRecurringIncomeForm } from "@/components/income/EditRecurringIncomeForm";
 import { RecurringTransferForm } from "@/components/accounts/RecurringTransferForm";
+import { RowAttributionNote } from "@/components/household/RowAttributionNote";
+import { ATTRIBUTED_TABLES, type AttributedTable } from "@/hooks/useRowAttribution";
 
 interface RecurringTemplateListProps {
   expenseTemplates: RecurringExpenseTemplate[];
@@ -78,6 +80,18 @@ const ROW_ICONS = {
   income: Landmark,
   transfer: ArrowLeftRight,
 } as const;
+
+/**
+ * Which database table each kind's rows live in, for FR-14's attribution cue.
+ *
+ * Three tables rather than one, because one TABLE renders all three kinds: a single name here
+ * would attribute an income template's change to an expense template's row id.
+ */
+const RECURRING_TABLES: Record<RecurringRow["kind"], AttributedTable> = {
+  expense: ATTRIBUTED_TABLES.recurringExpenses,
+  income: ATTRIBUTED_TABLES.recurringIncome,
+  transfer: ATTRIBUTED_TABLES.recurringTransfers,
+};
 
 /** The table lives in a flush card, so its outer cells line up with the card's padding. */
 const CELL_INSET =
@@ -297,6 +311,13 @@ export function RecurringTemplateList({
                           {scheduleLabel(t, row.template, i18n.language)}
                         </span>
                       </div>
+                      {/* FR-14, after the schedule: the name and the schedule are what the row
+                        * is, and who last touched it is what it is now. */}
+                      <RowAttributionNote
+                        table={RECURRING_TABLES[row.kind]}
+                        rowId={row.template.id}
+                        block
+                      />
                     </div>
                   </div>
                 </TableCell>

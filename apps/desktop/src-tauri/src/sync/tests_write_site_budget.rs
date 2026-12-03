@@ -44,6 +44,11 @@ const SANCTIONED_PREFIXES: &[&str] = &[
     "db/sync_identity.rs",
     "db/sync_state.rs",
     "db/sync_blobs.rs",
+    // Story 36.11: HD-6's roster attribution, written by the sync actor on its own connection
+    // from the roster object it has just read. The key it writes is in `config::LOCAL_ONLY_KEYS`
+    // and outside HD-7's household allow-list, so it may not travel in either scope — capturing
+    // it would emit a message about a row that is excluded from the log.
+    "db/sync_roster.rs",
     "db/sync_segment.rs",
     // Story 20: the apply path's own SQL. It runs on the AD-11 apply connection, where the capture
     // hook is off BY DESIGN — a remote change must not be re-captured as a local one — so counting

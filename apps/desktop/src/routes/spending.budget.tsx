@@ -48,6 +48,7 @@ import { useBudgetSummary, useSpendingBreakdown } from "@/hooks/useDashboard";
 import { useExpensesByMonth, groupExpensesByCategory } from "@/hooks/useExpenses";
 import { useApplyRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useFormatCurrency } from "@/hooks/useFormatCurrency";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import type { BudgetCategoryStatus } from "@/lib/types";
 
 const GROUP_FILTERS = ["all", "over", "onTrack", "notStarted"] as const satisfies readonly GroupFilter[];
@@ -106,6 +107,7 @@ function findRebalance(statuses: BudgetCategoryStatus[]): Rebalance | null {
 
 function BudgetPage() {
   const { t } = useTranslation();
+  const { inHousehold } = useInHouseholdView();
   const formatCurrency = useFormatCurrency();
   const [showGroupForm, setShowGroupForm] = useState(false);
   const [showExpenseForm, setShowExpenseForm] = useState(false);
@@ -281,7 +283,11 @@ function BudgetPage() {
     <div>
       <PageHeader
         title={t("nav.budget")}
-        subtitle={t("surface.subtitle.budget")}
+        subtitle={
+          inHousehold
+            ? t("household.budgetSubtitle")
+            : t("surface.subtitle.budget")
+        }
         actions={
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -308,12 +314,19 @@ function BudgetPage() {
               {/* `render` rather than a nested anchor: Base UI's menu item owns
                * roving focus and typeahead, and an anchor child would take the
                * tab stop away from it. */}
-              <DropdownMenuItem
-                render={<Link to="/import" data-testid="import-statement-item" />}
-              >
-                <Sparkles aria-hidden="true" />
-                {t("dashboard.importStatement")}
-              </DropdownMenuItem>
+              {/* FR-44: statement import (file or pasted screenshot) is Bedrock-only and is
+                * hidden in household view for v1, so the menu keeps exactly the entries that
+                * create a transaction here — manual entry and the recurring backfill. */}
+              {!inHousehold && (
+                <DropdownMenuItem
+                  render={
+                    <Link to="/import" data-testid="import-statement-item" />
+                  }
+                >
+                  <Sparkles aria-hidden="true" />
+                  {t("dashboard.importStatement")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 onClick={() => openExpenseForm()}
                 data-testid="add-expense-manually-item"

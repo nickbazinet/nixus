@@ -138,5 +138,15 @@ export const queryKeys = {
     me: ["household", "me"] as const,
     /** The invitations THIS computer sent, from its own local record (36.10). */
     sentInvites: ["household", "sent-invites"] as const,
+    /**
+     * HD-6's row attribution for one money table (36.11). Per table, because the command answers
+     * a whole list in one read and a per-row key would be one IPC round trip per account.
+     *
+     * Under the `household` prefix even though it is a read of the OPEN dataset: the switcher's
+     * sweep keeps that prefix, and attribution is a fact about the household's roster. The
+     * `dataset:switched` invalidation of the kept roots is what re-reads it after a switch.
+     */
+    rowAttribution: (table: string) =>
+      ["household", "row-attribution", table] as const,
   },
 };

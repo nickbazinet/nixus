@@ -10,6 +10,7 @@ import {
   type HouseholdContext,
 } from "@/hooks/useHousehold";
 import { useUserAvatar } from "@/hooks/useProfile";
+import { useHouseholdPartnerName } from "@/hooks/useShareWithHousehold";
 import { deriveProfileSource } from "@/lib/profileSource";
 import { cn } from "@/lib/utils";
 
@@ -181,8 +182,17 @@ export function HouseholdSwitcher() {
  */
 export function HouseholdHeaderAvatars() {
   const switcher = useHouseholdSwitcher();
+  // The PARTNER, from the `household_me` roster — mockup `01-hh-today`'s cluster is two PEOPLE
+  // (`N + E`), not a person and a house. 36.9 drew the household's own monogram because no local
+  // command exposed the member list; 36.10's `household_me` does, so this closes that open item.
+  // The household name stays the fallback: a roster that has not arrived, a partner who has not
+  // accepted and a removed member all leave nobody to name, and a blank avatar would read as a
+  // loading state that never finishes.
+  const partnerName = useHouseholdPartnerName();
 
   if (!switcher.visible || switcher.context !== "household") return null;
+
+  const name = partnerName ?? switcher.householdName;
 
   return (
     // Negative margin so the two overlap, as the mockup's cluster does. Not a control: the
@@ -190,7 +200,7 @@ export function HouseholdHeaderAvatars() {
     // switcher already names the household on screen.
     <span
       className="-mr-2 flex items-center"
-      title={switcher.householdName}
+      title={name}
       data-testid="household-header-avatar"
     >
       <AccountAvatar
@@ -200,7 +210,7 @@ export function HouseholdHeaderAvatars() {
         alt=""
         imageTestId="household-header-avatar-image"
         placeholderTestId="household-header-avatar-monogram"
-        name={switcher.householdName}
+        name={name}
       />
     </span>
   );

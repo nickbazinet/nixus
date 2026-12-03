@@ -117,10 +117,13 @@ function IndexPage() {
         title={t("nav.today")}
         subtitle={t("surface.subtitle.today")}
         actions={
-          <Button render={<Link to="/import" />} data-testid="import-statement-btn">
-            <Sparkles data-icon="inline-start" aria-hidden="true" />
-            {t("dashboard.importStatement")}
-          </Button>
+          // FR-12: hidden rather than shown bouncing off the route guard in household view.
+          inHousehold ? undefined : (
+            <Button render={<Link to="/import" />} data-testid="import-statement-btn">
+              <Sparkles data-icon="inline-start" aria-hidden="true" />
+              {t("dashboard.importStatement")}
+            </Button>
+          )
         }
       />
 
@@ -237,9 +240,11 @@ function IndexPage() {
                 <EmptyState
                   title={t("dashboard.noExpenses")}
                   action={
-                    <Button render={<Link to="/import" />} data-testid="import-link">
-                      {t("dashboard.importStatement")}
-                    </Button>
+                    inHousehold ? undefined : (
+                      <Button render={<Link to="/import" />} data-testid="import-link">
+                        {t("dashboard.importStatement")}
+                      </Button>
+                    )
                   }
                 />
               </CardContent>
