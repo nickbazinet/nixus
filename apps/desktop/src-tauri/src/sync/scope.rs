@@ -1149,12 +1149,29 @@ mod tests {
 
         assert!(refusal("not_member").ended_membership());
 
-        for code in ["household_read_only", "premium_required", "rate_limited"] {
+        // Every OTHER code of the closed union, read off `household::client::ERROR_CODES` rather
+        // than restated. Two reasons, both load-bearing: the vocabulary lives in the wire mirror,
+        // so a code added there is covered here the day it is added (the three codes this started
+        // with were not); and AD-14's guard forbids any file under `sync/**` from spelling a
+        // tier-like token, which `premium_required` — the wire code, not a tier the gate reads —
+        // is. Naming the list is the fix, not an exemption for the guard.
+        let mut others = 0;
+        for code in crate::household::client::ERROR_CODES
+            .iter()
+            .copied()
+            .filter(|code| *code != "not_member")
+        {
             assert!(
                 !refusal(code).ended_membership(),
                 "{code} must not read as a departure"
             );
+            others += 1;
         }
+        assert_eq!(
+            others,
+            crate::household::client::ERROR_CODE_COUNT - 1,
+            "the union must be walked, or this proves nothing"
+        );
         assert!(
             !ScopeCredentialError::Household(CredentialsError::PrefixMismatch).ended_membership()
         );

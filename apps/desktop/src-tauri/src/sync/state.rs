@@ -170,6 +170,41 @@ pub fn remint_install_on(conn: &Connection) -> Result<InstallOutcome, AppError> 
     Ok(InstallOutcome::Relinked)
 }
 
+/// Empties every sync table of a dataset file that was just COPIED, which is AD-15's unlink
+/// expressed on a file (HD-10, Story 37.2's departure copy).
+///
+/// Here rather than beside its caller in `datasets.rs` for the same reason `remint_install_on` is:
+/// the decision is a SYNC rule — which tables describe this install's participation in a mailbox
+/// and therefore must not travel into a profile that no longer has one — and the statements are
+/// sync's own bookkeeping on a connection with no capture hook attached, exactly like the rest of
+/// this module. `sync_state` goes too, because deleting the row *is* the Unlinked state.
+///
+/// `sync_uuid` goes deliberately: the copy's rows keep their local ids, and a row that kept its
+/// household UUID would be re-adopted by the household's own history if this profile were ever
+/// linked to an account that still syncs that mailbox.
+///
+/// One `Immediate` transaction, so the copy either opens unlinked or is rolled back and re-made by
+/// the retry.
+pub fn unlink_on(conn: &Connection) -> Result<(), AppError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+
+    for table in unlinked_tables() {
+        tx.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+
+    tx.commit()?;
+
+    Ok(())
+}
+
+/// The tables [`unlink_on`] empties: every sync one a `danger_zone` wipe unlinks with, read off
+/// `WIPE_TABLES` rather than restated, so a migration that adds one gets it unlinked for free.
+pub(crate) fn unlinked_tables() -> impl Iterator<Item = &'static &'static str> {
+    crate::db::danger_zone::WIPE_TABLES
+        .iter()
+        .filter(|table| table.starts_with("sync_"))
+}
+
 fn ensure_install_outcome(
     conn: &Connection,
 ) -> Result<(sync_state::SyncState, InstallOutcome), AppError> {

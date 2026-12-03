@@ -759,37 +759,21 @@ const COPY_BUSY_BUDGET: std::time::Duration = std::time::Duration::from_secs(30)
 
 /// Clears the copy's sync tables, which is AD-15's unlink expressed on a file (HD-10).
 ///
-/// Every table of `danger_zone::WIPE_TABLES` whose name is a sync one, which is the same list a
-/// `danger_zone` wipe unlinks with and therefore cannot drift from it: `sync_state` (deleting the
-/// row IS the Unlinked state), `sync_log`, `sync_field_state`, `sync_applied_vector`,
-/// `sync_tombstone`, `sync_pending`, `sync_quarantine`, `sync_uuid` and `sync_image_blobs`.
+/// The table list and the statements are `sync::state::unlink_on`'s — the same placement
+/// `remint_copied_dataset` uses for the install identity, and the reason is the same: which tables
+/// describe this install's participation in a mailbox is a sync rule, and keeping the SQL in
+/// `sync/` keeps this conversion off the uncaptured-write ledger (AD-3) without claiming a write
+/// it does not make goes through `ActiveDataset::write`.
 ///
-/// `sync_uuid` goes too, deliberately: the copy's rows keep their local ids, and a row that kept
-/// its household UUID would be re-adopted by the household's own history if this profile were
-/// ever linked to an account that still syncs that mailbox.
-///
-/// Run on a connection of its own with no capture hook attached and in one transaction, so the
-/// copy either opens unlinked or is rolled back and re-made by the retry.
+/// Opened through the repository's own `open_configured` and closed again immediately, exactly
+/// like `remint_copied_dataset`: the caller is still inside `provision_dataset`, and leaving a
+/// handle open here would make the rollback that removes the directory fail on Windows.
 fn unlink_copied_dataset(db_path: &Path) -> Result<(), AppError> {
     let conn = crate::db::open_configured(db_path)?;
-    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
-
-    for table in sync_tables() {
-        tx.execute(&format!("DELETE FROM {table}"), [])?;
-    }
-
-    tx.commit()?;
+    let unlinked = crate::sync::state::unlink_on(&conn);
     drop(conn);
 
-    Ok(())
-}
-
-/// The sync tables, read off `WIPE_TABLES` rather than restated: a migration that adds one gets it
-/// unlinked here for free, and a test pins the derivation.
-fn sync_tables() -> impl Iterator<Item = &'static &'static str> {
-    crate::db::danger_zone::WIPE_TABLES
-        .iter()
-        .filter(|table| table.starts_with("sync_"))
+    unlinked
 }
 
 /// The private copy a household dataset was converted into, if this computer already made it.
@@ -3419,7 +3403,7 @@ mod tests {
             .expect("count");
         assert_eq!(groups, 1, "the shared history is what the copy is FOR");
 
-        for table in sync_tables() {
+        for table in crate::sync::state::unlinked_tables() {
             let rows: i64 = conn
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                     row.get(0)
@@ -3459,7 +3443,7 @@ mod tests {
     /// it cleared here without anybody remembering to.
     #[test]
     fn the_unlinked_tables_are_every_sync_table_a_wipe_unlinks() {
-        let derived: Vec<&str> = sync_tables().copied().collect();
+        let derived: Vec<&str> = crate::sync::state::unlinked_tables().copied().collect();
 
         assert!(derived.contains(&"sync_state"), "{derived:?}");
         assert!(derived.contains(&"sync_field_state"), "{derived:?}");
