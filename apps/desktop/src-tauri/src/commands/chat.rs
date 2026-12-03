@@ -17,6 +17,7 @@ use crate::db::audit as audit_db;
 use crate::db::budget as budget_db;
 use crate::db::chat as chat_db;
 use crate::db::expense as expense_db;
+use crate::db::household_ai as household_ai_db;
 use crate::db::maintenance as maintenance_db;
 use crate::db::{DbState, WriteTx};
 use crate::error::AppError;
@@ -100,6 +101,10 @@ fn build_history_turns(db_state: &State<DbState>, conv_id: i64) -> Result<Vec<Ai
 ///
 /// Keeps the lock here rather than pushing it into `ai::context`: the providers take a plain
 /// `&Connection`, which is what makes each one testable against a bare fixture database.
+///
+/// The connection is the OPEN dataset's and no other (AD-6): in household view that is the shared
+/// ledger plus the contribution cache it holds, and nothing here can reach the member's personal
+/// file (HD-11).
 fn build_context(db_state: &State<DbState>, agent_id: &str) -> Result<String, AppError> {
     let providers = agents::spec(agent_id)?.context;
 
@@ -115,6 +120,31 @@ fn build_context(db_state: &State<DbState>, agent_id: &str) -> Result<String, Ap
     };
 
     Ok(context::assemble(providers, conn, &clock))
+}
+
+/// The scope statement's facts, or `None` when the personal ledger is the open one (FR-43, FR-44).
+///
+/// "Am I in household view" is read off the open dataset's own classification
+/// (`ActiveDataset::scoped_registry`, HD-7's one value) rather than re-derived from the registry
+/// file, and the names come from the same connection the context does — so the prompt and the data
+/// under it can never describe two different ledgers.
+fn household_prompt_facts(
+    db_state: &State<DbState>,
+) -> Result<Option<chat_ai::HouseholdPrompt>, AppError> {
+    let active = db_state.0.lock().map_err(|e| AppError::Database {
+        message: e.to_string(),
+    })?;
+    if !active
+        .scoped_registry()
+        .is_some_and(|registry| registry.is_shared_ledger())
+    {
+        return Ok(None);
+    }
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+    Ok(Some(chat_ai::HouseholdPrompt {
+        member_names: household_ai_db::member_labels(conn),
+    }))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -187,7 +217,9 @@ pub async fn send_chat_message(
     let spec = agents::spec(&agent_id)?;
     let context = build_context(&db_state, &agent_id)?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let system_prompt = chat_ai::build_system_prompt(&agent_id, &today, &context)?;
+    let household = household_prompt_facts(&db_state)?;
+    let system_prompt =
+        chat_ai::build_system_prompt(&agent_id, &today, &context, household.as_ref())?;
 
     // Load conversation history (includes user message just inserted above)
     let history = build_history_turns(&db_state, conv_id)?;
@@ -2183,7 +2215,7 @@ mod tests {
 
     #[test]
     fn a_surface_agent_has_no_chat_prompt_to_build() {
-        match chat_ai::build_system_prompt("home-composer", "2026-11-07", "") {
+        match chat_ai::build_system_prompt("home-composer", "2026-11-07", "", None) {
             Err(AppError::Validation { message, field }) => {
                 assert_eq!(message, "agent 'home-composer' is not a chat agent");
                 assert_eq!(field.as_deref(), Some("agent_id"));

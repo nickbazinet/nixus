@@ -15,6 +15,7 @@ use tauri::{AppHandle, State};
 use tracing::debug;
 
 use crate::db::household::{self as db_household, CachedContribution};
+use crate::db::household_ai as db_household_ai;
 use crate::db::sync_roster::{self, RowAttribution};
 use crate::db::DbState;
 use crate::error::AppError;
@@ -127,9 +128,17 @@ pub async fn household_contributions_refresh(
         return household_contributions(app, state);
     };
 
-    let Some(member_subs) = live_member_subs().await else {
+    let Some(members) = live_members().await else {
         return household_contributions(app, state);
     };
+    let member_subs: Vec<String> = members.iter().map(|(sub, _)| sub.clone()).collect();
+    // Story 40.3 / FR-44: the only names the assistant may use. Recorded from the same `GET /me`
+    // answer the purge takes its member list from, because that is the one place a display name is
+    // known, and the household view has to be able to name a member offline.
+    let member_names: std::collections::BTreeMap<String, String> = members
+        .into_iter()
+        .filter(|(_, name)| !name.trim().is_empty())
+        .collect();
 
     let source =
         match crate::sync::household_host::brokered_projection_source(&app, &household_id).await {
@@ -151,8 +160,10 @@ pub async fn household_contributions_refresh(
     // `write_uncaptured` and not `write`, deliberately: the table is `LocalOnly` in both scopes so
     // there is nothing to capture, and a `grace` member's household dataset is read-only (HD-9)
     // yet must still cache what it is still allowed to read.
-    let stored = active
-        .write_uncaptured(|conn| contributions::store(conn, &answers, &member_subs, &fetched_at))?;
+    let stored = active.write_uncaptured(|conn| {
+        db_household_ai::record_member_names(conn, &member_names)?;
+        contributions::store(conn, &answers, &member_subs, &fetched_at)
+    })?;
     debug!(
         "the household contributions were refreshed ({} members, {} items, {} purged, {} unreadable)",
         stored.members, stored.items, stored.purged, stored.unreadable
@@ -207,19 +218,19 @@ fn active_member_sub(
 /// A `removed` member is not in the list, which is what makes their cached rows purgeable: HD-9's
 /// removal deletes their `members/<sub>/*` objects, so keeping their balances on screen would show
 /// a number nothing can ever update again.
-async fn live_member_subs() -> Option<Vec<String>> {
+async fn live_members() -> Option<Vec<(String, String)>> {
     let subject = crate::commands::household::signed_in_subject().await.ok()?;
     let me = crate::household::client::get_me(&subject).await.ok()?;
     let membership = me.membership?;
 
-    let subs: Vec<String> = membership
+    let members: Vec<(String, String)> = membership
         .members
         .into_iter()
         .filter(|member| member.status != "removed")
-        .map(|member| member.member_sub)
+        .map(|member| (member.member_sub, member.display_name))
         .collect();
 
-    (!subs.is_empty()).then_some(subs)
+    (!members.is_empty()).then_some(members)
 }
 
 #[cfg(test)]

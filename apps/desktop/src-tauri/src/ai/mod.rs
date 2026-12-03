@@ -10,6 +10,9 @@ pub mod hosted_bedrock;
 mod hosted_e2e;
 pub mod hosted_state;
 pub mod project_advice;
+/// Story 40.3's acceptance criteria: the assistant in household view.
+#[cfg(test)]
+mod tests_household;
 pub mod trends_insight;
 
 use async_openai::{config::OpenAIConfig, Client as OpenAIClient};

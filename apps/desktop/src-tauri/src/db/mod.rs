@@ -23,6 +23,7 @@ pub mod expense;
 pub mod financial_health;
 pub mod home_surface;
 pub mod household;
+pub mod household_ai;
 pub mod household_delivery;
 pub mod household_seed;
 pub mod income;

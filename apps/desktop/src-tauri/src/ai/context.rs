@@ -13,6 +13,8 @@ use crate::db::account as account_db;
 use crate::db::asset as asset_db;
 use crate::db::budget as budget_db;
 use crate::db::dashboard as dashboard_db;
+use crate::db::household as household_db;
+use crate::db::household_ai as household_ai_db;
 use crate::db::income as income_db;
 use crate::db::maintenance as maintenance_db;
 
@@ -46,6 +48,9 @@ const ACCOUNTS_CAP: usize = 50;
 const ASSETS_CAP: usize = 50;
 const INCOME_CAP: usize = 50;
 const VEHICLES_CAP: usize = 20;
+/// The shared-item sections' ceiling. A household is two members (`max_members`) and each shares a
+/// handful of items, so this is a bound on a defect rather than on normal use.
+const SHARED_CAP: usize = 50;
 
 fn truncation_note(cap: usize, total: usize) -> String {
     format!("  ... (showing first {cap} of {total}; the list may be incomplete)\n")
@@ -156,6 +161,7 @@ fn accounts(conn: &Connection) -> String {
     }
     note_truncation(&mut out, ACCOUNTS_CAP, accounts.len());
     out.push('\n');
+    out.push_str(&shared_contributions("account", "Shared accounts", conn));
     out
 }
 
@@ -172,6 +178,73 @@ fn assets(conn: &Connection) -> String {
         ));
     }
     note_truncation(&mut out, ASSETS_CAP, assets.len());
+    out.push('\n');
+    out.push_str(&shared_contributions("asset", "Shared assets", conn));
+    out.push_str(&shared_net_worth(conn));
+    out
+}
+
+/// The contribution cache's rows of one kind, labelled by the member who shares them (FR-18, HD-11).
+///
+/// Appended to the ledger's own section rather than given a provider of its own, which is what
+/// makes the household answer the SAME question with more rows instead of a second question: the
+/// cache is empty in every personal dataset (38.3 writes it only in household view), so a personal
+/// prompt is byte-identical to what it was.
+///
+/// Read through the connection the caller already holds — the OPEN dataset's — and through no path
+/// of its own: HD-11's "no tool opens another dataset" is a property of this signature.
+fn shared_contributions(kind: &str, heading: &str, conn: &Connection) -> String {
+    let Ok(items) = household_ai_db::labelled_contributions(conn) else {
+        return String::new();
+    };
+    let items: Vec<_> = items
+        .into_iter()
+        .filter(|row| row.item.kind == kind)
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+
+    let mut out =
+        format!("{heading} (shared with the household by a member, not editable here):\n");
+    for row in items.iter().take(SHARED_CAP) {
+        let amount = row.item.balance_cents.or(row.item.value_cents).unwrap_or(0);
+        out.push_str(&format!(
+            "  - [{}] {} ({}): {} cents (as of {})\n",
+            row.label, row.item.name, row.item.item_type, amount, row.item.as_of
+        ));
+    }
+    note_truncation(&mut out, SHARED_CAP, items.len());
+    out.push('\n');
+    out
+}
+
+/// What each member's shared items add to the household's net worth, by display name (FR-21/FR-22).
+///
+/// The arithmetic is `db::household::member_contributions`' (a liability subtracts, a stock holding
+/// inside a shared account is skipped), so the assistant's figure and the net worth page's cannot
+/// disagree.
+fn shared_net_worth(conn: &Connection) -> String {
+    let Ok(contributions) = household_db::member_contributions(conn) else {
+        return String::new();
+    };
+    if contributions.is_empty() {
+        return String::new();
+    }
+
+    let names = household_ai_db::member_names(conn);
+    let mut out = String::from("Household net worth contributed by each member's shared items:\n");
+    for contribution in contributions.iter().take(SHARED_CAP) {
+        let label = names
+            .get(&contribution.member_sub)
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| household_ai_db::UNNAMED_MEMBER_LABEL.to_string());
+        out.push_str(&format!(
+            "  - {}: {} cents\n",
+            label, contribution.net_cents
+        ));
+    }
     out.push('\n');
     out
 }

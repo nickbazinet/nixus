@@ -20,6 +20,10 @@ use crate::db::DbState;
 use crate::error::AppError;
 use crate::models::CreateIncomeEntryInput;
 
+/// What a household import is refused as, in the one spelling both halves use
+/// (`household_unsupported_operation`, `commands::household::unsupported_operation`).
+const STATEMENT_IMPORT: &str = "Importing a statement";
+
 const MAX_FILE_SIZE: u64 = 20 * 1024 * 1024; // 20MB
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
@@ -261,6 +265,12 @@ pub async fn import_cc_statement(
             message: "No statement files selected".to_string(),
         });
     }
+
+    // FR-16 / Story 40.3: a statement is one member's own bank document and the shared ledger is
+    // not where it belongs. The route is hidden and guarded in household view (36.9/36.11), but a
+    // hidden control is not a guarantee — this is the refusal that makes it one, and it is taken
+    // BEFORE the file is read or the provider is called so a household import spends no quota.
+    crate::commands::household::refuse_on_active_household(&app, STATEMENT_IMPORT)?;
 
     // Emit uploading stage
     let _ = app.emit(
@@ -556,9 +566,14 @@ fn normalize_date(raw: &str) -> Result<String, AppError> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn confirm_import(
+    app: AppHandle,
     state: State<DbState>,
     transactions: Vec<ConfirmTransaction>,
 ) -> Result<ConfirmResult, AppError> {
+    // The write half of the same refusal: a parse confirmed from a stale surface must not land in
+    // a household ledger either. `AppHandle` is injected by Tauri, so this costs the caller nothing.
+    crate::commands::household::refuse_on_active_household(&app, STATEMENT_IMPORT)?;
+
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -688,6 +703,46 @@ pub fn confirm_import(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// Story 40.3 / FR-16: a statement cannot be imported into a shared ledger. Both commands take
+    /// the refusal from `refuse_on_active_household`, so this pins the VALUE that guard answers
+    /// with for this operation plus the fact that both halves ask it.
+    #[test]
+    fn importing_a_statement_is_refused_on_a_household_dataset() {
+        let household = crate::models::DatasetKind::Household {
+            household_id: "7f3c2b10-5d6e-4a21-9c84-1b2d3e4f5a60".to_string(),
+        };
+
+        let error = crate::commands::household::refuse_on_household(&household, STATEMENT_IMPORT)
+            .expect_err("a household refuses a statement import");
+        assert!(
+            matches!(&error, AppError::Household { code, recoverable, .. }
+                if code == crate::commands::household::UNSUPPORTED_OPERATION_CODE && !*recoverable),
+            "got {error:?}"
+        );
+
+        for kind in [
+            crate::models::DatasetKind::Local,
+            crate::models::DatasetKind::CloudLinked,
+        ] {
+            assert!(
+                crate::commands::household::refuse_on_household(&kind, STATEMENT_IMPORT).is_ok(),
+                "a personal profile still imports statements"
+            );
+        }
+
+        let source = std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/commands/import.rs"),
+        )
+        .expect("this module's source reads");
+        // Built rather than written out, so this assertion does not match its own needle.
+        let needle = format!("refuse_on_active_household(&app, {})", "STATEMENT_IMPORT");
+        assert_eq!(
+            source.matches(&needle).count(),
+            2,
+            "both the parse and the confirm halves of the import take the guard"
+        );
+    }
 
     fn active_imports(root: &Path, id: &str) -> PathBuf {
         imports_dir(&datasets::dataset_dir_from_root(root, id))

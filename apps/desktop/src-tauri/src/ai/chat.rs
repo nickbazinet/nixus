@@ -20,16 +20,76 @@ pub struct ToolCallRequest {
     pub params: serde_json::Value,
 }
 
+/// What the model is told about WHICH ledger it is reading (Story 40.3, FR-43, FR-44, HD-11).
+///
+/// Carried as a value rather than a flag the prompt builders re-derive: the member list is a fact
+/// the open dataset already holds, and the one thing the prompt must never do is name a member by
+/// anything other than their display name — so the only names reachable from here ARE display
+/// names ([`crate::db::household_ai::member_labels`] filters the rest out).
+pub struct HouseholdPrompt {
+    /// Display names, already resolved. Never a `member_sub`.
+    pub member_names: Vec<String>,
+}
+
+/// The scope statement, prepended to whichever agent's prompt is being built.
+///
+/// Prepended and not appended: the first thing the model reads has to be which ledger this is,
+/// because every figure under it is a household one. It states the three things a household turn
+/// can get wrong — the ledger it is reading, what it can see of a member's own money, and that a
+/// member is named by display name only.
+pub fn household_prompt_section(facts: &HouseholdPrompt) -> String {
+    let mut out = String::from(
+        "SCOPE: the user is viewing their HOUSEHOLD, the ledger they share with the other \
+         member(s) — not their personal one. Every account, asset, budget and figure below is the \
+         household's.\n",
+    );
+
+    if facts.member_names.is_empty() {
+        out.push_str(
+            "Refer to the other member as \"the other member\": this computer does not know \
+             their name yet, and an identifier is never a name.\n",
+        );
+    } else {
+        out.push_str(&format!(
+            "Household members, by display name: {}. Refer to a member by their display name and \
+             by nothing else — never by an id, an email or a subject.\n",
+            facts.member_names.join(", ")
+        ));
+    }
+
+    out.push_str(
+        "Items marked as shared with the household belong to the member named beside them: say \
+         whose they are, and do not offer to change them here. You cannot see a member's personal \
+         ledger — only the household's data and what a member chose to share.\n\n",
+    );
+    out
+}
+
 /// Resolves an agent's system prompt through the registry.
 ///
 /// Both failure modes are errors rather than fallbacks, which is the point: the previous
 /// catch-all handed any unrecognized id the budget-helper prompt — and therefore budget context —
 /// under a conversation row labelled something else.
-pub fn build_system_prompt(agent_id: &str, today: &str, context: &str) -> Result<String, AppError> {
+///
+/// `household` is `Some` only in household view, which is why it is a parameter and not something
+/// a prompt builder reads: every chat agent speaks with the same scope statement, and a new agent
+/// cannot forget it.
+pub fn build_system_prompt(
+    agent_id: &str,
+    today: &str,
+    context: &str,
+    household: Option<&HouseholdPrompt>,
+) -> Result<String, AppError> {
     let spec = agents::spec(agent_id)?;
 
     match spec.prompt {
-        Some(render) => Ok(render(spec, today, context)),
+        Some(render) => {
+            let prompt = render(spec, today, context);
+            Ok(match household {
+                Some(facts) => format!("{}{prompt}", household_prompt_section(facts)),
+                None => prompt,
+            })
+        }
         None => Err(AppError::Validation {
             message: format!("agent '{}' is not a chat agent", spec.id),
             field: Some("agent_id".to_string()),
@@ -853,8 +913,13 @@ mod tests {
     }
 
     fn car_prompt() -> String {
-        build_system_prompt("car-maintenance", "2026-11-07", "Maintenance Tracking:\n")
-            .expect("car-maintenance is a chat agent")
+        build_system_prompt(
+            "car-maintenance",
+            "2026-11-07",
+            "Maintenance Tracking:\n",
+            None,
+        )
+        .expect("car-maintenance is a chat agent")
     }
 
     #[test]
@@ -964,8 +1029,13 @@ mod tests {
     }
 
     fn budget_prompt() -> String {
-        build_system_prompt("budget-helper", "2026-08-25", "Budget Groups:\n  - Needs\n")
-            .expect("budget-helper is a chat agent")
+        build_system_prompt(
+            "budget-helper",
+            "2026-08-25",
+            "Budget Groups:\n  - Needs\n",
+            None,
+        )
+        .expect("budget-helper is a chat agent")
     }
 
     /* The prompt contract for the category card. The model was already emitting
@@ -1181,8 +1251,9 @@ mod tests {
 
     #[test]
     fn budget_helper_prompt_advertises_no_category_id_parameter() {
-        let prompt = build_system_prompt("budget-helper", "2026-08-25", "Budget Categories:\n")
-            .expect("budget-helper is a chat agent");
+        let prompt =
+            build_system_prompt("budget-helper", "2026-08-25", "Budget Categories:\n", None)
+                .expect("budget-helper is a chat agent");
 
         assert!(!prompt.contains("category_id"));
         assert!(!prompt.contains("budget_category_id"));
