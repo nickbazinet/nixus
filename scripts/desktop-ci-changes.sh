@@ -8,8 +8,9 @@
 #
 #   frontend  desktop frontend / shared package / workspace manifests changed
 #   rust      anything the Rust crate builds from changed
-#   sync      the sync engine, the database layer or the dependency set changed: the
-#             surfaces the convergence simulator and the release latency gate measure
+#   sync      the sync engine, the household engine, the database layer or the dependency set
+#             changed: the surfaces the convergence simulator (personal AND household scope,
+#             HD-13) and the release latency gate measure
 #   deps      dependencies or build configuration changed: what the cross-arch macOS
 #             build exists to prove (bindgen generating the SQLite bindings)
 #
@@ -78,7 +79,7 @@ fi
 # The crate embeds the shared ISO dataset and its parity tests read the account contract,
 # so a change to either is a Rust change even though neither lives under the crate.
 if matches "$ci|$crate|^rust-toolchain\.toml$|^packages/shared/data/|^packages/shared/src/types/account(\.fixtures\.json|\.ts)$"; then rust=true; fi
-if matches "$ci|^rust-toolchain\.toml$|${crate}(src/(sync|db)/|migrations/|Cargo\.(toml|lock)$)"; then sync=true; fi
+if matches "$ci|^rust-toolchain\.toml$|${crate}(src/(sync|db|household)/|migrations/|Cargo\.(toml|lock)$)"; then sync=true; fi
 if matches "$ci|^rust-toolchain\.toml$|${crate}(Cargo\.(toml|lock)|build\.rs|tauri\.conf\.json)$|${crate}\.cargo/"; then deps=true; fi
 
 emit "$frontend" "$rust" "$sync" "$deps"

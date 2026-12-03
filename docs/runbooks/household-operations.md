@@ -882,7 +882,120 @@ never do by hand" exists: it makes this trail lie.
 
 ---
 
-## 9. Closing table
+## 9. Release gate checklist (Story 40.5, HD-13)
+
+Nothing in this section is optional and nothing in it may be weakened: HD-13 is
+the list of proofs that stand between a beta couple and somebody else's money.
+Work it top to bottom and record the run in the tables below — an unrecorded
+pass is not a pass.
+
+### 9.1 What CI already proves, on every change
+
+| Gate | Where it runs |
+|---|---|
+| Household-scope convergence simulator (2 members × 2 installs, incl. the 39.1 ingest and 39.4 snapshot cases) | `desktop-ci.yml` → `Verify` → "Rust tests" (`sync::sim::`), both platforms when `src/sync/`, `src/db/`, `src/household/`, the migrations or the dependencies moved |
+| Per-scope registry classification + `sync/**` scope source guard | `desktop-ci.yml` → `Verify` → "Rust tests" (`sync::registry`, `sync::scope`) |
+| Write-site ratchet (AD-3/AD-19) | `desktop-ci.yml` → `Verify` → "Write-site ratchet" |
+| Locale parity (EN/FR, incl. `household.*`) | `desktop-ci.yml` → `Frontend` → "Desktop frontend unit tests" (`src/locales/__tests__/`) |
+| Full Playwright suite: the household journeys, the accessibility specs (UX-DR25) and every surface spec | `desktop-ci.yml` → `Playwright` job (`pnpm --filter @nixus/desktop test:e2e`) |
+| Lifecycle tests (event-driven grace, regain, sweep removal, last-member archive) | `household-ci.yml` → `Verify` → "Unit and infrastructure contract tests" |
+| Closed error union + wire contract parity | `household-ci.yml` → "Shared contract tests" and the Rust parity test in `household/client.rs` |
+
+The Playwright job runs the **whole** suite by name, never a path-filtered
+subset: a filter is exactly how a household journey or an accessibility spec
+would be skipped by the change that breaks it.
+
+### 9.2 Isolation matrix run record (§4)
+
+The matrix is live-only — it needs the deployed broker and real logins, so it
+cannot be run from a workstation or from this checklist. Trigger it through
+`household-ci.yml` → job `deploy` → "Live household isolation matrix" and copy
+the result here. One row per release candidate; every case must read `pass`.
+
+| Date (UTC) | Stack / build | Non-member denied | H1 → H2 denied | Grace writes denied | Removed member denied ≤ 900 s | Identity-pool role denied `hh/*` | A → `members/B/*` denied | A → `inbox/B/*` denied | `owner` overwrite denied | Run URL |
+|---|---|---|---|---|---|---|---|---|---|---|
+|  |  |  |  |  |  |  |  |  |  |  |
+|  |  |  |  |  |  |  |  |  |  |  |
+|  |  |  |  |  |  |  |  |  |  |  |
+
+A skipped run (§4, "While the test accounts do not exist") is **not** a pass:
+record it as `skipped` with the reason, and the gate stays red.
+
+### 9.3 Production secrets and configuration, before any cohort
+
+Every item is asserted by `household-ci.yml` at deploy time, and every one of
+them is a human action in the console first:
+
+| Requirement | Where | Proof |
+|---|---|---|
+| `nixus-api/household` scope on the `nixus-api` resource server | Cognito console (§1.1) | deploy step "Assert the nixus-api resource server holds all four scopes" |
+| Invite-email HMAC key, `SecureString` | SSM `/nixus-household/invite-email-hmac-key` (§1.2) | deploy step "Assert the invite-email HMAC SecureString exists" |
+| GitHub OIDC deploy role + artifact bucket | `nixus-household-github-oidc` stack (§10 closing table) | `aws cloudformation describe-stacks` |
+| Custom-domain API mapping still free for `/v1/household` | shared domain (§1) | deploy step "Assert the shared domain still accepts API mappings" |
+
+Record the console changes in the release ticket. Never read a parameter with
+decryption to "check" it: existence is the only fact this gate needs.
+
+### 9.4 Internal cohort first
+
+Household is gated by the plan, so the cohort IS the entitlement: enable it by
+granting **Classic or Advance to internal accounts only**, and to nobody else.
+
+1. Confirm no external account carries a household-capable plan (billing
+   console / `nixus-billing` records). No code flag is used or needed — there is
+   none to forget to turn off.
+2. Grant Classic/Advance to the internal accounts taking part, one at a time,
+   and note each `sub` in the release ticket.
+3. Each internal couple creates a household and uses it normally for **one
+   week**. Do not invite the beta cohort during that week.
+
+### 9.5 One-week cost measurement (NFR-6)
+
+NFR-6's threshold is **< $0.05 per active household per month**. Measure it from
+Cost Explorer with read-only queries, at the end of the internal week — never
+from an estimate:
+
+```bash
+set -euo pipefail
+# Read-only. Replace the dates with the measured week.
+export AWS_PAGER=""
+aws ce get-cost-and-usage --region us-east-1 \
+  --time-period Start=2026-12-08,End=2026-12-15 \
+  --granularity DAILY --metrics UnblendedCost \
+  --group-by Type=DIMENSION,Key=SERVICE \
+  --filter '{"Dimensions":{"Key":"SERVICE","Values":[
+      "AWS Lambda","Amazon DynamoDB","Amazon Simple Storage Service",
+      "Amazon EventBridge","AWS Secrets Manager","AmazonCloudWatch"]}}'
+```
+
+Then:
+
+1. Subtract the same query over the week **before** the cohort was enabled —
+   that is the personal-sync baseline, and the difference is Household's.
+2. Divide by the number of active households in the week (households with at
+   least one member write; count them from the `EVENT#` history, §8.4, not from
+   a guess).
+3. Scale the week to a month (`× 30 / 7`).
+4. **Pass is strictly less than $0.05 per active household per month.** Record
+   the number below before the beta cohort is invited; a fail blocks the invite
+   and goes to the ledger as an open item, not into a rounded-down cell.
+
+| Week measured (UTC) | Household delta ($) | Active households | $/household/month | Threshold | Verdict |
+|---|---|---|---|---|---|
+|  |  |  |  | < $0.05 | |
+|  |  |  |  | < $0.05 | |
+
+### 9.6 Billing event live proof
+
+`nixus.billing` events drive grace and the regain path (§5). The unit and
+contract tests prove the handler; only production proves the **bus**. After the
+first internal lapse/renewal, record the EventBridge rule match and the
+resulting `household_grace_started` / `household_grace_ended` log events (§6)
+in the release ticket. Until that is recorded, treat lifecycle as unproven.
+
+---
+
+## 10. Closing table
 
 | Thing | Where |
 |---|---|
