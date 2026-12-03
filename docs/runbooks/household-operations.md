@@ -395,17 +395,123 @@ Effective permissions are the intersection, so a bug in one cannot widen access.
 Sessions last **900 seconds** (STS's minimum), which is the upper bound on how
 long a removed member keeps reading.
 
-### While the test accounts do not exist
+### The fixtures (`infra/household/seed-isolation-fixtures.py`)
 
-The script **skips with exit 0 and a loud reason**, so the pipeline is green and
-the gate is visibly not met. Nothing in this repository may create Cognito users
-or change the user pool, so wiring it is an owner action. Set these as
-**secrets** on the `production` environment (never variables — they are real
-credentials in the production pool):
+The matrix signs in as six **synthetic** users in three **pre-existing**
+households. It creates none of them: it forms no household, sends no invite,
+removes nobody and holds no table access at all, which is what makes it unable to
+manufacture the state it asserts about. The fixtures are created once, by the
+owner, from a workstation:
+
+```bash
+set -euo pipefail
+export AWS_PROFILE=... AWS_DEFAULT_REGION=us-east-1
+
+# Idempotent. Re-run it any time; it rotates no credential without the flag.
+./infra/household/seed-isolation-fixtures.py
+
+# Also generates one fresh password per user and pushes all twelve user secrets
+# to the `production` environment with `gh`. No password is ever printed, written
+# to disk, or passed as a command-line argument.
+./infra/household/seed-isolation-fixtures.py --set-github-secrets
+```
+
+The script's own docstring is the authoritative list of what it writes; the
+shape of it:
+
+| Fixture | What / why |
+|---|---|
+| `household-matrix-{a..f}@example.invalid` | six Cognito users in the production pool. `example.invalid` is RFC 2606-reserved, so no real mailbox can ever receive anything for a fixture; `email_verified` is set because the service resolves an invitee's address from verified claims only, and the password is **permanent** so there is no `NEW_PASSWORD_REQUIRED` challenge to branch on |
+| H1 `11111111-1111-4111-8111-111111111111` | A and B `active`, plus E's `removed` tombstone. Max members 2, so the tombstone really is occupying nothing |
+| H2 `22222222-2222-4222-8222-222222222222` | C `active`. A different household is the whole cross-household half of the matrix |
+| H3 `33333333-3333-4333-8333-333333333333` | F `grace`, `grace_ends_at` ten years out. H3 rather than H1, because the grace case probes keys under its own prefix |
+| `USER#<sub>/MEMBERSHIP` for A, B, C, F | the authoritative pointer. **Absent for E** — deleting it is what the removal transaction does, and its absence is what makes `/credentials` answer 403 `not_member` while H1's roster still shows E's tombstone. **Absent for D**, who is in no household at all |
+| `ENTITLEMENT` records for A, B, C | `capabilities: ["household_net_worth"]` in the billing table, read through the canonical path (billing AD-4, HD-4). An `active` member with no capability is refused `premium_required` |
+| `ENTITLEMENT` record for F | `capabilities: []`. **Deliberate**: F is in grace *because* the capability is gone. A `grace` member who still held it would be restored to `active` by the first daily sweep, and the matrix's `access == read_only` claim would start failing hours after seeding, looking exactly like an isolation regression |
+| `hh/<hid>/owner` × 3 | byte-identical to what the broker writes at create time (`household:<hid>`), create-only. The sync engine refuses a prefix whose pin does not match its scope (HD-2), and "a member cannot overwrite the owner pin" needs an object that is really there — a denial on a key nobody ever wrote proves nothing |
+
+**The daily sweep must change none of it, and the values above are chosen so it
+cannot** (see 5): A, B and C are `active` with the capability present
+(`unchanged`); F is `grace` with the capability absent and a deadline far in the
+future (`unchanged`); E's tombstone carries `objects_cleaned` and therefore **no**
+`lifecycle_status`, so it is not in the discovery index at all and is never
+re-processed. Every item carries `synthetic_for: household-isolation-matrix`, and
+`--teardown` refuses to delete anything that does not.
+
+To remove the fixtures:
+
+```bash
+set -euo pipefail
+export AWS_PROFILE=... AWS_DEFAULT_REGION=us-east-1
+
+# Deletes the six users, the marked table items, the three hh/ prefixes.
+./infra/household/seed-isolation-fixtures.py --teardown
+
+# Then the secrets, and last the app client (which the script will not touch).
+for n in POOL_CLIENT_ID USER_{A,B,C,D,E,F}_{USERNAME,PASSWORD}; do
+  gh secret delete "NIXUS_HOUSEHOLD_TEST_${n}" --env production --repo nickbazinet/nixus || true
+done
+aws cognito-idp delete-user-pool-client --user-pool-id "${USER_POOL_ID}" \
+  --client-id "${MATRIX_CLIENT_ID}" --region us-east-1
+```
+
+### The app client, and why it needs the OAuth code flow
+
+Every route of the household API sits behind a Cognito authorizer whose
+`AuthorizationScopes` is `nixus-api/household`, so API Gateway validates the
+bearer as an **access token** and compares its `scope` claim. **Cognito only puts
+resource-server scopes into an access token issued by `/oauth2/token`**: an
+`InitiateAuth` (`USER_PASSWORD_AUTH`) access token carries
+`scope: "aws.cognito.signin.user.admin"` and nothing else, so every call would
+answer 401 and not one claim in the matrix could be proven. That was measured
+against this pool, not assumed.
+
+So `sign_in` drives the same flow the desktop drives — `/oauth2/authorize`, the
+managed-login form post, then the authorization-code exchange — and the app
+client is created accordingly. One client, used by nothing else:
+
+```bash
+set -euo pipefail
+: "${USER_POOL_ID:?}"
+
+aws cognito-idp create-user-pool-client \
+  --user-pool-id "${USER_POOL_ID}" \
+  --client-name nixus-household-isolation-matrix \
+  --no-generate-secret \
+  --explicit-auth-flows ALLOW_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH \
+  --supported-identity-providers COGNITO \
+  --allowed-o-auth-flows code \
+  --allowed-o-auth-scopes openid email 'nixus-api/household' \
+  --allowed-o-auth-flows-user-pool-client \
+  --callback-urls 'http://localhost:52848/matrix-callback' \
+  --prevent-user-existence-errors ENABLED \
+  --enable-token-revocation \
+  --region us-east-1
+
+# The pool's domains are managed login (version 2), where a client with no
+# branding resource serves "Login pages unavailable. Please contact an
+# administrator." instead of a sign-in form. Per-client, so this affects nothing
+# that `nixus-desktop` or `nixus-account-web` serves.
+aws cognito-idp create-managed-login-branding \
+  --user-pool-id "${USER_POOL_ID}" \
+  --client-id "${MATRIX_CLIENT_ID}" \
+  --use-cognito-provided-values --region us-east-1
+```
+
+The callback URL is required by Cognito for the `code` flow but **nothing ever
+listens on it**: the matrix reads the authorization code out of the 302's
+`Location` header. A **pre-token-generation trigger is not an option** and none
+exists — it would mean this gate's tokens were shaped by a Lambda rather than by
+the pool every real user signs in through.
+
+### The `production` environment secrets
+
+Set as **secrets**, never variables — they are real credentials in the
+production pool:
 
 | Secret | What it is |
 |---|---|
-| `NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID` | app client allowing `USER_PASSWORD_AUTH` and the `nixus-api/household` scope |
+| `NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID` | the `nixus-household-isolation-matrix` app client above — the OAuth `code` flow with the `nixus-api/household` scope |
 | `NIXUS_HOUSEHOLD_TEST_USER_A_USERNAME` / `..._A_PASSWORD` | member of household H1 |
 | `NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME` / `..._B_PASSWORD` | the other member of H1 |
 | `NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME` / `..._C_PASSWORD` | member of a different household, H2 |
@@ -421,10 +527,10 @@ or the session policy has changed.
 
 The three households and the memberships are **pre-existing fixtures**: the
 script forms no household, sends no invite, removes nobody and sets nobody's
-status — a `grace` status is the lifecycle Lambda's to write (5) and the matrix
-holds no table access at all. So a run cannot
-change membership. It writes only run-tagged keys inside each household's own
-prefix.
+status, and holds no table access at all. So a run cannot change membership. It
+writes only run-tagged keys inside each household's own prefix. The fixtures are
+created once by `infra/household/seed-isolation-fixtures.py` — see above — which
+is a workstation script and is granted to no CI role.
 
 Epic 37's grace case (`grace_member_is_read_only`, read-only access, FR-41) is
 Story 37.5's and is named in `EPIC_37_PLACEHOLDERS` at the script's foot;
@@ -442,6 +548,10 @@ aws cloudformation describe-stacks --stack-name nixus-household \
   --output text
 ```
 
+- **Every claim fails with a 401, or `GET /me` answers 401.** The app client lost
+  its `nixus-api/household` allowed scope, or its managed-login branding, or the
+  `code` flow. A `USER_PASSWORD_AUTH` token cannot authorize this API at all —
+  see "The app client" above.
 - **Every claim fails with `AccessDenied`, including the ones that should pass.**
   The broker's identity-based grant and the member role's real name have drifted
   apart: the grant matches `nixus-household-HouseholdMemberRole-*` by pattern,

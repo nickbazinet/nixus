@@ -14,8 +14,8 @@ no credentials for it by design, and the only credentials used here are minted
 by the deployed broker itself from a real user's access token.
 
 Required environment (all of them, or the run skips):
-  NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID    app client allowing USER_PASSWORD_AUTH
-                                         with the nixus-api/household scope
+  NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID    app client allowing the OAuth `code`
+                                         flow with the nixus-api/household scope
   NIXUS_HOUSEHOLD_TEST_USER_A_USERNAME   / ..._A_PASSWORD   member of H1
   NIXUS_HOUSEHOLD_TEST_USER_B_USERNAME   / ..._B_PASSWORD   member of H1
   NIXUS_HOUSEHOLD_TEST_USER_C_USERNAME   / ..._C_PASSWORD   member of H2
@@ -37,15 +37,36 @@ callables built from `Principal`s, so the removed-member case (FR-42: denied
 after credential expiry, <= 900 s) and the grace-member case (FR-41: read-only
 for a week) are each one new entry plus one more test user - see
 `removed_member_denied_after_900s` and `grace_member_is_read_only`.
+
+WHY THE HOSTED-UI CODE FLOW AND NOT `USER_PASSWORD_AUTH`
+--------------------------------------------------------
+Every route of this API is behind a Cognito authorizer whose
+`AuthorizationScopes` is `nixus-api/household` (apps/api-household/template.yaml),
+so API Gateway validates the bearer as an ACCESS token and compares its `scope`
+claim. Cognito only ever puts resource-server scopes into an access token issued
+by the `/oauth2/token` endpoint: an `InitiateAuth` access token carries
+`scope: "aws.cognito.signin.user.admin"` and nothing else, so every call would
+answer 401 and no claim in this file could be proven. That was measured against
+the production pool, not assumed.
+
+So `sign_in` drives the SAME flow the desktop drives (apps/desktop's
+`build_authorize_url` + `/oauth2/token`): `/oauth2/authorize`, the managed-login
+form post, then the authorization-code exchange. It is still one user's own
+password and one real sign-in per label; nothing long-lived is held anywhere, no
+pre-token-generation trigger exists, and the stack is unchanged. The redirect URI
+is never listened on - only the `Location` header's `code` is read.
 """
 
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -59,6 +80,20 @@ SYNC_STACK = "nixus-sync"
 API_BASE = os.environ.get(
     "NIXUS_HOUSEHOLD_API_BASE", "https://api.nixusapp.com/v1/household"
 )
+
+# The pool's hosted-UI (managed login) origin, which is where the only tokens
+# carrying a resource-server scope come from. Same constant as the desktop's
+# COGNITO_HOSTED_UI_BASE_URL, and overridable for the same reason API_BASE is.
+HOSTED_UI_BASE = os.environ.get(
+    "NIXUS_HOUSEHOLD_HOSTED_UI_BASE", "https://auth.nixusapp.com"
+)
+# A redirect URI nothing ever listens on: the flow reads the `code` out of the
+# 302's Location header. It still has to be on the app client's callback list,
+# because Cognito refuses an authorize request naming one that is not.
+MATRIX_REDIRECT_URI = "http://localhost:52848/matrix-callback"
+# The scope set the authorizer requires, plus the two the identity-pool half of
+# the matrix needs: `openid` is what makes Cognito mint an ID token at all.
+MATRIX_SCOPES = "openid email nixus-api/household"
 
 # Every label this matrix signs in. A label with no household is still required:
 # "a non-member is denied" is the claim that cannot be proven by any member. `E`
@@ -104,15 +139,136 @@ def denied(error: ClientError) -> bool:
     return status == 403 or code in ("AccessDenied", "AccessDeniedException")
 
 
-def sign_in(client_id: str, username: str, password: str) -> str:
-    """The ACCESS token: the household API authorizes on its scope, not on identity."""
-    idp = boto3.client("cognito-idp", region_name=REGION)
-    response = idp.initiate_auth(
-        ClientId=client_id,
-        AuthFlow="USER_PASSWORD_AUTH",
-        AuthParameters={"USERNAME": username, "PASSWORD": password},
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Every hop is followed BY HAND, so the `code` in a Location is readable.
+
+    `urllib`'s own handler would chase the 302 to `MATRIX_REDIRECT_URI`, where
+    nothing is listening, and the authorization code would be lost in the
+    connection error rather than returned.
+    """
+
+    def redirect_request(self, *args, **kwargs):  # type: ignore[override]
+        return None
+
+
+def _fetch(opener, url: str, form: dict[str, str] | None = None):
+    """One request, returning (status, headers, body) for a 3xx or a 4xx alike."""
+    data = urllib.parse.urlencode(form).encode("utf-8") if form else None
+    headers = {"User-Agent": "nixus-household-isolation-matrix"}
+    if data is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    request = urllib.request.Request(url, data=data, headers=headers)
+    try:
+        response = opener.open(request, timeout=30)
+        return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
+
+
+def _follow(opener, url: str, limit: int = 8):
+    """Hops until a response has no Location, or until one carries `code=`."""
+    for _ in range(limit):
+        status, headers, body = _fetch(opener, url)
+        location = headers.get("Location")
+        if location is None:
+            return status, url, body
+        url = urllib.parse.urljoin(url, location)
+        if "code=" in urllib.parse.urlparse(url).query:
+            return status, url, body
+    raise SystemExit("the hosted-UI sign-in redirected more times than expected")
+
+
+@dataclass
+class Tokens:
+    """One sign-in's tokens. BOTH are needed, for two different proofs.
+
+    `access` authorizes the household API (its `scope` claim is what the
+    authorizer compares). `id` is the identity-pool login, which is how the
+    "a personal credential cannot reach hh/" claim gets a personal credential.
+    """
+
+    access: str
+    id: str
+
+
+def sign_in(client_id: str, username: str, password: str) -> Tokens:
+    """A real sign-in through the hosted UI, for a real SCOPED access token.
+
+    See the module docstring for why this cannot be `InitiateAuth`. The three
+    steps are the OAuth ones and nothing else: authorize, post the form the
+    managed-login page serves, exchange the code. Neither the password nor a
+    token is ever printed.
+    """
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        _NoRedirect, urllib.request.HTTPCookieProcessor(jar)
     )
-    return response["AuthenticationResult"]["AccessToken"]
+
+    authorize = f"{HOSTED_UI_BASE}/oauth2/authorize?" + urllib.parse.urlencode(
+        {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": MATRIX_REDIRECT_URI,
+            "scope": MATRIX_SCOPES,
+            "state": "isolation-matrix",
+        }
+    )
+    status, login_url, body = _follow(opener, authorize)
+    page = body.decode("utf-8", "replace")
+    form = re.search(r'<form[^>]*action="([^"]*)"', page)
+    csrf = re.search(r'name="csrf" value="([^"]*)"', page)
+    if status != 200 or form is None or csrf is None:
+        # The page exists but carries no form: a client with no managed-login
+        # branding answers "Login pages unavailable" exactly like this.
+        raise SystemExit(
+            f"the hosted UI served no sign-in form (HTTP {status}); the app client "
+            "needs the OAuth code flow, a callback URL and managed-login branding "
+            "- see docs/runbooks/household-operations.md section 4."
+        )
+
+    status, headers, _ = _fetch(
+        opener,
+        urllib.parse.urljoin(login_url, form.group(1).replace("&amp;", "&")),
+        {
+            "csrf": csrf.group(1),
+            "username": username,
+            "password": password,
+            "cognitoAsfData": "",
+        },
+    )
+    location = headers.get("Location")
+    if location is None:
+        raise SystemExit(
+            f"the hosted UI refused the sign-in (HTTP {status}); the credential is "
+            "wrong or the user is not confirmed. No value is echoed here."
+        )
+    target = urllib.parse.urljoin(login_url, location)
+    if "code=" not in urllib.parse.urlparse(target).query:
+        _, target, _ = _follow(opener, target)
+
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(target).query).get("code")
+    if not code:
+        raise SystemExit("the hosted UI returned no authorization code")
+
+    status, _, body = _fetch(
+        opener,
+        f"{HOSTED_UI_BASE}/oauth2/token",
+        {
+            "grant_type": "authorization_code",
+            "client_id": client_id,
+            "code": code[0],
+            "redirect_uri": MATRIX_REDIRECT_URI,
+        },
+    )
+    if status != 200:
+        raise SystemExit(f"the authorization-code exchange answered HTTP {status}")
+    payload = json.loads(body)
+    if "access_token" not in payload or "id_token" not in payload:
+        raise SystemExit(
+            "the token response carried no access_token or no id_token; the app "
+            "client's allowed scopes must include openid and nixus-api/household."
+        )
+    return Tokens(access=payload["access_token"], id=payload["id_token"])
 
 
 def call_api(path: str, token: str, method: str = "POST") -> tuple[int, dict]:
@@ -144,6 +300,8 @@ class Principal:
     token: str
     status: int
     body: dict
+    """The ID token of the SAME sign-in, held for the identity-pool claim."""
+    id_token: str = ""
 
     @property
     def refused_code(self) -> str | None:
@@ -198,13 +356,14 @@ def main() -> int:
     if missing:
         print("SKIP live household isolation matrix: " + ", ".join(missing) + " not set.")
         print(
-            "No household test accounts exist yet, and no story may create Cognito "
-            "users or change the user pool or app client. The same claims are proven "
-            "offline and structurally by apps/api-household's template and "
-            "IAM-isolation tests (the role's trust policy, its PrincipalTag "
-            "conditions, and the session policy builder) and by "
-            "src/handlers/credentials.test.ts. Configure the variables above and "
-            "this becomes a real end-to-end gate with no code change."
+            "The fixtures are created by infra/household/seed-isolation-fixtures.py "
+            "--set-github-secrets, which is the only thing that may mint these "
+            "accounts. Until they exist the same claims are proven offline and "
+            "structurally by apps/api-household's template and IAM-isolation tests "
+            "(the role's trust policy, its PrincipalTag conditions, and the session "
+            "policy builder) and by src/handlers/credentials.test.ts. Configure the "
+            "variables above and this becomes a real end-to-end gate with no code "
+            "change."
         )
         print("RELEASE-BLOCKING: see docs/runbooks/household-operations.md section 4.")
         return 0
@@ -240,13 +399,15 @@ def main() -> int:
 
     principals: dict[str, Principal] = {}
     for label in LABELS:
-        token = sign_in(
+        tokens = sign_in(
             client_id,
             os.environ[f"NIXUS_HOUSEHOLD_TEST_USER_{label}_USERNAME"],
             os.environ[f"NIXUS_HOUSEHOLD_TEST_USER_{label}_PASSWORD"],
         )
-        status, payload = call_api("/credentials", token)
-        principals[label] = Principal(label, token, status, payload)
+        status, payload = call_api("/credentials", tokens.access)
+        principals[label] = Principal(
+            label, tokens.access, status, payload, tokens.id
+        )
         print(
             f"  {label}: credentials -> {status} "
             f"access={payload.get('access')} prefix={payload.get('prefix')}"
@@ -470,28 +631,18 @@ def personal_session(identity_pool: str, user_pool_id: str, principal: Principal
     Returns None when no ID token can be obtained, which is reported as a failed
     claim rather than silently skipped: "the personal role cannot reach hh/" is
     one of the matrix's required proofs.
+
+    The ID token is the one the principal's OWN sign-in already produced, rather
+    than a second sign-in: two sign-ins would be two chances for the hosted-UI
+    flow to be the thing that failed, in a claim that is about IAM.
     """
-    if not user_pool_id:
+    if not user_pool_id or not principal.id_token:
         return None
-    idp = boto3.client("cognito-idp", region_name=REGION)
     try:
-        response = idp.initiate_auth(
-            ClientId=os.environ["NIXUS_HOUSEHOLD_TEST_POOL_CLIENT_ID"],
-            AuthFlow="USER_PASSWORD_AUTH",
-            AuthParameters={
-                "USERNAME": os.environ[
-                    f"NIXUS_HOUSEHOLD_TEST_USER_{principal.label}_USERNAME"
-                ],
-                "PASSWORD": os.environ[
-                    f"NIXUS_HOUSEHOLD_TEST_USER_{principal.label}_PASSWORD"
-                ],
-            },
-        )
-        id_token = response["AuthenticationResult"].get("IdToken")
-        if not id_token:
-            return None
         cognito = boto3.client("cognito-identity", region_name=REGION)
-        logins = {f"cognito-idp.{REGION}.amazonaws.com/{user_pool_id}": id_token}
+        logins = {
+            f"cognito-idp.{REGION}.amazonaws.com/{user_pool_id}": principal.id_token
+        }
         identity_id = cognito.get_id(IdentityPoolId=identity_pool, Logins=logins)[
             "IdentityId"
         ]
