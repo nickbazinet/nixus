@@ -154,5 +154,12 @@ export const queryKeys = {
      * household's own objects rather than the open dataset's rows.
      */
     contributions: ["household", "contributions"] as const,
+    /**
+     * Story 38.5's cached glance on PERSONAL Today. Under the `household` prefix like the rest:
+     * it is a fact about the household rather than a reading of the ledger on screen, so the
+     * switcher's sweep keeps it and re-reads it after a swap — which is the swap that just wrote
+     * it.
+     */
+    summary: ["household", "summary"] as const,
   },
 };

@@ -250,6 +250,55 @@ const NET_WORTH_KEYS = [
   "household.netWorthToday",
 ] as const;
 
+/**
+ * Story 38.5's copy: the household glance on a member's PERSONAL Today (FR-37, UX-DR14, mockup
+ * `07-p-today`). `summaryAsOf` is a SECOND "as of" beside 38.3's `sharedAsOf` on purpose: that
+ * one dates a partner's published item by its age, this one dates the whole cached card by the
+ * clock time it was taken at.
+ */
+const SUMMARY_KEYS = [
+  "household.summaryAsOf",
+  "household.summaryBudgetLeft",
+  "household.summaryChangedSince",
+  "household.summaryNetWorth",
+  "household.summaryNeverOpened",
+  "household.summaryOpen",
+] as const;
+
+/**
+ * Story 39.2: "Add to household budget" — the row action, the dialog of mockup
+ * `09-p-transactions` (summary, picker, the three facts, the offline note), the
+ * `In household budget` chip and the two-way prompt for deleting an assigned original.
+ */
+const ASSIGN_KEYS = [
+  "household.assignAction",
+  "household.assignAdded",
+  "household.assignCategoryLabel",
+  "household.assignConfirm",
+  "household.assignFactLinkedBody",
+  "household.assignFactLinkedTitle",
+  "household.assignFactNoAccountBody",
+  "household.assignFactNoAccountTitle",
+  "household.assignFactSeenBody",
+  "household.assignFactSeenFallbackName",
+  "household.assignFactSeenTitle",
+  "household.assignFailed",
+  "household.assignManyMerchants",
+  "household.assignNoCategories",
+  "household.assignOfflineNote",
+  "household.assignRemoveAction",
+  "household.assignRemoved",
+  "household.assignSameName",
+  "household.assignSubtitle",
+  "household.assignTitle",
+  "household.deleteAssignedBody",
+  "household.deleteAssignedBoth",
+  "household.deleteAssignedKeep",
+  "household.deleteAssignedTitle",
+  "household.inBudgetChip",
+  "household.inBudgetChipWithCategory",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
   ...SETTINGS_KEYS,
@@ -259,6 +308,8 @@ const ALL_KEYS = [
   ...GRACE_KEYS,
   ...SHARED_ITEM_KEYS,
   ...NET_WORTH_KEYS,
+  ...SUMMARY_KEYS,
+  ...ASSIGN_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {
@@ -285,6 +336,25 @@ describe("household shell i18n", () => {
     // above.
     expect(householdKeys(en).sort()).toEqual([...ALL_KEYS].sort());
     expect(householdKeys(fr).sort()).toEqual([...ALL_KEYS].sort());
+  });
+
+  it("dates the cached household glance and names who changed it, in both locales (FR-37)", () => {
+    // UX-DR14: the card is a CACHE on screen. The time it was taken at and the partner's name are
+    // the whole honesty of it — a figure with no "as of" would read as live, and "somebody made
+    // changes" would not say who to ask.
+    for (const locale of [en, fr]) {
+      expect(locale["household.summaryAsOf"]).toContain("{{time}}");
+      expect(locale["household.summaryChangedSince"]).toContain("{{name}}");
+      // The never-opened line and the button both name the household, so neither can be rendered
+      // for the wrong one by a missing interpolation.
+      expect(locale["household.summaryNeverOpened"]).toContain("{{name}}");
+      expect(locale["household.summaryOpen"]).toContain("{{name}}");
+      // It never claims to be the member's OWN money: the two figures say household.
+      expect(locale["household.summaryNetWorth"]).not.toBe(
+        locale["household.summaryBudgetLeft"],
+      );
+    }
+    expect(fr["household.summaryNetWorth"]).toContain("ménage");
   });
 
   it("says which money the search field is searching, in both locales", () => {

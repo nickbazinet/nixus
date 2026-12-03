@@ -334,13 +334,13 @@ development_status:
   38-2-publish-my-shared-items-to-the-household: done
   38-3-see-what-my-partner-shares-view-only: done
   38-4-household-net-worth-and-history: done
-  38-5-household-summary-on-my-personal-today: backlog
+  38-5-household-summary-on-my-personal-today: done
   epic-38-retrospective: optional
 
   # Epic 39: Bring spending and accounts into the household
   epic-39: in-progress
   39-1-deliver-personal-items-into-the-household-reliab: done
-  39-2-add-a-personal-expense-to-the-household-budget: backlog
+  39-2-add-a-personal-expense-to-the-household-budget: done
   39-3-see-member-added-spending-in-the-household-budge: backlog
   39-4-move-an-account-or-asset-into-the-household-with: backlog
   39-5-is-this-the-same-account-for-the-partner: backlog

@@ -159,7 +159,16 @@ export function useSwitchContext() {
   const base = selectDatasetMutationOptions(queryClient);
 
   return useMutation({
-    mutationFn: base.mutationFn,
+    // FR-37: the household's figures are taken BEFORE the swap, while the shared ledger is still
+    // the open one — one dataset is open at a time (AD-6), so after the switch there is nothing
+    // left to read them from. The command is a no-op unless the household dataset is the active
+    // one, so this stays one unconditional call rather than a direction this hook has to know.
+    // Its failure is swallowed on purpose: a glance that could not be cached must never stop a
+    // member from leaving the household view.
+    mutationFn: async (datasetId: string) => {
+      await invoke("household_cache_summary").catch(() => undefined);
+      return base.mutationFn(datasetId);
+    },
     onSuccess: (_data: void, datasetId: string) => {
       clearProfileScopedStateInPlace(queryClient);
       // The backend has just confirmed which dataset is open, so re-asking would spend an IPC

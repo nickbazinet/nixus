@@ -26,6 +26,7 @@ import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 import { CashFlowSummaryCard } from "@/components/dashboard/CashFlowSummaryCard";
 import { FinancialHealthCard } from "@/components/dashboard/FinancialHealthCard";
+import { HouseholdSummaryCard } from "@/components/household/HouseholdSummaryCard";
 import { SavingsProjectsRow } from "@/components/dashboard/SavingsProjectsRow";
 import { YearToDateCard } from "@/components/yearly-summary/YearToDateCard";
 import { useIncomeTotal } from "@/hooks/useIncome";
@@ -167,6 +168,11 @@ function IndexPage() {
           isLoading={incomeTotal.isPending || budgetSummary.isPending}
         />
       </div>
+
+      {/* FR-37 / UX-DR14: the household at a glance, from the figures cached when this computer
+        * last had the shared ledger open. Renders nothing for anyone who is not a member, and
+        * nothing in household view — there the real numbers are the surface. */}
+      <HouseholdSummaryCard />
 
       {/* Row 2 — the surface's one glass callout: the single thing worth doing next. Hidden in
         * household view (FR-12): its waterfall and emergency-fund target are statements about ONE

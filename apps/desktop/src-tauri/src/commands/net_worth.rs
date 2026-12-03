@@ -16,7 +16,9 @@ use crate::models::{
 /// registry file, because that is the same value the identity binding at the snapshot's insert
 /// site reads — so "this net worth includes the members' shares" and "this date is one row for the
 /// whole household" can never disagree.
-fn contributions(active: &ActiveDataset) -> Result<Option<Vec<MemberContribution>>, AppError> {
+pub(crate) fn contributions(
+    active: &ActiveDataset,
+) -> Result<Option<Vec<MemberContribution>>, AppError> {
     if !active
         .scoped_registry()
         .is_some_and(|registry| registry.is_shared_ledger())

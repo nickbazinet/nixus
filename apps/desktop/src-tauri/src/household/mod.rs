@@ -25,3 +25,4 @@ pub mod projection;
 pub mod publisher;
 pub mod sent_invites;
 pub mod state;
+pub mod summary;
