@@ -245,3 +245,19 @@ export function useSyncDiagnostics({ enabled }: { enabled: boolean }) {
     retry: false,
   });
 }
+
+/**
+ * Turns "sync across my computers" off, durably (AD-14: the cloud copy is never deleted).
+ *
+ * Refused for a household member with `household_requires_sync` before the actor is even asked
+ * (Story 37.7 / FR-4), so the caller renders the household refusal rather than a sync failure.
+ */
+export function useDisableSync() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => invoke<void>("sync_disable"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.syncStatus });
+    },
+  });
+}

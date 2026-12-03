@@ -325,7 +325,7 @@ development_status:
   37-4-billing-announces-entitlement-changes: done
   37-5-grace-and-removal-lifecycle-service: done
   37-6-read-only-grace-experience-on-the-desktop: backlog
-  37-7-keep-sync-on-while-in-a-household: backlog
+  37-7-keep-sync-on-while-in-a-household: done
   epic-37-retrospective: optional
 
   # Epic 38: Common net worth with shared personal items

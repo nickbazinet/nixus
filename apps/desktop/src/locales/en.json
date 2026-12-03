@@ -2360,5 +2360,10 @@
   "household.departureBody": "We saved a copy as a new profile, “{{copy}}”.",
   "household.departureOpenCopy": "Open the copy",
   "household.departureOpenFailed": "That profile couldn't be opened. You're still where you were.",
-  "household.departureDismiss": "Dismiss"
+  "household.departureDismiss": "Dismiss",
+  "sync.disableTitle": "Sync across my computers",
+  "sync.disableBody": "Turning it off keeps this computer's data and leaves your cloud copy untouched.",
+  "sync.disableAction": "Turn off sync",
+  "sync.disableHouseholdReason": "Leave the household first — the shared ledger lives in Nixus Cloud.",
+  "sync.disableHouseholdLink": "Settings › Household"
 }

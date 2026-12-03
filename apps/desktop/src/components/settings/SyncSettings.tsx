@@ -1,11 +1,17 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "@tanstack/react-router";
 import { Cloud } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle, Button } from "@nixus/shared";
+import { Alert, AlertDescription, AlertTitle, Button, focusRing } from "@nixus/shared";
 import { isSyncError, parseAppError, syncMessageKey } from "@/lib/appError";
+import { isHouseholdError } from "@/lib/appError";
+import { householdMessageKey } from "@/lib/household";
 import { syncStateLabelKey } from "@/lib/syncState";
+import { cn } from "@/lib/utils";
 import { useDuplicates, useRemoveDuplicates } from "@/hooks/useDuplicates";
+import { isHouseholdMember, useHouseholdStatus } from "@/hooks/useHousehold";
 import {
+  useDisableSync,
   useExportSyncDiagnostics,
   useSyncDiagnostics,
   useSyncStatusValue,
@@ -18,17 +24,23 @@ export function SyncSettings() {
   const [diagnosticsRequested, setDiagnosticsRequested] = useState(false);
   const diagnostics = useSyncDiagnostics({ enabled: diagnosticsRequested });
   const exportDiagnostics = useExportSyncDiagnostics();
+  const disableSync = useDisableSync();
   const [exportedPath, setExportedPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [duplicatesRequested, setDuplicatesRequested] = useState(false);
   const [duplicatesRemoved, setDuplicatesRemoved] = useState<number | null>(null);
   const duplicates = useDuplicates({ enabled: duplicatesRequested });
   const removeDuplicates = useRemoveDuplicates();
+  // FR-4 / D-A: the household lives in the cloud, so a member may not turn sync off. Read from
+  // the cached status, which is a disk read — the same answer the command itself will give, and
+  // available offline, so the control is never enabled only to be refused.
+  const inHousehold = isHouseholdMember(useHouseholdStatus().data ?? null);
 
   const payload = status.data;
 
   const describeFailure = (err: unknown): string => {
     const parsed = parseAppError(err);
+    if (isHouseholdError(parsed)) return t(householdMessageKey(parsed.code));
     if (isSyncError(parsed)) return t(syncMessageKey(parsed.code));
     return t("sync.errorTransport");
   };
@@ -99,6 +111,56 @@ export function SyncSettings() {
       icon={Cloud}
       data-testid="settings-sync"
     >
+      {/* Rendered only while sync is actually on: "turn it off" with nothing to turn off is a dead
+        * control, and a household member always has it on by construction (FR-3 requires it to
+        * form a household and FR-4 is why it cannot then be turned off). */}
+      {payload?.enabled === true ? (
+        <SettingRow
+          title={t("sync.disableTitle")}
+          description={
+            inHousehold ? (
+              <span className="flex flex-wrap items-center gap-1">
+                <span data-testid="sync-disable-household-reason">
+                  {t("sync.disableHouseholdReason")}
+                </span>
+                {/* A sentence-inline link, not a Button: it continues the reason rather than
+                  * offering a second action beside the disabled control. */}
+                <Link
+                  to="/settings/household"
+                  className={cn("text-brand-ink underline-offset-4 hover:underline", focusRing)}
+                  data-testid="sync-disable-household-link"
+                >
+                  {t("sync.disableHouseholdLink")}
+                </Link>
+              </span>
+            ) : (
+              t("sync.disableBody")
+            )
+          }
+          control={
+            <Button
+              variant="outline"
+              size="sm"
+              // Both spellings, this surface's convention: the native attribute takes the control
+              // out of the tab order, `aria-disabled` is what assistive tech reports, so the dim
+              // is never the only signal — and the reason is beside it either way.
+              disabled={inHousehold || disableSync.isPending}
+              aria-disabled={inHousehold || disableSync.isPending || undefined}
+              onClick={() => {
+                setError(null);
+                disableSync.mutate(undefined, {
+                  onError: (err) => setError(describeFailure(err)),
+                });
+              }}
+              data-testid="sync-disable-button"
+            >
+              {t("sync.disableAction")}
+            </Button>
+          }
+          data-testid="setting-sync-disable"
+        />
+      ) : null}
+
       <SettingRow
         title={t("sync.diagnosticsTitle")}
         description={

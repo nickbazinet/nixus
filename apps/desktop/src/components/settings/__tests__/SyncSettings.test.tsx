@@ -37,6 +37,16 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+// Story 37.7's row links to Settings › Household; this surface is rendered without a
+// RouterProvider, and the assertion is about WHERE it points rather than about navigation.
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ to, children, ...rest }: { to: string; children?: unknown } & Record<string, unknown>) => (
+    <a href={to} {...rest}>
+      {children as never}
+    </a>
+  ),
+}));
+
 vi.mock("@nixus/shared", () => {
   const passthrough =
     (tag: "div" | "p" | "span") =>
@@ -48,6 +58,21 @@ vi.mock("@nixus/shared", () => {
   return {
     cn: (...parts: unknown[]) => parts.filter(Boolean).join(" "),
     focusRing: "focus-ring",
+    // `lib/household.ts` builds its closed message map from the contract's own union, so the
+    // module graph of this surface now reaches the shared constant.
+    HOUSEHOLD_ERROR_CODES: [
+      "not_member",
+      "already_in_household",
+      "household_full",
+      "invite_not_found",
+      "invite_expired",
+      "invite_email_mismatch",
+      "premium_required",
+      "household_read_only",
+      "household_requires_sync",
+      "household_unsupported_operation",
+      "rate_limited",
+    ],
     Alert: passthrough("div"),
     AlertTitle: passthrough("p"),
     AlertDescription: passthrough("p"),
@@ -157,6 +182,71 @@ describe("SyncSettings", () => {
     expect(at("sync-switch")).toBeNull();
     expect(at("setting-sync-status")).toBeNull();
     expect(at("setting-sync-account")).toBeNull();
+  });
+
+  /**
+   * Story 37.7 / FR-4 / D-A. The reason and the way out are both on screen: a dim control with no
+   * sentence beside it is indistinguishable from a bug, and the way out is leaving the household.
+   */
+  describe("turning sync off", () => {
+    const member = {
+      household_id: "hh-1",
+      household_name: "Our home",
+      member_status: "active",
+      dataset_id: "hh-ds",
+      read_only: false,
+      eligible: true,
+      sync_ready: true,
+      departure: null,
+    };
+
+    it("offers nothing to turn off while sync is not on", async () => {
+      mount({ status: status({ enabled: false }) });
+      await settle();
+
+      expect(at("setting-sync-disable")).toBeNull();
+    });
+
+    it("turns sync off for someone in no household", async () => {
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "household_status") return Promise.resolve(null);
+        return Promise.resolve(status({ enabled: true, state: "idle" }));
+      });
+      mount({ status: status({ enabled: true, state: "idle" }) });
+      await settle();
+
+      const button = at("sync-disable-button") as HTMLButtonElement | null;
+      expect(button?.disabled).toBe(false);
+      expect(at("sync-disable-household-reason")).toBeNull();
+
+      await click("sync-disable-button");
+
+      expect(invokeMock).toHaveBeenCalledWith("sync_disable");
+    });
+
+    it("refuses a member, naming the household to leave and where to leave it", async () => {
+      invokeMock.mockImplementation((command: string) => {
+        if (command === "household_status") return Promise.resolve(member);
+        return Promise.resolve(status({ enabled: true, state: "idle" }));
+      });
+      mount({ status: status({ enabled: true, state: "idle" }) });
+      await settle();
+
+      const button = at("sync-disable-button") as HTMLButtonElement | null;
+      expect(button?.disabled).toBe(true);
+      expect(at("sync-disable-household-reason")?.textContent).toBe(
+        EN["sync.disableHouseholdReason"]
+      );
+      expect(at("sync-disable-household-link")?.getAttribute("href")).toBe(
+        "/settings/household"
+      );
+
+      await click("sync-disable-button");
+
+      expect(
+        invokeMock.mock.calls.filter((call) => call[0] === "sync_disable")
+      ).toEqual([]);
+    });
   });
 
   it("renders a status-error alert for an errored status", async () => {

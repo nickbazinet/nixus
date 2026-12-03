@@ -243,12 +243,56 @@ pub async fn sync_enable(
     Ok(handle(&app)?.enable(choice).await?)
 }
 
+/// FR-4 / D-A: a household member may not turn sync off, because the household IS sync.
+///
+/// Decided from what THIS COMPUTER already knows (`household-state.json`) and never from a
+/// request: the answer has to be the same offline, and a member who could disable sync while the
+/// service was unreachable would strand a shared ledger that only exists in the cloud.
+///
+/// `removed` passes, and that is the point of consulting the status rather than the file's mere
+/// existence: a member who has left is no longer kept in by their household. So does no state at
+/// all — a non-member's behaviour is unchanged, which is the story's second criterion.
+fn refuse_disable_for_household(
+    known: Option<&crate::household::state::HouseholdState>,
+) -> Result<(), AppError> {
+    let Some(state) = known.filter(|state| state.may_open()) else {
+        return Ok(());
+    };
+
+    Err(AppError::Household {
+        code: crate::commands::household::REQUIRES_SYNC_CODE.to_string(),
+        message: format!(
+            "Leave the household \"{}\" before turning sync off.",
+            state.household_name
+        ),
+        // The contract's own value (36.2's rule): only `rate_limited` is recoverable, and this one
+        // needs the member to leave the household first rather than to retry.
+        recoverable: crate::household::client::is_recoverable(
+            crate::commands::household::REQUIRES_SYNC_CODE,
+        ),
+    })
+}
+
 /// Turns "sync across my computers" off for this dataset, durably.
 ///
 /// The cloud copy is never deleted (AD-14) and the profile stays linked; the switch is stored in
 /// the dataset so a relaunch, a sign-in or a dataset switch does not turn sync back on.
+///
+/// Refused for a household member BEFORE the actor is asked (FR-4): the refusal is about the
+/// membership rather than about the engine, so a dataset with no actor at all must still answer
+/// `household_requires_sync` instead of `not_configured`.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sync_disable(app: AppHandle) -> Result<(), AppError> {
+    let known = match crate::datasets::global_root(&app) {
+        Ok(root) => match crate::commands::auth::current_subject().await {
+            Ok(subject) => crate::household::state::load(&root, &subject),
+            // Not signed in: a household needs an account, so there is nothing to be kept in by.
+            Err(_) => None,
+        },
+        Err(_) => None,
+    };
+    refuse_disable_for_household(known.as_ref())?;
+
     Ok(handle(&app)?.disable().await?)
 }
 
@@ -630,6 +674,57 @@ mod tests {
             }
             other => panic!("expected a validation error naming the field, got {other:?}"),
         }
+    }
+
+    fn household_state(status: &str) -> crate::household::state::HouseholdState {
+        crate::household::state::HouseholdState {
+            household_id: "01J0HOUSEHOLD".to_string(),
+            household_name: "Our home".to_string(),
+            member_sub: "sub-a".to_string(),
+            status: status.to_string(),
+            access: None,
+            dataset_id: Some("01J0DATASET".to_string()),
+            updated_at: "2026-12-02T10:00:00Z".to_string(),
+        }
+    }
+
+    /// Story 37.7 / FR-4: the household lives in the cloud, so a member who could turn sync off
+    /// would strand a ledger the other member is still editing.
+    #[test]
+    fn a_member_cannot_turn_sync_off_and_is_told_to_leave_the_household_first() {
+        for status in ["active", "grace"] {
+            let state = household_state(status);
+            match refuse_disable_for_household(Some(&state)) {
+                Err(AppError::Household {
+                    code,
+                    message,
+                    recoverable,
+                }) => {
+                    assert_eq!(
+                        code,
+                        crate::commands::household::REQUIRES_SYNC_CODE,
+                        "a {status} member must be refused with the contract's own code"
+                    );
+                    assert!(
+                        message.contains("Our home"),
+                        "the refusal names the household to leave, got {message:?}"
+                    );
+                    // A plain retry cannot clear it — the member has to leave first (36.2's rule
+                    // that `recoverable` is the contract's and not a decision at the call site).
+                    assert!(!recoverable);
+                }
+                other => panic!("a {status} member must not be able to disable sync, got {other:?}"),
+            }
+        }
+    }
+
+    /// The story's second criterion: a non-member's behaviour is unchanged. `removed` is a
+    /// non-member — HD-10 gives them a local copy rather than a household that keeps them in.
+    #[test]
+    fn a_non_member_and_a_removed_member_are_not_refused() {
+        refuse_disable_for_household(None).expect("no household means nothing to be kept in by");
+        refuse_disable_for_household(Some(&household_state("removed")))
+            .expect("a member who has left is no longer kept in");
     }
 
     fn environment() -> ExportEnvironment {

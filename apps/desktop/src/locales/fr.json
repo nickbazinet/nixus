@@ -2360,5 +2360,10 @@
   "household.departureBody": "Nous avons enregistré une copie comme nouveau profil, « {{copy}} ».",
   "household.departureOpenCopy": "Ouvrir la copie",
   "household.departureOpenFailed": "Ce profil n'a pas pu être ouvert. Vous êtes toujours au même endroit.",
-  "household.departureDismiss": "Masquer"
+  "household.departureDismiss": "Masquer",
+  "sync.disableTitle": "Synchronisation entre mes ordinateurs",
+  "sync.disableBody": "La désactiver conserve les données de cet ordinateur et laisse votre copie infonuagique intacte.",
+  "sync.disableAction": "Désactiver la synchronisation",
+  "sync.disableHouseholdReason": "Quittez d'abord le ménage — le registre partagé vit dans Nixus Cloud.",
+  "sync.disableHouseholdLink": "Réglages › Ménage"
 }

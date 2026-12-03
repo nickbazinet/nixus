@@ -389,4 +389,13 @@ describe("household shell i18n", () => {
       expect(locale["household.departureOpenCopy"]).toBeTruthy();
     }
   });
+
+  it("tells a member to leave the household before sync can be turned off", () => {
+    // Story 37.7 / FR-4 / D-A: the toggle is disabled, so the reason and the way out both have to
+    // be on screen beside it — a dim with no sentence is indistinguishable from a bug.
+    expect(en["sync.disableHouseholdReason"]).toMatch(/leave the household first/i);
+    expect(fr["sync.disableHouseholdReason"]).toMatch(/quittez d'abord le ménage/i);
+    expect(en["sync.disableHouseholdLink"]).toMatch(/household/i);
+    expect(fr["sync.disableHouseholdLink"]).toMatch(/ménage/i);
+  });
 });
