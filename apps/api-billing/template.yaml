@@ -3,7 +3,7 @@ Transform: AWS::Serverless-2016-10-31
 Description: >-
   Nixus Cloud billing and entitlement stack (stack nixus-billing): one Regional
   REST API mapped onto the existing api.nixusapp.com domain at the key v1/billing,
-  one Node.js 24 ARM64 Lambda serving all six billing routes, one retained
+  one Node.js 26 ARM64 Lambda serving all six billing routes, one retained
   on-demand DynamoDB table holding USER#<sub>/{ENTITLEMENT, BILLING_CUSTOMER,
   EVENT#<id>}, and one retained KMS asymmetric key that signs the entitlement
   statement. See the comments below for the binding rules.
@@ -148,8 +148,8 @@ Parameters:
 
 Globals:
   Function:
-    # Node.js 24 ARM64 (AD-15), matching apps/api-account.
-    Runtime: nodejs24.x
+    # Node.js 26 ARM64 (AD-15), matching apps/api-account.
+    Runtime: nodejs26.x
     Architectures:
       - arm64
     MemorySize: 512

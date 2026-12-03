@@ -62,9 +62,9 @@ const DECLARED = JSON.stringify({
 });
 
 describe("template conventions", () => {
-  it("is a SAM template on the Node 24 ARM64 conventions (AD-15)", () => {
+  it("is a SAM template on the Node 26 ARM64 conventions (AD-15)", () => {
     expect(TEMPLATE.doc.Transform).toBe("AWS::Serverless-2016-10-31");
-    expect(TEMPLATE.doc.Globals.Function.Runtime).toBe("nodejs24.x");
+    expect(TEMPLATE.doc.Globals.Function.Runtime).toBe("nodejs26.x");
     expect(TEMPLATE.doc.Globals.Function.Architectures).toEqual(["arm64"]);
   });
 
@@ -578,7 +578,7 @@ describe("AD-7 / AD-15 the Lambda", () => {
 
     expect(MAKEFILE).toContain("build-BillingFunction");
     expect(MAKEFILE).toContain("ENTRY_POINT := src/functions/api.ts");
-    expect(MAKEFILE).toContain("--target=node24");
+    expect(MAKEFILE).toContain("--target=node26");
     expect(MAKEFILE).toContain('{"type":"commonjs"}');
     expect(MAKEFILE).toContain("exports no handler");
 

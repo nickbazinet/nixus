@@ -29,7 +29,7 @@ build-BillingFunction:
 	$(ESBUILD) $(ENTRY_POINT) \
 		--bundle \
 		--platform=node \
-		--target=node24 \
+		--target=node26 \
 		--format=cjs \
 		--main-fields=module,main \
 		--log-level=warning \
