@@ -302,8 +302,14 @@ name the deployed authority cannot parse.
 5. **Re-run the dry run.** It must report `would_update 0` and `admin_would_update 0`.
 6. **Record the counters** in the table below, dated.
 
+   The 2026-12-03 row is a dry run against the live table with `GET /plans` still lacking
+   `insights`: the 6 admin records (Epic G backfill, `advance`) would gain it, and the 2 live
+   Stripe subscriptions (1 Classic, 1 Advance) show `already_granted` only because the catalog
+   has not changed yet. After step 2 they will read `would_update 2`.
+
 | Date | Step | scanned | paid | already_granted | would_update | admin_would_update | updated | admin_updated | skipped_version | skipped_unusable_key |
 |---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-03 | dry run, catalog check MISSING (Stripe not yet edited, `--apply` withheld) | 13 | 8 | 2 | 0 | 6 | 0 | 0 | 0 | 0 |
 
 ---
 

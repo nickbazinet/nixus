@@ -10,6 +10,21 @@ AWS profile `temp`: account 760573627796 (sts OK). gh auth OK. Working tree clea
 
 2. (during the run) GitHub `production` environment has required reviewer `nickbazinet`: the billing / account / bedrock / household DEPLOY jobs sit in `waiting` for approval. The agent does NOT approve its own deployments with the owner's credentials. Approve the pending deployments in GitHub (Actions -> run -> Review deployments), newest run per workflow.
 
+3. (after 1 and 2 are done) re-run the catalog check, then reconverge (AWS profile `temp`):
+   ```
+   export BILLING_API_ENDPOINT=https://api.nixusapp.com/v1/billing REQUIRED_CAPABILITY=insights   # runbook §3 snippet must print OK insights
+   export AWS_PROFILE=temp AWS_REGION=us-east-1
+   node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts --table=nixus-billing-billing --plans-endpoint=$BILLING_API_ENDPOINT          # dry run: expect would_update 2, admin_would_update 6
+   node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts --table=nixus-billing-billing --plans-endpoint=$BILLING_API_ENDPOINT --apply  # expect updated 2, admin_updated 6
+   node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts --table=nixus-billing-billing --plans-endpoint=$BILLING_API_ENDPOINT          # expect would_update 0, admin_would_update 0
+   ```
+
+## OPS (2026-12-03)
+- Stack outputs: ApiEndpoint=https://api.nixusapp.com/v1/billing, BillingTableName=nixus-billing-billing (account 760573627796).
+- Catalog check: MISSING insights on all 5 lookup keys (expected: Stripe not yet edited).
+- Reconverge dry run (no apply): scanned 13, paid 8, already_granted 2 (the 2 live Stripe subs, equal to the not-yet-updated catalog), would_update 0, admin_would_update 6, skipped_unusable_key 0.
+- Billing/account deploy: PENDING owner approval of the `production` environment (see OWNER ACTION 2).
+
 ## Stories
 41.1 done ~12 min (see sha in git log: docs(insights): story 41.1)
 41.2 done ~25 min. Also fixed pre-existing D11 failure: household-share-toggle.spec.ts lacked get_billing_entitlement mock (billing.test.ts guard).
