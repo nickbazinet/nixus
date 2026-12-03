@@ -348,7 +348,7 @@ development_status:
 
   # Epic 40: Household Today, shared projects, AI, and launch
   epic-40: in-progress
-  40-1-household-today: backlog
+  40-1-household-today: done
   40-2-shared-savings-projects: done
   40-3-ai-that-understands-the-household: done
   40-4-disclosure-documentation-and-copy: done

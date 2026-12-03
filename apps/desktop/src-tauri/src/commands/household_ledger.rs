@@ -14,7 +14,7 @@
 use tauri::{AppHandle, State};
 use tracing::debug;
 
-use crate::db::household::{self as db_household, CachedContribution};
+use crate::db::household::{self as db_household, CachedContribution, HouseholdFeedEntry};
 use crate::db::household_ai as db_household_ai;
 use crate::db::household_delivery::{self as db_household_delivery, MemberAddedExpense};
 use crate::db::sync_roster::{self, RowAttribution};
@@ -225,6 +225,54 @@ fn active_household_id(
     )?;
 
     Ok(entry.kind.household_id().map(str::to_string))
+}
+
+/// Household Today's "What changed since you last looked" (FR-14, UX-DR13, mockup `01-hh-today`).
+///
+/// `since` is the mark this computer wrote when it last LEFT household view, which is also what
+/// the empty state's "Nothing new since <time>" renders; `None` is a first visit and the feed then
+/// carries the ten most recent partner changes rather than nothing. `my_sub` is answered so the
+/// surface can state whose glance this is without a second call.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HouseholdTodayFeed {
+    pub since: Option<String>,
+    pub my_sub: Option<String>,
+    pub entries: Vec<HouseholdFeedEntry>,
+}
+
+/// The feed, read entirely from the OPEN household dataset's own sync bookkeeping.
+///
+/// Empty outside household view, where there is no member to compare against and no shared rows to
+/// describe — so the surface may ask unconditionally and the "is this the household?" decision
+/// stays in one place.
+#[tauri::command(rename_all = "snake_case")]
+pub fn household_today_feed(
+    app: AppHandle,
+    state: State<DbState>,
+) -> Result<HouseholdTodayFeed, AppError> {
+    let my_sub = active_member_sub(&app, &state)?;
+    let Some(subject) = my_sub.clone() else {
+        return Ok(HouseholdTodayFeed {
+            since: None,
+            my_sub: None,
+            entries: Vec::new(),
+        });
+    };
+
+    let active = state.0.lock().map_err(|error| AppError::Database {
+        message: error.to_string(),
+    })?;
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+    let since = db_household::last_viewed_at(conn);
+    let entries =
+        db_household::household_feed(conn, since.as_deref(), &subject, db_household::FEED_LIMIT)?;
+
+    Ok(HouseholdTodayFeed {
+        since,
+        my_sub,
+        entries,
+    })
 }
 
 /// The member the OPEN dataset belongs to: a local registry read, so it answers offline.

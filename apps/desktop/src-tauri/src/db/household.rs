@@ -316,6 +316,220 @@ fn net_contributions(items: &[CachedContribution]) -> Vec<MemberContribution> {
         .collect()
 }
 
+/// Where the household dataset remembers the moment this computer last LEFT household view
+/// (Story 40.1, FR-14).
+///
+/// A `config` key of the HOUSEHOLD dataset rather than a field of 38.5's summary file, for two
+/// reasons: the feed is read while that dataset is the open one (so the mark and the field states
+/// it is compared against live in the same file and can never describe two different households),
+/// and `datetime('now')` is the exact spelling `sync_field_state.updated_at` carries, so the
+/// comparison is a string comparison and not a parse. It is in `config::LOCAL_ONLY_KEYS` and
+/// outside HD-7's allow-list, so it travels in neither scope — "when did THIS computer last look"
+/// is a fact about this computer, and a replicated copy would make one member's glance move the
+/// other's.
+pub const LAST_VIEWED_KEY: &str = "household_last_viewed_at";
+
+/// How many lines "What changed since you last looked" may hold (FR-14).
+pub const FEED_LIMIT: usize = 10;
+
+/// One line of the household Today feed: who, what they did, to what, for how much, and when.
+///
+/// Carries SUBS and never display names: the roster is a network read and the names are resolved
+/// on the surface (36.11's rule), so this answer is right offline and names nobody.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HouseholdFeedEntry {
+    /// Which sentence the surface renders: `expense`, `account`, `asset`, `project_contribution`.
+    pub kind: &'static str,
+    pub row_id: i64,
+    /// The member the change is attributed to. Never this computer's own member (see the query).
+    pub member_sub: String,
+    /// `added` or `updated`.
+    pub action: &'static str,
+    /// The merchant, account, asset or project the sentence is about.
+    pub entity: String,
+    /// The budget category of an expense; `None` for everything else.
+    pub detail: Option<String>,
+    pub amount_cents: Option<i64>,
+    /// Story 39.1/39.2: the member whose personal card paid an assigned expense, which is what
+    /// renders the `From <Name>` chip. `None` on a joint row.
+    pub from_member_sub: Option<String>,
+    /// The attributed field state's `updated_at`, i.e. when this computer applied the change.
+    pub changed_at: String,
+}
+
+/// One table the feed can speak about, with the statement that turns a row id into a sentence.
+struct FeedSource {
+    /// The `sync_uuid` / `sync_field_state` table name the attribution is read under.
+    table: &'static str,
+    kind: &'static str,
+    /// `(entity, detail, amount_cents, from_member_sub, created_at)` for `?1 = row id`.
+    details: &'static str,
+}
+
+/// The four tables a member's household change is worth a sentence about.
+///
+/// An ALLOW-LIST, like 36.11's `ATTRIBUTED_TABLES`, and for the same reason: the feed is prose
+/// about money, and a table whose sentence nobody has written would either be unreadable or a
+/// guess. Everything else (the ingest log, the budget's own targets, sync bookkeeping) changes
+/// without a member having done anything a partner would recognise.
+const FEED_SOURCES: &[FeedSource] = &[
+    FeedSource {
+        table: "expenses",
+        kind: "expense",
+        details: "SELECT e.merchant, c.name, e.amount_cents, e.from_member_sub, e.created_at \
+                  FROM expenses e \
+                  LEFT JOIN budget_categories c ON c.id = e.budget_category_id \
+                  WHERE e.id = ?1",
+    },
+    FeedSource {
+        table: "accounts",
+        kind: "account",
+        details: "SELECT name, NULL, balance_cents, NULL, created_at FROM accounts WHERE id = ?1",
+    },
+    FeedSource {
+        table: "passive_assets",
+        kind: "asset",
+        details: "SELECT name, NULL, value_cents, NULL, created_at FROM passive_assets \
+                  WHERE id = ?1",
+    },
+    FeedSource {
+        table: "project_contributions",
+        kind: "project_contribution",
+        details: "SELECT p.name, NULL, pc.amount_cents, NULL, pc.created_at \
+                  FROM project_contributions pc \
+                  JOIN projects p ON p.id = pc.project_id \
+                  WHERE pc.id = ?1",
+    },
+];
+
+/// The mark this computer last left household view at, or `None` on a first visit.
+pub fn last_viewed_at(conn: &Connection) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM config WHERE key = ?1",
+        rusqlite::params![LAST_VIEWED_KEY],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+// CAPTURE-SANCTIONED (AD-3): the key is in `config::LOCAL_ONLY_KEYS` and outside HD-7's household
+// allow-list, so it may not travel in either scope — capturing it would emit a message about a row
+// that is excluded from the log. Reached through `ActiveDataset::write_uncaptured`, like 38.3's
+// contribution cache, for exactly that reason.
+//
+// The value is SQLite's own `datetime('now')` and never a stamp this process formats, so it is in
+// the same spelling and the same clock as the `sync_field_state.updated_at` the feed compares it
+// against.
+pub fn mark_household_view_left(conn: &Connection) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT INTO config (key, value) VALUES (?1, datetime('now')) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![LAST_VIEWED_KEY],
+    )?;
+    Ok(())
+}
+
+/// "What changed since you last looked" (FR-14): the newest `FEED_LIMIT` changes another member's
+/// computer made to the shared ledger since `since`, newest first.
+///
+/// THE SOURCE IS THE SYNC BOOKKEEPING, NOT A LEDGER OF ITS OWN. Each line is a row of the
+/// HOUSEHOLD dataset whose most recent field state is attributed, through 36.11's roster map, to a
+/// member that is not `my_sub` — which is exactly "a remote change this computer applied". Nothing
+/// here can reach the partner's personal dataset: one dataset is open at a time (AD-6), and the
+/// only rows that exist here are rows of the shared ledger.
+///
+/// `since = None` is a FIRST VISIT and means "no floor": the member sees the ten most recent
+/// changes rather than nothing at all, which is the honest answer to "catch me up" when this
+/// computer has never recorded a departure.
+pub fn household_feed(
+    conn: &Connection,
+    since: Option<&str>,
+    my_sub: &str,
+    limit: usize,
+) -> Result<Vec<HouseholdFeedEntry>, AppError> {
+    let mut candidates: Vec<(&FeedSource, crate::db::sync_roster::RowAttribution)> = Vec::new();
+
+    for source in FEED_SOURCES {
+        for attribution in crate::db::sync_roster::row_attribution(conn, source.table)? {
+            // An install the roster cannot name is left out rather than attributed to nobody: the
+            // whole line is "<Name> did X", so there is no sentence without the name.
+            let Some(member_sub) = attribution.member_sub.as_deref() else {
+                continue;
+            };
+            if member_sub == my_sub {
+                continue;
+            }
+            if since.is_some_and(|floor| attribution.changed_at.as_str() <= floor) {
+                continue;
+            }
+            candidates.push((source, attribution));
+        }
+    }
+
+    // Newest first, by the time this computer applied the change. The table name breaks a tie so
+    // two members' feeds order one second identically.
+    candidates.sort_by(|left, right| {
+        right
+            .1
+            .changed_at
+            .cmp(&left.1.changed_at)
+            .then_with(|| left.0.table.cmp(right.0.table))
+            .then_with(|| right.1.row_id.cmp(&left.1.row_id))
+    });
+
+    let mut entries = Vec::new();
+    for (source, attribution) in candidates {
+        if entries.len() >= limit {
+            break;
+        }
+
+        let detail = conn
+            .query_row(
+                source.details,
+                rusqlite::params![attribution.row_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .ok();
+
+        // A row the attribution knows and the table no longer holds was deleted: there is nothing
+        // to say about it, so it is skipped rather than rendered as a blank sentence.
+        let Some((entity, category, amount_cents, from_member_sub, created_at)) = detail else {
+            continue;
+        };
+
+        // Nothing created before the member last looked can have been ADDED since. With no mark,
+        // a row whose creation is its own newest change is an addition.
+        let floor = since.unwrap_or(attribution.changed_at.as_str());
+        let action = if created_at.as_str() >= floor {
+            "added"
+        } else {
+            "updated"
+        };
+
+        entries.push(HouseholdFeedEntry {
+            kind: source.kind,
+            row_id: attribution.row_id,
+            member_sub: attribution.member_sub.clone().unwrap_or_default(),
+            action,
+            entity,
+            detail: category,
+            amount_cents,
+            from_member_sub,
+            changed_at: attribution.changed_at,
+        });
+    }
+
+    Ok(entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +759,123 @@ mod tests {
             vec!["alice", "emilie"]
         );
         assert_eq!(folded[1].net_cents, 4_892_010);
+    }
+
+    /// Writes the two bookkeeping rows a captured write leaves, so the attribution can resolve the
+    /// row to the computer that stamped it.
+    fn attribute(conn: &Connection, table: &str, row_id: i64, install: &str, changed_at: &str) {
+        let uuid = vec![row_id as u8; 16];
+        conn.execute(
+            "INSERT INTO sync_uuid (table_name, row_id, uuid) VALUES (?1, ?2, ?3)",
+            rusqlite::params![table, row_id, uuid],
+        )
+        .expect("the mapping inserts");
+        crate::db::sync_capture::upsert_field_states(
+            conn,
+            table,
+            &uuid,
+            &[(
+                "merchant".to_string(),
+                crate::db::sync_capture::ColumnState {
+                    hlc: format!("0000000000000001-{install}"),
+                    content_hash: [0u8; 32],
+                },
+            )],
+        )
+        .expect("the field state records");
+        conn.execute(
+            "UPDATE sync_field_state SET updated_at = ?1 WHERE table_name = ?2 AND row_uuid = ?3",
+            rusqlite::params![changed_at, table, uuid],
+        )
+        .expect("the field state is dated");
+    }
+
+    fn expense(conn: &Connection, merchant: &str, cents: i64, from: Option<&str>) -> i64 {
+        conn.execute(
+            "INSERT INTO budget_groups (id, name, sort_order) VALUES (1, 'Essentials', 0) \
+             ON CONFLICT(id) DO NOTHING",
+            [],
+        )
+        .expect("the group inserts");
+        conn.execute(
+            "INSERT INTO budget_categories (id, group_id, name, target_cents) \
+             VALUES (1, 1, 'Groceries', 50000) ON CONFLICT(id) DO NOTHING",
+            [],
+        )
+        .expect("the category inserts");
+        conn.execute(
+            "INSERT INTO expenses (merchant, amount_cents, budget_category_id, date, created_at, \
+             from_member_sub) VALUES (?1, ?2, 1, '2026-12-02', '2026-12-02 09:00:00', ?3)",
+            rusqlite::params![merchant, cents, from],
+        )
+        .expect("the expense inserts");
+        conn.last_insert_rowid()
+    }
+
+    /// FR-14: the feed is my PARTNER's changes since the mark, as sentences, and never my own.
+    #[test]
+    fn the_feed_carries_the_partners_changes_since_the_mark_and_never_my_own() {
+        let db = test_db();
+        let conn = db.conn();
+
+        crate::db::sync_roster::record_roster_members(
+            conn,
+            &[
+                ("1111111111111111".to_string(), "me".to_string()),
+                ("2222222222222222".to_string(), "emilie".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .expect("the roster records");
+
+        let mine = expense(conn, "IGA", 9_712, None);
+        let theirs = expense(conn, "Costco", 12_884, Some("emilie"));
+        let stale = expense(conn, "Metro", 2_000, None);
+        attribute(
+            conn,
+            "expenses",
+            mine,
+            "1111111111111111",
+            "2026-12-02 12:00:00",
+        );
+        attribute(
+            conn,
+            "expenses",
+            theirs,
+            "2222222222222222",
+            "2026-12-02 11:00:00",
+        );
+        attribute(
+            conn,
+            "expenses",
+            stale,
+            "2222222222222222",
+            "2026-11-30 08:00:00",
+        );
+
+        mark_household_view_left(conn).expect("the mark writes");
+        assert!(last_viewed_at(conn).is_some());
+
+        let feed = household_feed(conn, Some("2026-12-01 00:00:00"), "me", FEED_LIMIT)
+            .expect("the feed reads");
+
+        assert_eq!(
+            feed.len(),
+            1,
+            "my own change and the pre-mark one are left out"
+        );
+        assert_eq!(feed[0].member_sub, "emilie");
+        assert_eq!(feed[0].kind, "expense");
+        assert_eq!(feed[0].entity, "Costco");
+        assert_eq!(feed[0].detail.as_deref(), Some("Groceries"));
+        assert_eq!(feed[0].amount_cents, Some(12_884));
+        // 39.1/39.2: an assigned expense says whose personal card paid.
+        assert_eq!(feed[0].from_member_sub.as_deref(), Some("emilie"));
+
+        // A first visit has no floor, so the same ledger answers with every partner change.
+        let first_visit = household_feed(conn, None, "me", FEED_LIMIT).expect("the feed reads");
+        assert_eq!(first_visit.len(), 2);
+        assert_eq!(first_visit[0].entity, "Costco");
     }
 }

@@ -27,6 +27,7 @@ import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 import { CashFlowSummaryCard } from "@/components/dashboard/CashFlowSummaryCard";
 import { FinancialHealthCard } from "@/components/dashboard/FinancialHealthCard";
 import { HouseholdSummaryCard } from "@/components/household/HouseholdSummaryCard";
+import { HouseholdToday } from "@/components/household/HouseholdToday";
 import { SavingsProjectsRow } from "@/components/dashboard/SavingsProjectsRow";
 import { YearToDateCard } from "@/components/yearly-summary/YearToDateCard";
 import { useIncomeTotal } from "@/hooks/useIncome";
@@ -59,6 +60,15 @@ function MetricCardSkeleton() {
 }
 
 function IndexPage() {
+  const { inHousehold } = useInHouseholdView();
+
+  // FR-14 / UX-DR13: the shared ledger opens on its OWN Today. The choice is made here rather than
+  // inside the dashboard so neither surface runs the other's reads — nearly every card below
+  // answers a question about one person's money, which a joint ledger cannot answer at all.
+  return inHousehold ? <HouseholdToday /> : <PersonalToday />;
+}
+
+function PersonalToday() {
   const { t, i18n } = useTranslation();
   const { hidden } = useValuesHidden();
   const onboarding = useOnboardingStatus();

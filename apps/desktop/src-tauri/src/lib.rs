@@ -413,6 +413,7 @@ pub fn run() {
             commands::household_summary::household_cache_summary,
             commands::household_summary::household_summary,
             commands::household_ledger::household_row_attribution,
+            commands::household_ledger::household_today_feed,
             commands::household_ledger::household_contributions,
             commands::household_ledger::household_contributions_refresh,
             commands::household_ledger::household_member_added_expenses,

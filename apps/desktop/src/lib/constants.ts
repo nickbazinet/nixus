@@ -174,5 +174,11 @@ export const queryKeys = {
      * it.
      */
     summary: ["household", "summary"] as const,
+    /**
+     * Story 40.1's "what changed since you last looked" on household Today. Under the `household`
+     * prefix like the rest, so the switcher's sweep keeps and invalidates it — which is what
+     * re-reads the feed against the mark the swap out of household view has just written.
+     */
+    todayFeed: ["household", "today-feed"] as const,
   },
 };

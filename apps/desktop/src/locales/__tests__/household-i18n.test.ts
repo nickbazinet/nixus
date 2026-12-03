@@ -318,8 +318,76 @@ const MEMBER_SPEND_KEYS = [
   "household.paidPersonallyYou",
 ] as const;
 
+/**
+ * Story 40.1: household Today — the three stats, the "what changed since you last looked" feed
+ * (one sentence per kind and action, so no line is assembled from fragments) and the "who brings
+ * what" split.
+ */
+const TODAY_KEYS = [
+  "household.todayBudgetCaption",
+  "household.todayBudgetLeft",
+  "household.todayChanges_one",
+  "household.todayChanges_other",
+  "household.todayChangesBy_one",
+  "household.todayChangesBy_other",
+  "household.todayDeltaDown",
+  "household.todayDeltaFlat",
+  "household.todayDeltaUp",
+  "household.todayFeedAccountAdded",
+  "household.todayFeedAccountUpdated",
+  "household.todayFeedAssetAdded",
+  "household.todayFeedAssetUpdated",
+  "household.todayFeedEmpty",
+  "household.todayFeedEmptyFirst",
+  "household.todayFeedExpenseAdded",
+  "household.todayFeedExpenseUpdated",
+  "household.todayFeedFrom",
+  "household.todayFeedProjectAdded",
+  "household.todayFeedProjectUpdated",
+  "household.todayFeedSomeone",
+  "household.todayFeedTitle",
+  "household.todayProjects",
+  "household.todayProjectsCaption_one",
+  "household.todayProjectsCaption_other",
+  "household.todaySettings",
+  "household.todaySharesNote",
+  "household.todayStands",
+  "household.todayWhoBringsWhat",
+] as const;
+
+const MOVE_KEYS = [
+  "household.moveAction",
+  "household.moveBlockedProjects",
+  "household.moveCategories",
+  "household.moveCategoriesIn",
+  "household.moveCategoriesYours",
+  "household.moveCaution",
+  "household.moveCautionHelp",
+  "household.moveChipNew",
+  "household.moveChipSameName",
+  "household.moveConfirm",
+  "household.moveLoading",
+  "household.moveNothingLost",
+  "household.moveNothingLostHelp",
+  "household.moveSubtitle",
+  "household.moveSubtitleGeneric",
+  "household.moveTileHoldings",
+  "household.moveTileIncome",
+  "household.moveTileRecurring",
+  "household.moveTileTransactions",
+  "household.moveToast",
+  "household.moveTransfers_one",
+  "household.moveTransfers_other",
+  "household.moveTransfersHelp",
+  "household.moveTitle",
+  "household.movingChip",
+  "household.movingChipTooltip",
+  "household.theHousehold",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
+  ...TODAY_KEYS,
   ...SETTINGS_KEYS,
   ...SHARING_KEYS,
   ...DEPARTURE_KEYS,
@@ -624,4 +692,19 @@ describe("household shell i18n", () => {
     expect(en["sync.disableHouseholdLink"]).toMatch(/household/i);
     expect(fr["sync.disableHouseholdLink"]).toMatch(/ménage/i);
   });
-});
+
+  it("names the member, the entity, the amount and the moment on household Today (FR-14)", () => {
+    // Story 40.1: every feed line is ONE key, so a sentence can never be assembled from fragments
+    // in an order French does not have. The four pieces an entry must carry are asserted on the
+    // expense sentence (the only kind with a category) and the empty state's time.
+    for (const locale of [en, fr]) {
+      for (const piece of ["{{name}}", "{{entity}}", "{{amount}}", "{{detail}}"]) {
+        expect(locale["household.todayFeedExpenseAdded"]).toContain(piece);
+      }
+      expect(locale["household.todayFeedEmpty"]).toContain("{{time}}");
+      // 39.1/39.2: the chip says WHOSE card paid, which is a different member from the author.
+      expect(locale["household.todayFeedFrom"]).toContain("{{name}}");
+      expect(locale["household.todayBudgetLeft"]).toContain("{{month}}");
+    }
+    expect(fr["household.todaySettings"]).toMatch(/ménage/i);
+  });

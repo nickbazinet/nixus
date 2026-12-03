@@ -24,6 +24,10 @@ pub(crate) const LOCAL_ONLY_KEYS: &[&str] = &[
     // which computer belongs to whom, re-derived on every poll from the roster the engine already
     // reads, so a replicated copy would be a second authority on a question the roster answers.
     crate::db::sync_roster::ROSTER_MEMBERS_KEY,
+    // Story 40.1: when THIS computer last left household view, the floor of Today's "what changed
+    // since you last looked" feed. One member's glance must never move the other's, so the mark
+    // cannot travel in either scope.
+    crate::db::household::LAST_VIEWED_KEY,
     crate::db::sync_wipe::WIPE_EPOCH_KEY,
     crate::db::sync_wipe::WIPE_PENDING_KEY,
     crate::db::sync_wipe::IMPORT_PENDING_KEY,

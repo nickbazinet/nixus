@@ -125,6 +125,17 @@ pub async fn household_cache_summary(app: AppHandle) -> Result<bool, AppError> {
         },
     )?;
 
+    // Story 40.1 / FR-14: this call IS the moment the member leaves household view (the swap makes
+    // it while the shared ledger is still open), so it is also where "you last looked" is recorded
+    // — in the household dataset's own `config`, in SQLite's clock, which is the only clock the
+    // field states the feed reads are stamped in.
+    {
+        let active = state.0.lock().map_err(|error| AppError::Database {
+            message: error.to_string(),
+        })?;
+        active.write_uncaptured(crate::db::household::mark_household_view_left)?;
+    }
+
     Ok(true)
 }
 
