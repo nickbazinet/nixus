@@ -296,17 +296,26 @@ So that every surface agrees, and only a fixable state sells (IG-5, NFR-2).
 - `CLASSIC_PLAN_LOOKUP_KEY = "classic_monthly_cad"`, next to `ADVANCE_PLAN_LOOKUP_KEY`
 
 **Given** `src/lib/insightsAccess.ts`
-**When** `insightsAccessOf(profile, entitlement)` is called
+**When** `insightsAccessOf({ profile, resolving, sessionLoggedIn, entitlement })` is called
 **Then** it returns `resolving | granted | local_profile | signed_out | upgrade | unverified` exactly per the IG-5 table.
+
+**Given** `hooks/useAuth.ts`
+**When** `useBillingEntitlementStatus()` is added
+**Then**:
+- it returns `{ entitlement, resolving, sessionLoggedIn }`
+- it and `useBillingEntitlementState()` share one private `profile → session → entitlement` helper
+- `useBillingEntitlementState()`'s return type and behaviour are unchanged (its existing tests pass untouched)
 
 **Given** `src/hooks/useInsightsAccess.ts`
 **When** used
-**Then** it composes `useActiveProfile()` and `useBillingEntitlementState()` and adds no new `invoke`.
+**Then** it composes `useActiveProfile()` and `useBillingEntitlementStatus()` and adds no new `invoke`.
 
 **Given** `src/lib/__tests__/insightsAccess.test.ts`
 **When** run
 **Then**:
 - every IG-5 row is covered
+- `resolving: true` yields `resolving` whatever the entitlement says (no flash of the locked page)
+- a cloud-linked profile whose session is not `LoggedIn` yields `signed_out`
 - one test asserts an unestablished entitlement never yields `upgrade`, for every profile kind
 - a Classic-shaped grant and an Advance-shaped grant both yield `granted`
 - a `hosted_ai`-only grant yields `upgrade`
@@ -469,13 +478,13 @@ So that the boundary can't regress silently (IG-13, NFR-3, NFR-5).
 
 **And** for every locked state it records the invoke log and asserts none of the four gated data commands was called.
 
-**Given** the full desktop gates
+**Given** the story's minimal checks
 **When** run
-**Then** these all pass:
-- `pnpm --filter @nixus/desktop exec tsc --noEmit` (zero errors)
-- the full `pnpm --filter @nixus/desktop exec playwright test`
-- desktop vitest
-- `cargo test` and `cargo clippy --all-targets -- -D warnings`
+**Then** `insights-gate.spec.ts` passes on its own.
+The full desktop gates (`tsc --noEmit`, full Playwright suite, vitest, `cargo test`, clippy) run
+once, in the final end-to-end validation, together with `insights-journey.spec.ts`. That spec is
+one stateful walk: local → locked → Migrate CTA → Free → upgrade → Classic unlocks in place →
+all four pages → retirement edit → unverified → retry → household hidden → Advance.
 
 ---
 

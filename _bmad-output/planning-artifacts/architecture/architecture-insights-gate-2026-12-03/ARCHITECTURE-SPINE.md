@@ -58,7 +58,7 @@ Stripe Product metadata ─nixus_capabilities─► nixus-billing (catalog, webh
                                                                    │
 Desktop ── get_billing_entitlement (Rust verifies statement, 24h) ─┤
    │                                                               │
-   ├─ insightsAccessOf(profile, entitlement) ─► granted | local_profile | signed_out | upgrade | unverified
+   ├─ insightsAccessOf({profile, session, entitlement}) ─► granted | local_profile | signed_out | upgrade | unverified
    ├─ routes/insights.tsx ─► InsightsGate ─► <Outlet/> or <InsightsLockedPage state=…/>
    └─ Rust: account_capabilities().grants(INSIGHTS) on Insights-only commands
 
@@ -170,21 +170,26 @@ apps/web     ─ compare row moves to the Cloud group, free:false; Classic card 
 
 - **Prevents:** an upsell shown to a user whose connection failed (AD-9); a local user offered a
   Checkout that would refuse (no subject); three components each re-deriving access differently.
-- **Rule:** `insightsAccessOf(profile: ActiveProfile | undefined, entitlement: BillingEntitlement): InsightsAccess`.
+- **Rule:** `insightsAccessOf(input: { profile: ActiveProfile | undefined; resolving: boolean; sessionLoggedIn: boolean; entitlement: BillingEntitlement }): InsightsAccess`.
   Evaluate in this order:
 
   | # | Condition | State |
   |---|---|---|
-  | 1 | profile unknown (query pending) | `resolving` (internal, not rendered as a state: the gate shows a skeleton) |
+  | 1 | `resolving` (profile, session or entitlement query still loading) | `resolving` (the gate shows the page skeleton, never a locked page) |
   | 2 | `holdsCapability(entitlement, INSIGHTS_CAPABILITY)` | `granted` |
   | 3 | `profile.kind === "local"` | `local_profile` |
-  | 4 | cloud-linked and `!profile.is_signed_in` | `signed_out` |
+  | 4 | cloud-linked and (`!profile.is_signed_in` or `!sessionLoggedIn`) | `signed_out` |
   | 5 | `lacksCapability(entitlement, INSIGHTS_CAPABILITY)` | `upgrade` |
-  | 6 | anything else (signed in, not established) | `unverified` |
+  | 6 | anything else (signed in, entitlement not established) | `unverified` |
 
   - Household profiles never reach this: the route is hidden and redirected (IG-6).
-  - `useInsightsAccess()` composes `useActiveProfile()` and `useBillingEntitlementState()`. It
-    adds no new IPC.
+  - `useInsightsAccess()` gets its inputs from a new sibling hook in `hooks/useAuth.ts`,
+    `useBillingEntitlementStatus(): { entitlement, resolving, sessionLoggedIn }`.
+    - It shares the exact `profile → session → entitlement` chain of
+      `useBillingEntitlementState()`. Refactor both onto one private helper, so the chain is
+      assembled once.
+    - It leaves `useBillingEntitlementState()`'s return type unchanged for its existing callers.
+    - It adds no new IPC.
   - Only `upgrade` renders `BillingUpgradeAction` (with `CLASSIC_PLAN_LOOKUP_KEY`).
   - `unverified` renders a Retry that invalidates `queryKeys.billingEntitlement`.
 

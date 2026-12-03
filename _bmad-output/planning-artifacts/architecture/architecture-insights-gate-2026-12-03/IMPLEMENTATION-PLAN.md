@@ -30,9 +30,27 @@ P0 ──► P1+P3 ──► P2-tooling ──► P4 ─────────
   - The desktop gate sits on `master` unreleased until the owner cuts v0.6.0.
   - The web copy is a patch file, not a commit.
 
-Rough size (one developer): 41.1 ½ day · 41.2 1 day · 41.3 + 41.4 1 day · 42.1 ½ day ·
-42.2 1 day · 42.3 1½ days · 42.4 ½ day · 42.5 ½ day · 43.1 ½ day · 43.2 ¼ day, about
-**7 days**.
+**Time scope: 2 hours maximum for the whole feature, agent wall-clock**, including the final
+end-to-end validation. Every piece copies an existing pattern. Per-story budgets are in
+IMPLEMENTER-PROMPT §4.1:
+
+| Story | Budget |
+|---|---|
+| 41.1 | 5 min |
+| 41.2 | 15 min |
+| 41.3 | 3 min |
+| 41.4 | 12 min |
+| 42.1 | 6 min |
+| 42.2 | 10 min |
+| 42.3 | 18 min |
+| 42.4 | 4 min |
+| 42.5 | 7 min |
+| 43.1 | 5 min |
+| 43.2 | 2 min |
+| Final end-to-end validation | 25 min |
+
+**Testing strategy:** minimal per story (it compiles, and its own new tests pass). Full suites
+and one end-to-end journey spec (`insights-journey.spec.ts`) run once, at the end.
 
 ## P0 — Decisions on paper → Story 41.1
 
@@ -80,7 +98,7 @@ Owner runs (recorded in the 43.2 checklist):
 
 | Story | Delivers | Spine |
 |---|---|---|
-| 42.1 | `INSIGHTS_CAPABILITY`, `CLASSIC_PLAN_LOOKUP_KEY`, `insightsAccessOf`, `useInsightsAccess`, unit tests | IG-5 |
+| 42.1 | `INSIGHTS_CAPABILITY`, `CLASSIC_PLAN_LOOKUP_KEY`, `useBillingEntitlementStatus` (adds the missing `resolving` flag), `insightsAccessOf`, `useInsightsAccess`, unit tests | IG-5 |
 | 42.2 | Rust gate on `get_spending_trends`, `generate_trends_insight`, `get_projection_input`, all `get_/set_/clear_retirement_*`. `get_yearly_summary` stays open | IG-8 |
 | 42.3 | `routes/insights.tsx` layout + `InsightsGate` + `InsightsLockedPage`, i18n, `grantInsights()` helper, every existing Insights spec migrated | IG-6, IG-7, IG-12 |
 | 42.4 | One-time moved notice, profile-scoped dismissal | IG-10 |
