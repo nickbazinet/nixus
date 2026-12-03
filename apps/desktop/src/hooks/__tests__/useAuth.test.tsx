@@ -234,6 +234,7 @@ describe("useAuth", () => {
     expect(invalidatedKeys()).toEqual([
       ["auth", "session"],
       ["active-profile"],
+      queryKeys.household.all,
     ]);
 
     // And invalidation does not smuggle the read back in
@@ -322,6 +323,22 @@ describe("useAuth", () => {
     expect(removedKeys()).toContainEqual(["cloud-ai-premium"]);
     expect(invalidatedKeys()).not.toContainEqual(["cloud-ai-premium"]);
     expect(queryClient.getQueryData(queryKeys.cloudAiPremium)).toBeUndefined();
+  });
+
+  // `eligible` in the household status reads THIS account's entitlement, and a status fetched
+  // before the sign-in is otherwise served forever (`staleTime: Infinity`): the page then says
+  // the plan is missing for an account that holds it.
+  it("re-reads the household status when a sign-in completes", async () => {
+    invokeMock.mockResolvedValue({ status: "LoggedOut" });
+
+    render(<SessionHarness />);
+    await settleQueries(() => listenMock.mock.calls.length > 0);
+
+    act(() => {
+      fireCallbackEvent();
+    });
+
+    expect(invalidatedKeys()).toContainEqual(queryKeys.household.all);
   });
 
   it("sweeps the entitlement away with the rest of the account on sign-out", async () => {
@@ -478,6 +495,7 @@ describe("useAuth", () => {
     expect(invalidatedKeys()).toEqual([
       ["auth", "session"],
       ["active-profile"],
+      queryKeys.household.all,
     ]);
   });
 

@@ -7,6 +7,7 @@ import { HouseholdSettings } from "@/components/household/HouseholdSettings";
 import { ValuesVisibilityProvider } from "@/contexts/ValuesVisibilityContext";
 import type { HouseholdStatus } from "@/hooks/useHousehold";
 import type { SentInvite } from "@/hooks/useHouseholdAdmin";
+import { queryKeys } from "@/lib/constants";
 import en from "@/locales/en.json";
 
 declare global {
@@ -373,6 +374,23 @@ describe("Settings › Household", () => {
     ).toBe(true);
     // Nothing can be created from this state.
     expect(find("household-create-open")).toBeNull();
+  });
+
+  /**
+   * `eligible` is a reading of the signed-in account's entitlement, which no `household:status`
+   * event announces. A status cached before the sign-in (or before the plan landed) used to be
+   * served forever, so the page told an entitled account its plan lacked the household.
+   */
+  it("re-reads eligibility on every visit instead of serving the status cached before sign-in", async () => {
+    queryClient.setQueryData(
+      queryKeys.household.status,
+      status({ eligible: false, sync_ready: false })
+    );
+    backend.status = status({ eligible: true, sync_ready: false });
+    await render();
+
+    expect(find("household-eligibility-plan")).toBeNull();
+    expect(find("household-eligibility-sync")?.dataset.met).toBe("false");
   });
 
   /** The same checklist, with the plan granted: sync becomes something the member can act on. */

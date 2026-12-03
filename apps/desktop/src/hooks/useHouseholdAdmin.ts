@@ -180,7 +180,11 @@ export function eligibilityOf(
 
 /** What Settings › Household branches on, in one hook so the page derives nothing itself. */
 export function useHouseholdSettings() {
-  const statusQuery = useHouseholdStatus();
+  // `eligible` and `sync_ready` are readings of the signed-in account, its entitlement and the
+  // open dataset's sync state, none of which emits `household:status` (a sign-in, a plan change
+  // or turning sync on). A status read before any of them would otherwise be served forever, so
+  // the page that reports them re-reads on every visit.
+  const statusQuery = useHouseholdStatus({ refetchOnMount: "always" });
   const status = statusQuery.data ?? null;
   const member = isHouseholdMember(status);
 

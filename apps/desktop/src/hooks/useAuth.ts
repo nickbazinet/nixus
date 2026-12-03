@@ -81,6 +81,10 @@ export function useAuthSession({ enabled = true }: { enabled?: boolean } = {}) {
         // Same reasoning again, and the stakes are higher: a retained capability list keeps
         // "Manage my plan" clickable under an account that may hold no plan at all.
         queryClient.removeQueries({ queryKey: queryKeys.billingEntitlement });
+        // The household status carries `eligible`, a reading of THIS account's entitlement. It
+        // is invalidated, not removed: the always-mounted switcher observes it, and a removed
+        // query orphans its observers.
+        queryClient.invalidateQueries({ queryKey: queryKeys.household.all });
       });
 
       if (cleaned) {

@@ -92,11 +92,14 @@ export function isHouseholdMember(status: HouseholdStatus | null): boolean {
  * IPC (every Playwright spec that mocks nothing is in exactly that state), and an always-mounted
  * header control must degrade to "no household" rather than to a broken state.
  */
-export function useHouseholdStatus() {
+export function useHouseholdStatus({
+  refetchOnMount = true,
+}: { refetchOnMount?: boolean | "always" } = {}) {
   return useQuery({
     queryKey: queryKeys.household.status,
     queryFn: () => invoke<HouseholdStatus>("household_status"),
     staleTime: Infinity,
+    refetchOnMount,
     retry: false,
   });
 }
