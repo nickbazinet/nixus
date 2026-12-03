@@ -37,6 +37,14 @@ pub fn owner_object_body(pin: &AccountPin, created_ms: i64) -> Vec<u8> {
 /// owns this prefix yet", which is a first-enable, and mistaking a malformed one for it
 /// would let a second account start a source of truth under the same prefix (AD-7).
 pub fn owner_sub_from_body(body: &[u8]) -> Result<String, AuthError> {
+    // A household's pin is written by the broker, not by a device, and it is the bare marker
+    // `household:<uuid>` rather than the account document (HD-5). Only that exact shape reads as
+    // an owner here: anything else bare stays malformed, so this is not a way to bind a prefix to
+    // an arbitrary string.
+    if let Some(marker) = household_marker(body) {
+        return Ok(marker);
+    }
+
     let document: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| AuthError::MalformedOwnerObject)?;
 
@@ -48,6 +56,24 @@ pub fn owner_sub_from_body(body: &[u8]) -> Result<String, AuthError> {
         .ok_or(AuthError::MalformedOwnerObject)?;
 
     Ok(owner_sub.to_string())
+}
+
+/// `household:<uuid>` and nothing else (no whitespace, no suffix): the broker's create-only pin.
+fn household_marker(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    let id = text.strip_prefix("household:")?;
+
+    let groups: Vec<&str> = id.split('-').collect();
+    let shape = [8usize, 4, 4, 4, 12];
+    let is_uuid = groups.len() == shape.len()
+        && groups.iter().zip(shape).all(|(group, len)| {
+            group.len() == len
+                && group
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
+
+    is_uuid.then(|| text.to_string())
 }
 
 #[cfg(test)]
@@ -85,6 +111,29 @@ mod tests {
             .expect("unknown fields are ignored"),
             SUB
         );
+    }
+
+    #[test]
+    fn the_brokers_household_pin_reads_as_its_own_marker_and_nothing_looser_does() {
+        let marker = "household:9d578c39-220d-45e0-aa60-518d71511f5c";
+        assert_eq!(
+            owner_sub_from_body(marker.as_bytes()).as_deref(),
+            Ok(marker)
+        );
+
+        for body in [
+            "household:",
+            "household:not-a-uuid",
+            "household:9d578c39-220d-45e0-aa60-518d71511f5c\n",
+            "household:9D578C39-220D-45E0-AA60-518D71511F5C",
+            "xhousehold:9d578c39-220d-45e0-aa60-518d71511f5c",
+        ] {
+            assert_eq!(
+                owner_sub_from_body(body.as_bytes()),
+                Err(AuthError::MalformedOwnerObject),
+                "{body:?} must be refused"
+            );
+        }
     }
 
     #[test]
