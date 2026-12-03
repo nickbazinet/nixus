@@ -16,6 +16,9 @@ import { HOSTED_AI_STATUS_TTL_MS, queryKeys } from "@/lib/constants";
  */
 export const ADVANCE_PLAN_LOOKUP_KEY = "advance_monthly_cad";
 
+/** The plan the Insights upsell sells: Classic is the cheapest plan that includes `insights`. */
+export const CLASSIC_PLAN_LOOKUP_KEY = "classic_monthly_cad";
+
 /**
  * Hosted AI through Nixus infrastructure, named once and typed against the shared union so a
  * misspelling is a compile error rather than a gate that silently never opens.
@@ -24,6 +27,9 @@ export const ADVANCE_PLAN_LOOKUP_KEY = "advance_monthly_cad";
  * least one capability", which needs no name at all.
  */
 export const HOSTED_AI_CAPABILITY: BillingCapability = "hosted_ai";
+
+/** The Insights destination (Spending trends, Year summary, Projection, Retirement). */
+export const INSIGHTS_CAPABILITY: BillingCapability = "insights";
 
 /**
  * `get_billing_entitlement`'s wire shape, mirroring Rust's `BillingEntitlementView`.

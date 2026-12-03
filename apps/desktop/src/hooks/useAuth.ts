@@ -248,15 +248,49 @@ export function usePremiumEntitlement(): boolean {
  * every Playwright spec's Tauri mock now carries a `get_billing_entitlement` case (D11).
  */
 export function useBillingEntitlementState(): BillingEntitlement {
+  return useBillingEntitlementChain().entitlement;
+}
+
+/**
+ * The same `profile -> session -> entitlement` answer, plus the two facts an access decision
+ * needs that `useBillingEntitlementState` deliberately hides: whether any link is still loading
+ * (so a gate never flashes a locked page before the answer arrives), and whether the Cognito
+ * session is `LoggedIn` (so a signed-out cloud profile is told to sign in, not to upgrade).
+ */
+export function useBillingEntitlementStatus(): {
+  entitlement: BillingEntitlement;
+  resolving: boolean;
+  sessionLoggedIn: boolean;
+} {
+  const { entitlement, resolving, sessionLoggedIn } = useBillingEntitlementChain();
+
+  return { entitlement, resolving, sessionLoggedIn };
+}
+
+/** The one place the chain is assembled, so the two public readers cannot disagree. */
+function useBillingEntitlementChain(): {
+  entitlement: BillingEntitlement;
+  resolving: boolean;
+  sessionLoggedIn: boolean;
+} {
   const profile = useActiveProfile();
   const isEligibleProfile =
     isAccountProfile(profile.data) && profile.data.is_signed_in;
   const session = useQuery(authSessionQueryOptions(isEligibleProfile));
-  const entitlement = useBillingEntitlement({
-    enabled: isEligibleProfile && session.data?.status === "LoggedIn",
+  const sessionLoggedIn = session.data?.status === "LoggedIn";
+  const query = useBillingEntitlement({
+    enabled: isEligibleProfile && sessionLoggedIn,
   });
 
-  return entitlementOrUnestablished(entitlement.data);
+  return {
+    entitlement: entitlementOrUnestablished(query.data),
+    // `isLoading`, never `isPending`: a disabled query sits at `pending` forever.
+    resolving:
+      profile.isLoading ||
+      (isEligibleProfile && session.isLoading) ||
+      (isEligibleProfile && sessionLoggedIn && query.isLoading),
+    sessionLoggedIn,
+  };
 }
 
 /**
