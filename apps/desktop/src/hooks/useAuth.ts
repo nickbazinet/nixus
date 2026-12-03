@@ -17,6 +17,7 @@ import {
 import { parseAppError } from "@/lib/appError";
 import { clearProfileScopedState } from "@/lib/datasetSwitch";
 import { useActiveProfile } from "@/hooks/useDatasets";
+import { householdIdOfDataset } from "@/lib/householdScope";
 import type { AuthState } from "@/lib/types";
 
 /**
@@ -176,10 +177,23 @@ export interface PremiumEntitlementState {
  * Costs no extra IPC. Every read here is an existing shared query key, so additional callers attach
  * as observers of caches the shell already holds rather than issuing their own commands.
  */
+/**
+ * Whether the open profile belongs to a signed-in Nixus Cloud ACCOUNT: a cloud-linked profile, or
+ * the household ledger, which is opened by that same account. The plan is the account's, not the
+ * dataset's, so it must read the same in both views.
+ */
+function isAccountProfile(
+  profile: Parameters<typeof householdIdOfDataset>[0] | null | undefined,
+): profile is NonNullable<typeof profile> {
+  if (profile === null || profile === undefined) return false;
+
+  return profile.kind === "cloud-linked" || householdIdOfDataset(profile) !== null;
+}
+
 export function usePremiumEntitlementState(): PremiumEntitlementState {
   const profile = useActiveProfile();
   const isEligibleProfile =
-    profile.data?.kind === "cloud-linked" && profile.data.is_signed_in;
+    isAccountProfile(profile.data) && profile.data.is_signed_in;
   const session = useQuery(authSessionQueryOptions(isEligibleProfile));
   const isSessionLoggedIn = session.data?.status === "LoggedIn";
   const premium = useCloudAiPremium({
@@ -202,7 +216,7 @@ export function usePremiumEntitlementState(): PremiumEntitlementState {
 export function useSignedInFirstName(): string | null {
   const profile = useActiveProfile();
   const isEligibleProfile =
-    profile.data?.kind === "cloud-linked" && profile.data.is_signed_in;
+    isAccountProfile(profile.data) && profile.data.is_signed_in;
   const session = useQuery(authSessionQueryOptions(isEligibleProfile));
   if (session.data?.status !== "LoggedIn") return null;
   const first = session.data.name?.trim().split(/\s+/)[0];
@@ -236,7 +250,7 @@ export function usePremiumEntitlement(): boolean {
 export function useBillingEntitlementState(): BillingEntitlement {
   const profile = useActiveProfile();
   const isEligibleProfile =
-    profile.data?.kind === "cloud-linked" && profile.data.is_signed_in;
+    isAccountProfile(profile.data) && profile.data.is_signed_in;
   const session = useQuery(authSessionQueryOptions(isEligibleProfile));
   const entitlement = useBillingEntitlement({
     enabled: isEligibleProfile && session.data?.status === "LoggedIn",

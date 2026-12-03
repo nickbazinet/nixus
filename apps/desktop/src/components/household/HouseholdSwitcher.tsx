@@ -3,15 +3,11 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { House } from "lucide-react";
 import { focusRing } from "@nixus/shared";
-import { AccountAvatar } from "@/components/auth/AccountAvatar";
-import { useActiveProfile } from "@/hooks/useDatasets";
 import {
   useHouseholdSwitcher,
   type HouseholdContext,
 } from "@/hooks/useHousehold";
-import { useUserAvatar } from "@/hooks/useProfile";
 import { useCompletedMoveToasts } from "@/hooks/useHouseholdMove";
-import { deriveProfileSource } from "@/lib/profileSource";
 import { cn } from "@/lib/utils";
 
 /** The two options, in the order the mockups put them: Me first, the household second. */
@@ -50,15 +46,6 @@ function optionClass(checked: boolean) {
 export function HouseholdSwitcher() {
   const { t } = useTranslation();
   const switcher = useHouseholdSwitcher();
-  const activeProfile = useActiveProfile();
-  const source = deriveProfileSource(activeProfile.data);
-  // The account menu beside it reads the same key with the same source, so sharing its cache entry
-  // is what keeps the always-mounted switcher from adding an invoke of its own (D11) — and it is
-  // gated on there being a switcher at all, so a shell with no household asks for nothing extra.
-  const avatar = useUserAvatar({
-    sourceKey: source.source_key,
-    enabled: switcher.visible,
-  });
   const refs = useRef<Partial<Record<HouseholdContext, HTMLButtonElement | null>>>({});
   // Story 39.4's "<Item> is now in <household>" toast. Mounted HERE because the switcher is the
   // one always-mounted household surface: a move finishes on the publisher's cycle, which may be
@@ -143,23 +130,13 @@ export function HouseholdSwitcher() {
             className={optionClass(checked)}
             data-testid={`household-switcher-${option}`}
           >
-            {option === "me" ? (
-              <AccountAvatar
-                avatar={avatar.data}
-                premium={false}
-                sizeClassName="size-5"
-                // Decorative: the option's own text names it.
-                alt=""
-                imageTestId="household-switcher-me-avatar"
-                placeholderTestId="household-switcher-me-monogram"
-              />
-            ) : (
+            {option === "household" ? (
               <House
                 className="icon-gradient size-4 shrink-0"
                 strokeWidth={1.75}
                 aria-hidden="true"
               />
-            )}
+            ) : null}
             <span className="truncate max-w-[12rem]">{label(option)}</span>
             {option === "household" && switcher.syncActive ? (
               // Reinforcement only: `sync.stateSyncing` is the words, carried by the rail's own
