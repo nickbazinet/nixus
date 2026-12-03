@@ -11,8 +11,7 @@
 # bundle is interpreted as ESM by any Node that resolves this package's own
 # `"type": "module"` up the directory tree, and the handler then exports nothing.
 #
-# `--target=node22` matches the template's `nodejs22.x` runtime (household spine,
-# Stack table). It is deliberately NOT node24 as in api-billing: a bundle targeted
+# `--target=node26` matches the template's `nodejs26.x` runtime. A bundle targeted
 # at a newer runtime than the one it is deployed to fails at load with a syntax
 # error rather than at build time.
 #
@@ -30,7 +29,7 @@ build-HouseholdFunction:
 	$(ESBUILD) $(ENTRY_POINT) \
 		--bundle \
 		--platform=node \
-		--target=node22 \
+		--target=node26 \
 		--format=cjs \
 		--main-fields=module,main \
 		--log-level=warning \
@@ -46,7 +45,7 @@ build-HouseholdLifecycleFunction:
 	$(ESBUILD) $(LIFECYCLE_ENTRY_POINT) \
 		--bundle \
 		--platform=node \
-		--target=node22 \
+		--target=node26 \
 		--format=cjs \
 		--main-fields=module,main \
 		--log-level=warning \

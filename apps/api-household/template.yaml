@@ -3,7 +3,7 @@ Transform: AWS::Serverless-2016-10-31
 Description: >-
   Nixus household membership stack (stack nixus-household): one Regional REST API
   mapped onto the existing api.nixusapp.com domain at the key v1/household, one
-  Node.js 22 ARM64 Lambda serving every household route, and one retained
+  Node.js 26 ARM64 Lambda serving every household route, and one retained
   on-demand DynamoDB table holding HOUSEHOLD#<hid>/{META, MEMBER#, INVITE#,
   EVENT#}, USER#<sub>/MEMBERSHIP and INVITEE#<hmac>/INVITE# (household HD-5).
   See the comments below for the binding rules.
@@ -120,11 +120,10 @@ Parameters:
 
 Globals:
   Function:
-    # Node.js 22 ARM64, as the household spine's Stack table and Story 36.3 fix it.
-    # Deliberately NOT nodejs24.x as in api-account and api-billing: the runtime is
-    # part of the story's acceptance criteria, and the esbuild --target in the
-    # Makefile matches it so a bundle can never be newer than the runtime loading it.
-    Runtime: nodejs22.x
+    # Node.js 26 ARM64, the same runtime as every nixus API stack. The esbuild
+    # --target in the Makefile matches it so a bundle can never be newer than the
+    # runtime loading it.
+    Runtime: nodejs26.x
     Architectures:
       - arm64
     MemorySize: 512

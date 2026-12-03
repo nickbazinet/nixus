@@ -63,15 +63,14 @@ const DECLARED = JSON.stringify({
 });
 
 describe("template conventions", () => {
-  /* Node 22 ARM64, as the household spine's Stack table and Story 36.3 fix it -
-   * deliberately NOT api-billing's nodejs24.x, and the esbuild target matches so
+  /* Node 26 ARM64, like every nixus API stack, and the esbuild target matches so
    * a bundle can never be newer than the runtime loading it. */
-  it("is a SAM template on Node 22 ARM64, matching its own build target", () => {
+  it("is a SAM template on Node 26 ARM64, matching its own build target", () => {
     expect(TEMPLATE.doc.Transform).toBe("AWS::Serverless-2016-10-31");
-    expect(TEMPLATE.doc.Globals.Function.Runtime).toBe("nodejs22.x");
+    expect(TEMPLATE.doc.Globals.Function.Runtime).toBe("nodejs26.x");
     expect(TEMPLATE.doc.Globals.Function.Architectures).toEqual(["arm64"]);
-    expect(MAKEFILE).toContain("--target=node22");
-    expect(PACKAGE_JSON).toContain('"node": ">=22"');
+    expect(MAKEFILE).toContain("--target=node26");
+    expect(PACKAGE_JSON).toContain('"node": ">=26"');
   });
 
   it("declares every parameter the deploy passes, with a description", () => {
