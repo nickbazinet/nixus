@@ -149,13 +149,18 @@ export function SharedMemberSplit({
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid={testId}>
       {parts.map((group) => {
-        const name = group.isMine
-          ? t("household.sharedSplitYou")
-          : (nameOf(group.memberSub) ?? t("household.sharedByMemberUnnamed"));
+        // The member's OWN face, from the roster, and not the initial of the word "You" — mockup
+        // `02-hh-accounts` draws the two members' monograms side by side here, so a "Y" would be
+        // the one avatar in the pair that is not a person.
+        const monogramName =
+          nameOf(group.memberSub) ??
+          (group.isMine
+            ? t("household.sharedSplitYou")
+            : t("household.sharedByMemberUnnamed"));
 
         return (
           <span key={group.memberSub} className="inline-flex items-center gap-1.5">
-            <MemberAvatar name={name} />
+            <MemberAvatar name={monogramName} />
             <span className="money">
               <Money
                 cents={amountOf(group)}

@@ -8,6 +8,7 @@ import { HouseholdEligibilityChecklist } from "@/components/household/HouseholdE
 import { HouseholdMemberPanel } from "@/components/household/HouseholdMemberPanel";
 import { InvitePartnerCard } from "@/components/household/InvitePartnerCard";
 import { WhatYouShareCard } from "@/components/household/WhatYouShareCard";
+import { WhatMemberCanSeeCard } from "@/components/household/WhatMemberCanSeeCard";
 import { useHouseholdSettings } from "@/hooks/useHouseholdAdmin";
 import { useActiveProfile } from "@/hooks/useDatasets";
 import { useUserProfile } from "@/hooks/useProfile";
@@ -47,6 +48,12 @@ export function HouseholdSettings() {
     // is still correct — the pending rows are local, and the service refuses `household_full`
     // anyway, which is the only authority on capacity.
     const liveMembers = membership === null ? 1 : live.length;
+    // The other live member, for the privacy card's title. `null` while the roster is in flight or
+    // in a household of one: UX-DR19's card is about the BOUNDARY, which holds either way, and
+    // naming the wrong person on a privacy claim is the one mistake it may not make.
+    const partnerName =
+      live.find((member) => member.member_sub !== membership?.member_sub)
+        ?.display_name ?? null;
 
     return (
       <div className="flex flex-col gap-grid-gap" data-testid="household-settings">
@@ -59,9 +66,18 @@ export function HouseholdSettings() {
           maxMembers={membership?.household.max_members}
           sentInvites={settings.sentInvites}
         />
-        {/* FR-17: what this member currently shows the other one, with the values they see. It
-          * renders nothing in household view, where the open ledger is not the member's own. */}
-        <WhatYouShareCard />
+        {/* Mockup `14-set-member` sets these two side by side, and they are one thought in two
+          * halves: what crosses (FR-17) and what cannot (UX-DR19). Both render nothing in
+          * household view, where the open ledger is not the member's own. */}
+        <div className="grid gap-grid-gap md:grid-cols-2 md:items-start">
+          <WhatYouShareCard />
+          <WhatMemberCanSeeCard
+            householdName={
+              settings.status?.household_name ?? membership?.household.name ?? ""
+            }
+            memberName={partnerName}
+          />
+        </div>
       </div>
     );
   }

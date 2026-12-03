@@ -13,6 +13,7 @@ import {
 } from "@nixus/shared";
 import { MetricTile } from "@/components/shared/MetricTile";
 import { PageHeader } from "@/components/shared/PageHeader";
+import { FromMemberChip } from "@/components/household/FromMemberChip";
 import { useBudgetSummary } from "@/hooks/useDashboard";
 import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useHouseholdMe } from "@/hooks/useHouseholdAdmin";
@@ -72,7 +73,14 @@ export function HouseholdToday() {
     <div className="flex flex-col gap-grid-gap" data-testid="household-today">
       <PageHeader
         title={t("nav.today")}
-        subtitle={subtitleOf(t, feed.entries, nameOf)}
+        // Mockup `01-hh-today`: "⌂ OUR HOME · TODAY", and no month navigator. The kicker names
+        // THIS surface rather than the Finance module the route derives, because the household
+        // name already occupies the slot the module would have explained — and the shared ledger's
+        // opening question ("what changed while I was away") is not a question about a month, so a
+        // period control here would offer to move a view that does not read the period.
+        eyebrow={t("nav.today")}
+        period={false}
+        subtitle={subtitleOf(t, feed.entries, nameOf, feed.mySub)}
         actions={
           <Button
             variant="outline"
@@ -147,13 +155,19 @@ export function HouseholdToday() {
 function subtitleOf(
   t: (key: string, options?: Record<string, unknown>) => string,
   entries: HouseholdFeedEntry[],
-  nameOf: (sub: string) => string | null
+  nameOf: (sub: string) => string | null,
+  mySub: string | null
 ): string {
   const stands = t("household.todayStands");
   if (entries.length === 0) return stands;
 
   const authors = new Set(entries.map((entry) => entry.member_sub));
-  const name = authors.size === 1 ? nameOf(entries[0].member_sub) : null;
+  // Never this member's own name: "Nicolas made 3 changes since you last looked" tells the person
+  // who made them about themselves in the third person (UX-DR4).
+  const name =
+    authors.size === 1 && entries[0].member_sub !== mySub
+      ? nameOf(entries[0].member_sub)
+      : null;
 
   return name
     ? `${stands} ${t("household.todayChangesBy", { name, count: entries.length })}`
@@ -205,7 +219,7 @@ function ChangeFeed({
               >
                 <div className="min-w-0">
                   <p className="text-body text-ink">
-                    {t(sentenceKeyOf(entry), {
+                    {t(sentenceKeyOf(entry, entry.member_sub === feed.mySub), {
                       name: nameOf(entry.member_sub) ?? t("household.todayFeedSomeone"),
                       entity: entry.entity,
                       detail: entry.detail ?? "",
@@ -216,15 +230,15 @@ function ChangeFeed({
                     {relativeChangeAge(entry.changed_at, i18n.language)}
                   </p>
                 </div>
+                {/* UX-DR4: the same avatar chip the budget rows carry (39.3), never a grey
+                  * sentence — the month-end question is WHOSE card this was, and the roster's
+                  * faces are the two the header already shows. */}
                 {entry.from_member_sub && (
-                  <span
-                    className="shrink-0 rounded-pill bg-surface-muted px-3 py-1 text-caption text-ink-dim"
-                    data-testid="household-feed-from-chip"
-                  >
-                    {t("household.todayFeedFrom", {
-                      name:
-                        nameOf(entry.from_member_sub) ?? t("household.todayFeedSomeone"),
-                    })}
+                  <span className="shrink-0" data-testid="household-feed-from-chip">
+                    <FromMemberChip
+                      name={nameOf(entry.from_member_sub)}
+                      isMine={entry.from_member_sub === feed.mySub}
+                    />
                   </span>
                 )}
               </li>
@@ -236,8 +250,12 @@ function ChangeFeed({
   );
 }
 
-/** One i18n key per (kind, action) pair, so no sentence is assembled from fragments. */
-function sentenceKeyOf(entry: HouseholdFeedEntry): string {
+/**
+ * One i18n key per (kind, action) pair — and a parallel `…Mine` sentence for the member's own
+ * changes, so "You added…" is a whole sentence rather than "You" interpolated into "{{name}} a
+ * ajouté" (UX-DR13: the feed reads as prose in both locales, never as fragments).
+ */
+function sentenceKeyOf(entry: HouseholdFeedEntry, isMine: boolean): string {
   const kind =
     entry.kind === "project_contribution"
       ? "Project"
@@ -248,7 +266,7 @@ function sentenceKeyOf(entry: HouseholdFeedEntry): string {
           : "Asset";
   const action = entry.action === "added" ? "Added" : "Updated";
 
-  return `household.todayFeed${kind}${action}`;
+  return `household.todayFeed${kind}${action}${isMine ? "Mine" : ""}`;
 }
 
 /**

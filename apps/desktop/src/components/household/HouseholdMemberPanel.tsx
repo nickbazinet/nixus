@@ -29,6 +29,7 @@ import { MemberLeftNote } from "@/components/household/MemberLeftNote";
 import { RemoveMemberDialog } from "@/components/household/RemoveMemberDialog";
 import { useRenameHousehold } from "@/hooks/useHouseholdAdmin";
 import { useHouseholdSwitcher } from "@/hooks/useHousehold";
+import { useSharedItemCount } from "@/hooks/useShareWithHousehold";
 
 /** The chip each membership state reads as (37.1's vocabulary). */
 const STATUS_KEYS: Record<string, string> = {
@@ -58,6 +59,7 @@ export function HouseholdMemberPanel({
 }) {
   const { t, i18n } = useTranslation();
   const switcher = useHouseholdSwitcher();
+  const sharedItemCount = useSharedItemCount();
   const [renaming, setRenaming] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [removing, setRemoving] = useState<Member | null>(null);
@@ -137,6 +139,13 @@ export function HouseholdMemberPanel({
                 key={member.member_sub}
                 member={member}
                 isSelf={member.member_sub === selfSub}
+                // Mockup `14-set-member`'s "· shares N items": known for THIS member only, from
+                // the flags on their own ledger. A partner's count lives in their projection,
+                // which Settings (a personal-ledger surface) cannot read — so their row omits the
+                // clause rather than guessing a number about someone else's privacy.
+                sharedItemCount={
+                  member.member_sub === selfSub ? sharedItemCount : null
+                }
                 locale={i18n.language}
                 onRemove={() => setRemoving(member)}
               />
@@ -218,11 +227,14 @@ export function HouseholdMemberPanel({
 function MemberRow({
   member,
   isSelf,
+  sharedItemCount,
   locale,
   onRemove,
 }: {
   readonly member: Member;
   readonly isSelf: boolean;
+  /** How many personal items this member shares, or `null` when this computer cannot know. */
+  readonly sharedItemCount: number | null;
   readonly locale: string;
   readonly onRemove: () => void;
 }) {
@@ -233,6 +245,18 @@ function MemberRow({
   // a menu on one's own row could only ever be a control that fails. A `removed` tombstone has
   // nothing left to remove.
   const removable = !isSelf && member.status !== "removed";
+  // "Member since Dec 2 · shares 2 items". Each clause is dropped rather than rendered empty when
+  // its fact is missing: a row reading "· shares items" would be worse than the date alone.
+  const subLine = [
+    t("household.memberSince", {
+      date: formatHouseholdDate(member.joined_at, locale),
+    }),
+    sharedItemCount !== null && sharedItemCount > 0
+      ? t("household.memberSharesItems", { count: sharedItemCount })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <li
@@ -252,10 +276,8 @@ function MemberRow({
             ? t("household.memberYou", { name: member.display_name })
             : member.display_name}
         </p>
-        <p className="mt-0.5 text-caption text-ink-dim">
-          {t("household.memberSince", {
-            date: formatHouseholdDate(member.joined_at, locale),
-          })}
+        <p className="mt-0.5 text-caption text-ink-dim" data-testid="household-member-meta">
+          {subLine}
         </p>
       </div>
       <Badge

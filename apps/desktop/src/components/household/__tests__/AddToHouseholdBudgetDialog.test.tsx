@@ -107,6 +107,18 @@ describe("AddToHouseholdBudgetDialog (mockup 09-p-transactions)", () => {
     expect(find("add-to-household-summary")?.textContent).toContain("IGA #8123");
     expect(find("same-name-chip")?.textContent).toBe(EN["household.assignSameName"]);
     expect(find("household-category-select")?.textContent).toContain("Groceries");
+    // Mockup `09-p-transactions` puts the chip beside the selected value, inside the control: it
+    // is a claim about THAT category, so it has to move with it.
+    expect(
+      find("household-category-select")?.querySelector(
+        "[data-testid='same-name-chip']"
+      )
+    ).not.toBeNull();
+    // The footer sits inside the panel beside the offline note, not as a bar bled past its
+    // padding (the overhang of the pre-fix layout).
+    const footer = document.body.querySelector("[data-slot='dialog-footer']");
+    expect(footer?.className).not.toMatch(/-mb-card-pad/);
+    expect(footer?.textContent).toContain(EN["household.assignOfflineNote"]);
 
     const body = document.body.textContent ?? "";
     expect(body).toContain("sees it as");

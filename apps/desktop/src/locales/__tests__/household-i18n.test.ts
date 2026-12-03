@@ -90,6 +90,8 @@ const SETTINGS_KEYS = [
   "household.joinSubtitle",
   "household.joinTitle",
   "household.memberCount",
+  "household.memberSharesItems_one",
+  "household.memberSharesItems_other",
   "household.memberSince",
   "household.memberYou",
   "household.openHousehold",
@@ -116,6 +118,15 @@ const SETTINGS_KEYS = [
  * what is currently shared (FR-17, UX-DR5, UX-DR7).
  */
 const SHARING_KEYS = [
+  "household.canSeeEverything",
+  "household.canSeeNever",
+  "household.canSeeNo",
+  "household.canSeeShared_one",
+  "household.canSeeShared_other",
+  "household.canSeeSharedNone",
+  "household.canSeeTitle",
+  "household.canSeeTitleGeneric",
+  "household.canSeeYes",
   "household.shareHelper",
   "household.shareHelperGeneric",
   "household.shareWithHousehold",
@@ -177,6 +188,8 @@ const LEDGER_KEYS = [
   "household.jointAccounts",
   "household.jointAccountsCaption",
   "household.jointDebts",
+  "household.jointGroup",
+  "household.jointGroupDebts",
   "household.seeNetWorth",
   "household.updatedByMember",
   "household.updatedByYou",
@@ -199,6 +212,7 @@ const GRACE_KEYS = [
   "household.graceExplainerTitle",
   "household.graceLapsed",
   "household.graceLapsedDated",
+  "household.graceLapsedLead",
   "household.gracePartner",
   "household.gracePartnerDated",
   "household.graceRenew",
@@ -335,16 +349,23 @@ const TODAY_KEYS = [
   "household.todayDeltaFlat",
   "household.todayDeltaUp",
   "household.todayFeedAccountAdded",
+  "household.todayFeedAccountAddedMine",
   "household.todayFeedAccountUpdated",
+  "household.todayFeedAccountUpdatedMine",
   "household.todayFeedAssetAdded",
+  "household.todayFeedAssetAddedMine",
   "household.todayFeedAssetUpdated",
+  "household.todayFeedAssetUpdatedMine",
   "household.todayFeedEmpty",
   "household.todayFeedEmptyFirst",
   "household.todayFeedExpenseAdded",
+  "household.todayFeedExpenseAddedMine",
   "household.todayFeedExpenseUpdated",
-  "household.todayFeedFrom",
+  "household.todayFeedExpenseUpdatedMine",
   "household.todayFeedProjectAdded",
+  "household.todayFeedProjectAddedMine",
   "household.todayFeedProjectUpdated",
+  "household.todayFeedProjectUpdatedMine",
   "household.todayFeedSomeone",
   "household.todayFeedTitle",
   "household.todayProjects",
@@ -686,6 +707,52 @@ describe("household shell i18n", () => {
     expect(fr["household.whatYouShareEmpty"]).toMatch(/Partager avec le ménage/);
   });
 
+  it("states the boundary of what a partner can see, in both locales (UX-DR19)", () => {
+    // The ✓/✗ card of mockup `14-set-member`. The affirmative lines name the household and the
+    // five fields a projection carries (HD-8); the refusal is a CLOSED claim, so it has to say
+    // "never" and reach the personal ledger as a whole rather than list two examples.
+    for (const locale of [en, fr]) {
+      expect(locale["household.canSeeTitle"]).toContain("{{name}}");
+      expect(locale["household.canSeeTitleGeneric"]).not.toContain("{{");
+      expect(locale["household.canSeeEverything"]).toContain("{{household}}");
+      expect(locale["household.canSeeShared_other"]).toContain("{{count}}");
+      expect(locale["household.canSeeShared_one"]).not.toContain("{{count}}");
+      expect(locale["household.canSeeYes"]).not.toBe(locale["household.canSeeNo"]);
+    }
+    expect(en["household.canSeeNever"]).toMatch(/never/i);
+    expect(en["household.canSeeNever"]).toMatch(/transactions/i);
+    expect(en["household.canSeeNever"]).toMatch(/personal ledger/i);
+    expect(fr["household.canSeeNever"]).toMatch(/jamais/i);
+    expect(fr["household.canSeeNever"]).toMatch(/registre personnel/i);
+  });
+
+  it("keeps the grace deadline inside the sentence the banner emphasises", () => {
+    // Mockup `17-grace-lapsed`: the lead is bold and the END DATE is bold inside the rest, so the
+    // two are separate strings — and the dated form has to keep the placeholder, or the banner
+    // promises a week with no day in it.
+    for (const locale of [en, fr]) {
+      expect(locale["household.graceLapsedLead"]).not.toContain("{{");
+      expect(locale["household.graceLapsedDated"]).toContain("{{date}}");
+      expect(locale["household.graceLapsedDated"]).toContain("{{household}}");
+      expect(locale["household.graceLapsed"]).not.toContain("{{date}}");
+      // The lead states the fact once: repeating it inside the sentence would print it twice.
+      expect(locale["household.graceLapsedDated"]).not.toContain(
+        locale["household.graceLapsedLead"],
+      );
+    }
+  });
+
+  it("marks a joint account group as joint, in both locales", () => {
+    // Mockup `02-hh-accounts`: "Joint · Cash" beside "Shared by <Name>" groups on the same page,
+    // so the group header is what distinguishes money both members edit from money one of them
+    // only shows the other.
+    expect(en["household.jointGroup"]).toBe("Joint · {{type}}");
+    expect(fr["household.jointGroup"]).toContain("{{type}}");
+    expect(fr["household.jointGroup"].toLowerCase()).toContain("conjoint");
+    expect(en["household.jointGroupDebts"]).toBe("Debts");
+    expect(fr["household.jointGroupDebts"]).toBe("Dettes");
+  });
+
   it("states the four facts of leaving, with the copy's name and the partner's", () => {
     // UX-DR19 / mockup `19-leave`: the private copy, what the partner stops seeing, what is NOT
     // touched, and how to come back. The copy's own name is interpolated, because the whole point
@@ -753,8 +820,15 @@ describe("household shell i18n", () => {
         expect(locale["household.todayFeedExpenseAdded"]).toContain(piece);
       }
       expect(locale["household.todayFeedEmpty"]).toContain("{{time}}");
-      // 39.1/39.2: the chip says WHOSE card paid, which is a different member from the author.
-      expect(locale["household.todayFeedFrom"]).toContain("{{name}}");
+      // 39.1/39.2: the chip says WHOSE card paid, which is a different member from the author —
+      // and it is 39.3's avatar chip (`household.fromMember`), not a second spelling of it.
+      expect(locale["household.fromMember"]).toContain("{{name}}");
+      // UX-DR4: a member's own change is addressed to them in the second person, so the `…Mine`
+      // sentence is a whole sentence rather than "You" interpolated into a third-person one.
+      expect(locale["household.todayFeedExpenseAddedMine"]).not.toContain("{{name}}");
+      for (const piece of ["{{entity}}", "{{amount}}", "{{detail}}"]) {
+        expect(locale["household.todayFeedExpenseAddedMine"]).toContain(piece);
+      }
       expect(locale["household.todayBudgetLeft"]).toContain("{{month}}");
     }
     expect(fr["household.todaySettings"]).toMatch(/ménage/i);

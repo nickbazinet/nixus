@@ -70,7 +70,12 @@ const EN = en as Record<string, string>;
  * carry the household's name.
  */
 function translate(key: string, vars?: Record<string, unknown>): string {
-  const template = EN[key] ?? key;
+  const count = vars?.count;
+  const plural =
+    typeof count === "number"
+      ? EN[`${key}_${count === 1 ? "one" : "other"}`]
+      : undefined;
+  const template = plural ?? EN[key] ?? key;
   if (vars === undefined) return template;
 
   return template.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
@@ -149,6 +154,15 @@ interface Backend {
   status: HouseholdStatus;
   me: HouseholdMe;
   sentInvites: SentInvite[];
+  /** Only the fields the share list and the "shares N items" count read. */
+  accounts: {
+    id: number;
+    name: string;
+    institution: string | null;
+    account_type: string;
+    balance_cents: number;
+    share_with_household: boolean;
+  }[];
 }
 
 describe("Settings › Household", () => {
@@ -164,6 +178,7 @@ describe("Settings › Household", () => {
       status: status(),
       me: membershipOf(null),
       sentInvites: [],
+      accounts: [],
     };
 
     invokeMock.mockImplementation(
@@ -175,6 +190,10 @@ describe("Settings › Household", () => {
             return Promise.resolve(backend.me);
           case "household_sent_invites":
             return Promise.resolve(backend.sentInvites);
+          case "get_accounts":
+            return Promise.resolve(backend.accounts);
+          case "get_assets":
+            return Promise.resolve([]);
           case "list_datasets":
             return Promise.resolve([
               {
@@ -551,8 +570,7 @@ describe("Settings › Household", () => {
   /**
    * FR-41: a member whose plan lapsed is still a member, so they see their household rather than
    * an eligibility checklist telling them they were removed from it.
-   */
-  it("shows a grace member their household and not the eligibility checklist", async () => {
+   */  it("shows a grace member their household and not the eligibility checklist", async () => {
     backend.status = status({
       household_id: "hh-1",
       household_name: "Our home",
@@ -569,5 +587,60 @@ describe("Settings › Household", () => {
 
     expect(find("household-member-panel")).not.toBeNull();
     expect(find("household-eligibility")).toBeNull();
+  });
+
+  /**
+   * UX-DR19 (mockup `14-set-member`): the privacy card beside "What you share" — two ✓ lines for
+   * what the partner does see and one ✗ for the personal ledger that never crosses.
+   */
+  it("states what the partner can and cannot see, naming them and counting the shared items", async () => {
+    backend.status = status({
+      household_id: "hh-1",
+      household_name: "Our home",
+      member_status: "active",
+      dataset_id: HOUSEHOLD_DATASET,
+    });
+    backend.me = roster(2);
+    backend.accounts = [
+      {
+        id: 1,
+        name: "Self-Managed TFSA",
+        institution: "Wealthsimple",
+        account_type: "tfsa",
+        balance_cents: 11_744_593,
+        share_with_household: true,
+      },
+      {
+        id: 2,
+        name: "Chequing",
+        institution: "Desjardins",
+        account_type: "chequing",
+        balance_cents: 100_000,
+        share_with_household: false,
+      },
+    ];
+    await render();
+
+    const card = find("what-member-can-see-card");
+    expect(card?.textContent).toContain("What Émilie can see");
+    expect(card?.textContent).toContain("Everything in Our home");
+    expect(card?.textContent).toContain("the item you share");
+    expect(card?.textContent).toContain("Never your transactions");
+
+    const rows = container.querySelectorAll(
+      '[data-testid="what-member-can-see-row"]'
+    );
+    expect(rows.length).toBe(3);
+    expect([...rows].map((row) => row.getAttribute("data-allowed"))).toEqual([
+      "true",
+      "true",
+      "false",
+    ]);
+
+    // The same count, on the member's own row (mockup's "· shares N items"). The partner's row
+    // carries no count: their flags live in a projection this ledger cannot read.
+    const metas = container.querySelectorAll('[data-testid="household-member-meta"]');
+    expect(metas[0].textContent).toBe("Member since Dec 2 · shares 1 item");
+    expect(metas[1].textContent).toBe("Member since Dec 2");
   });
 });

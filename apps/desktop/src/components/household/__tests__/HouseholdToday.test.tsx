@@ -268,12 +268,48 @@ describe("HouseholdToday (story 40.1)", () => {
     expect(entries[0].textContent).toContain("2 hours ago");
     expect(entries[1].textContent).toContain("Émilie updated the Mortgage balance to");
 
-    // 39.1/39.2: only the row paid from a member's personal card carries the chip.
-    const chips = container.querySelectorAll(
-      "[data-testid='household-feed-from-chip']",
-    );
+    // 39.1/39.2: only the row paid from a member's personal card carries the chip, and it is
+    // 39.3's avatar chip (UX-DR4) rather than a grey sentence.
+    const chips = container.querySelectorAll("[data-testid='from-member-chip']");
     expect(chips.length).toBe(1);
-    expect(chips[0].textContent).toBe("From Émilie");
+    expect(chips[0].textContent).toContain("From Émilie");
+    expect(
+      chips[0].querySelector("[data-testid='from-member-avatar']")?.textContent,
+    ).toBe("É");
+  });
+
+  /** AC2 / UX-DR4: the member's OWN change is addressed to them, never in the third person. */
+  it("reads a member's own change as 'You added…' and chips it as 'From you'", async () => {
+    backend.entries = [
+      expenseEntry({
+        member_sub: ME,
+        row_id: 9,
+        entity: "IGA",
+        amount_cents: 9_712,
+        from_member_sub: ME,
+      }),
+    ];
+    await mount();
+
+    const entry = container.querySelector("[data-testid='household-feed-entry']");
+    expect(entry?.textContent).toContain("You added IGA · $97.12 to Groceries");
+    expect(entry?.textContent).not.toContain("Nicolas added");
+    expect(
+      container.querySelector("[data-testid='from-member-chip']")?.textContent,
+    ).toBe("From you");    // The subtitle does not tell the member about themselves in the third person either.
+    expect(
+      container.querySelector("[data-testid='page-subtitle']")?.textContent ?? "",
+    ).not.toContain("Nicolas");
+  });
+
+  /** AC1 / UX-DR2: "⌂ OUR HOME · TODAY", and no month navigator (mockup `01-hh-today`). */
+  it("kickers the household and the surface, and offers no month navigator", async () => {
+    await mount();
+
+    const eyebrow = container.querySelector("[data-testid='household-eyebrow']");
+    expect(eyebrow?.textContent).toContain("Our home");
+    expect(eyebrow?.textContent).toContain("Today");
+    expect(container.querySelector("[data-testid='month-navigator']")).toBeNull();
   });
 
   /** AC3: nothing applied since the mark reads as "Nothing new since <time>." */

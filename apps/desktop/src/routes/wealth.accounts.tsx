@@ -197,11 +197,25 @@ function AccountSectionCard({
 }) {
   const { t, i18n } = useTranslation();
   const maskProps = useMaskProps();
+  const { inHousehold } = useInHouseholdView();
 
   const total = section.isLiability
     ? sumLiabilityOwedCents(section.accounts)
     : sumBalanceCents(section.accounts) +
       sumLinkedStockValueCents(section.accounts, stocksByAccount);
+
+  // Mockup `02-hh-accounts`: "Joint · Cash", "Joint · Debts". In the shared ledger every one of
+  // these cards holds accounts BOTH members edit, and the page also carries "Shared by <Name>"
+  // groups below — a bare "Cash" beside them would leave the two kinds of ownership
+  // indistinguishable at a glance. The liability card says Debts rather than Credit there,
+  // because the household's own stat card above it already reads "Joint debts".
+  const title = inHousehold
+    ? t("household.jointGroup", {
+        type: section.isLiability
+          ? t("household.jointGroupDebts")
+          : t(section.labelKey),
+      })
+    : t(section.labelKey);
 
   return (
     <Card
@@ -210,7 +224,7 @@ function AccountSectionCard({
       }
     >
       <CardHeader>
-        <CardTitle icon={section.icon}>{t(section.labelKey)}</CardTitle>
+        <CardTitle icon={section.icon}>{title}</CardTitle>
         <CardAction className="self-center pr-11">
           <span className="money text-h1 font-bold text-ink">
             <Money
@@ -223,7 +237,7 @@ function AccountSectionCard({
         </CardAction>
       </CardHeader>
       <CardContent>
-        <ul aria-label={t(section.labelKey)}>
+        <ul aria-label={title}>
           {section.accounts.map((account) => (
             <AccountRow
               key={account.id}

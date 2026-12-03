@@ -160,6 +160,14 @@ describe("read-only grace experience (37.6)", () => {
     expect(banner?.getAttribute("role")).toBe("status");
     expect(banner?.textContent).toContain("Dec 8");
     expect(banner?.textContent).toContain("Our home");
+    // Mockup `17-grace-lapsed` emphasises the fact and the deadline: the lead is its own element
+    // and the date is bolded INSIDE the sentence, so neither can be lost to a translation that
+    // reorders the clause.
+    expect(find("household-grace-lead")?.textContent).toBe(
+      EN["household.graceLapsedLead"]
+    );
+    expect(find("household-grace-date")?.textContent).toBe("Dec 8");
+    expect(find("household-grace-date")?.tagName).toBe("STRONG");
     expect(find("household-grace-renew")?.textContent).toBe(
       EN["household.graceRenew"]
     );

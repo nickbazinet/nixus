@@ -29,6 +29,13 @@ interface HouseholdTodayFeedAnswer {
 export interface HouseholdFeedModel {
   entries: HouseholdFeedEntry[];
   since: string | null;
+  /**
+   * The member THIS computer is, from the open household dataset's own registry entry — `null`
+   * outside household view. Carried here rather than taken from `useHouseholdContributions` so a
+   * feed line can read "You added…" (UX-DR4/13) without waiting on the contributions read, which
+   * only runs once there is a shared item to label.
+   */
+  mySub: string | null;
   isLoading: boolean;
 }
 
@@ -55,6 +62,7 @@ export function useHouseholdFeed(): HouseholdFeedModel {
   return {
     entries: feed.data?.entries ?? [],
     since: feed.data?.since ?? null,
+    mySub: feed.data?.my_sub ?? null,
     isLoading: inHousehold && feed.isPending,
   };
 }

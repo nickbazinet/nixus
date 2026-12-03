@@ -316,6 +316,19 @@ describe("shared contributions (FR-18, UX-DR6)", () => {
     // A debt is not part of the asset-side figure.
     expect(split).not.toContain("9,400");
   });
+
+  /** Mockup `02-hh-accounts`: both monograms are faces — the member's own is their initial. */
+  it("draws the member's own share with their own initial, never a 'Y' for 'You'", async () => {
+    await mount(<Surface />);
+
+    const monograms = [
+      ...(container
+        .querySelector("[data-testid='split']")
+        ?.querySelectorAll("[data-testid='shared-group-avatar']") ?? []),
+    ].map((node) => node.textContent);
+
+    expect(monograms).toEqual(["É", "N"]);
+  });
 });
 
 describe("grouping and sums", () => {

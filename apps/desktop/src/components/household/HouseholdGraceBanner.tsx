@@ -57,6 +57,35 @@ function partnerDismissalKey(name: string, endsAt: string): string {
 }
 
 /**
+ * One substring of a finished sentence, in bold — the deadline, which is the fact the member acts
+ * on. Found in the RENDERED string rather than assembled from fragments, so the sentence stays one
+ * translatable unit and a locale that puts the date elsewhere still gets the emphasis in the right
+ * place. No match (an unexpected format) renders the plain sentence rather than nothing.
+ */
+function WithEmphasis({
+  text,
+  emphasis,
+  testId,
+}: {
+  text: string;
+  emphasis: string;
+  testId: string;
+}) {
+  const at = text.indexOf(emphasis);
+  if (at < 0) return <>{text}</>;
+
+  return (
+    <>
+      {text.slice(0, at)}
+      <strong className="font-bold text-ink" data-testid={testId}>
+        {emphasis}
+      </strong>
+      {text.slice(at + emphasis.length)}
+    </>
+  );
+}
+
+/**
  * The lapsed member's caution banner: the exact end date, `Renew plan` (primary) and
  * `What happens?`.
  *
@@ -83,15 +112,25 @@ function LapsedBanner() {
     >
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <AlertDescription className="min-w-0 flex-1">
-          {/* The date is the fact the sentence turns on, so it is a separate strong element
-           * rather than bold inside one string: a translator cannot lose it, and a date that
+          {/* Mockup `17-grace-lapsed` leads with the fact in bold and bolds the deadline inside
+           * the sentence. The lead is its own key and the date is found in the rendered string
+           * rather than bolded inside the copy: a translator cannot lose either, and a date that
            * could not be parsed leaves the rest of the sentence standing. */}
-          {date
-            ? t("household.graceLapsedDated", {
+          <strong className="font-bold text-ink" data-testid="household-grace-lead">
+            {t("household.graceLapsedLead")}
+          </strong>{" "}
+          {date ? (
+            <WithEmphasis
+              text={t("household.graceLapsedDated", {
                 household: grace.householdName,
                 date,
-              })
-            : t("household.graceLapsed", { household: grace.householdName })}
+              })}
+              emphasis={date}
+              testId="household-grace-date"
+            />
+          ) : (
+            t("household.graceLapsed", { household: grace.householdName })
+          )}
         </AlertDescription>
         <div className="flex shrink-0 items-center gap-2">
           <Button

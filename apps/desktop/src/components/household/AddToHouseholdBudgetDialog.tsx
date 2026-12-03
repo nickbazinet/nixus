@@ -133,16 +133,9 @@ export function AddToHouseholdBudgetDialog({
         </div>
 
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-caption font-bold text-ink">
-              {t("household.assignCategoryLabel")}
-            </span>
-            {isSameName && (
-              <Badge variant="good" data-testid="same-name-chip">
-                {t("household.assignSameName")}
-              </Badge>
-            )}
-          </div>
+          <span className="text-caption font-bold text-ink">
+            {t("household.assignCategoryLabel")}
+          </span>
           {categories.length === 0 ? (
             <p className="text-caption text-ink-dim" data-testid="no-household-categories">
               {t("household.assignNoCategories", { household: householdName })}
@@ -160,7 +153,18 @@ export function AddToHouseholdBudgetDialog({
                 aria-label={t("household.assignCategoryLabel")}
                 data-testid="household-category-select"
               >
-                <SelectValue />
+                {/* Mockup `09-p-transactions` puts the chip INSIDE the control, beside the value:
+                  * it is a statement about the selected category ("the household has one by this
+                  * name"), and above the control it read as a claim about the whole field — and
+                  * stopped being true the moment the member picked something else. */}
+                <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                  <SelectValue className="truncate" />
+                  {isSameName && (
+                    <Badge variant="good" data-testid="same-name-chip">
+                      {t("household.assignSameName")}
+                    </Badge>
+                  )}
+                </span>
               </SelectTrigger>
               <SelectContent>
                 {groups.map(([groupName, groupCategories]) => (
@@ -199,22 +203,29 @@ export function AddToHouseholdBudgetDialog({
           />
         </ul>
 
-        <p className="flex items-start gap-2 text-caption text-ink-dim">
-          <WifiOff className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          {t("household.assignOfflineNote")}
-        </p>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {t("common.cancel")}
-          </Button>
-          <Button
-            disabled={!selected || pending}
-            onClick={() => selected && onConfirm(selected)}
-            data-testid="confirm-add-to-household"
-          >
-            {t("household.assignConfirm")}
-          </Button>
+        {/* Mockup `09-p-transactions` seats the offline note and the two buttons on ONE line
+          * inside the panel. `DialogFooter`'s default is a full-bleed chrome bar pulled past the
+          * panel's padding with negative margins, which on this dialog (the only one here with
+          * copy of its own at the bottom) hangs the bar over the rounded corner and leaves the
+          * note stranded above it. Flattened rather than re-implemented so the dialog keeps the
+          * footer's own stacking and button order. */}
+        <DialogFooter className="mx-0 mb-0 items-center gap-3 rounded-none border-t-0 bg-transparent p-0 sm:justify-between">
+          <p className="flex min-w-0 items-start gap-2 text-caption text-ink-dim">
+            <WifiOff className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            {t("household.assignOfflineNote")}
+          </p>
+          <div className="flex shrink-0 flex-col-reverse gap-2 sm:flex-row">
+            <Button variant="outline" onClick={() => onOpenChange(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              disabled={!selected || pending}
+              onClick={() => selected && onConfirm(selected)}
+              data-testid="confirm-add-to-household"
+            >
+              {t("household.assignConfirm")}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

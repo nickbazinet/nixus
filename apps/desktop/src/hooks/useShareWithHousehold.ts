@@ -1,5 +1,7 @@
 import { useHouseholdStatus, isHouseholdMember, useInHouseholdView } from "@/hooks/useHousehold";
 import { useHouseholdMe } from "@/hooks/useHouseholdAdmin";
+import { useAccounts } from "@/hooks/useAccounts";
+import { useAssets } from "@/hooks/useAssets";
 
 /**
  * FR-17 / UX-DR5: who may see a "Share with household" control, and whose name the helper says.
@@ -48,4 +50,26 @@ export function useHouseholdPartnerName(): string | null {
   );
 
   return partner?.display_name ?? null;
+}
+
+/**
+ * How many personal items this member currently shares — the N of mockup `14-set-member`'s
+ * "shares N items" and of the privacy card's "the N items you share".
+ *
+ * `null`, never 0, when the answer is not this computer's to give: in household view the open
+ * ledger's rows are the household's own, so counting `share_with_household` there would report the
+ * household's flags as the member's choices. The two reads are the ones every Wealth surface
+ * already caches, so a member on Settings pays no extra IPC for the count.
+ */
+export function useSharedItemCount(): number | null {
+  const canShare = useCanShareWithHousehold();
+  const accounts = useAccounts();
+  const assets = useAssets();
+
+  if (!canShare) return null;
+
+  return (
+    (accounts.data ?? []).filter((account) => account.share_with_household).length +
+    (assets.data ?? []).filter((asset) => asset.share_with_household).length
+  );
 }
