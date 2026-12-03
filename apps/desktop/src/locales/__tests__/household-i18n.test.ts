@@ -363,6 +363,9 @@ const MOVE_KEYS = [
   "household.moveCategoriesIn",
   "household.moveCategoriesYours",
   "household.moveCaution",
+  "household.moveBlockedChip",
+  "household.moveBlockedChipTooltip",
+  "household.moveCautionDebt",
   "household.moveCautionHelp",
   "household.moveChipNew",
   "household.moveChipSameName",
@@ -755,5 +758,26 @@ describe("household shell i18n", () => {
       expect(locale["household.todayBudgetLeft"]).toContain("{{month}}");
     }
     expect(fr["household.todaySettings"]).toMatch(/ménage/i);
+  });
+
+  /**
+   * Story 39.4, review finding 4: for a LIABILITY the money member is a debt, so "your net worth
+   * goes down by X" is backwards — paying a debt out of your ledger raises it. The two sentences
+   * must therefore state OPPOSITE directions in both locales, and both must carry the figure (the
+   * dialog always passes a magnitude, because a card balance may be stored with either sign).
+   */
+  it("states opposite net-worth directions for an asset and a debt, in both locales", () => {
+    expect(en["household.moveCaution"]).toMatch(/goes down/i);
+    expect(en["household.moveCautionDebt"]).toMatch(/goes up/i);
+    expect(fr["household.moveCaution"]).toMatch(/baisse/i);
+    expect(fr["household.moveCautionDebt"]).toMatch(/augmente/i);
+    for (const locale of [en, fr]) {
+      expect(locale["household.moveCaution"]).toContain("{{amount}}");
+      expect(locale["household.moveCautionDebt"]).toContain("{{amount}}");
+      // Finding 3: the promise is about what is removed HERE, and says nothing about restoring a
+      // moved account together with its history in one click (which the restore view cannot do).
+      expect(locale["household.moveNothingLostHelp"]).toContain("30");
+      expect(locale["household.moveBlockedChipTooltip"]).toContain("{{projects}}");
+    }
   });
 });
