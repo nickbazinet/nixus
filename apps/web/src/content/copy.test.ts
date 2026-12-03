@@ -141,6 +141,31 @@ describe("the copy dictionary", () => {
 const NBSP = "\u00A0";
 const frenchStrings = () => [...leaves(copyFor("fr"))];
 
+describe("Insights is a Classic feature (Insights IG-11)", () => {
+  /* Insights moved from Free to Classic and Advance. The compare row is the one place a visitor
+   * reads what each plan includes, so it must say `free: false` in both languages, and sit in the
+   * Cloud group beside backup and household sharing. */
+  it.each(["en", "fr"] as const)("is not included in Free in the %s compare table", (locale) => {
+    const groups = copyFor(locale).pricing.compare.groups;
+    const rows = groups.flatMap((group) => group.rows);
+    const insights = rows.find((row) => /^(Insights|Analyses),/.test(row.label));
+
+    expect(insights?.values).toEqual({ free: false, classic: true, advance: true });
+
+    const cloudGroup = groups.find((group) => group.rows.some((row) => row === insights));
+    expect(cloudGroup?.rows.length).toBe(3);
+    expect(cloudGroup?.rows.every((row) => (row.values as { free: unknown }).free === false)).toBe(true);
+  });
+
+  it("is a bullet on the Classic card and not on the Free card", () => {
+    for (const locale of ["en", "fr"] as const) {
+      const { free, classic } = copyFor(locale).pricing.plans;
+      expect(classic.features.some((feature) => /^(Insights|Analyses)/.test(feature))).toBe(true);
+      expect(free.features.some((feature) => /^(Insights|Analyses)/.test(feature))).toBe(false);
+    }
+  });
+});
+
 describe("French typography", () => {
 
   it("uses a non-breaking space before : ; ! ? and before % and $", () => {

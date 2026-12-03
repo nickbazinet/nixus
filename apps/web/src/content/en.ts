@@ -327,11 +327,11 @@ export const EN: SiteCopy = {
         },
         {
           title: "Trends and year in review",
-          body: "Spot spending trends as they form, then look back on the whole year at a glance.",
+          body: "With Classic, spot spending trends as they form, then look back on the whole year at a glance.",
         },
         {
           title: "Forecasts and retirement",
-          body: "Project your net worth forward and test your retirement plan before you commit to it.",
+          body: "With Classic, project your net worth forward and test your retirement plan before you commit to it.",
         },
         {
           title: "A garage for every vehicle",
@@ -373,7 +373,7 @@ export const EN: SiteCopy = {
     },
     closing: {
       heading: "Try it on your own statement",
-      body: "Free on your computer, no account needed. AI statement import is part of NixusCloud Advance, which starts with 7 days free — a card is required, and you can cancel before the trial ends.",
+      body: "Free on your computer, no account needed. Insights come with NixusCloud Classic, and AI statement import is part of NixusCloud Advance, which starts with 7 days free — a card is required, and you can cancel before the trial ends.",
       cta: "Download Nixus",
     },
   },
@@ -381,7 +381,7 @@ export const EN: SiteCopy = {
   pricing: {
     kicker: "Pricing",
     heading: { first: "Free on your computer.", accent: "Cloud Capabilities", tail: " when you want it." },
-    lead: "Using Nixus on your computer costs nothing and needs no account. NixusCloud adds household views and AI, and Advance starts with 7 days free.",
+    lead: "Using Nixus on your computer costs nothing and needs no account. NixusCloud Classic adds Insights and household views, Advance adds AI, and Advance starts with 7 days free.",
     taxNote:
       "Prices are in Canadian dollars and tax is included. Outside Canada, checkout shows the price in your own currency. Payments are handled by Stripe.",
     plans: {
@@ -401,7 +401,11 @@ export const EN: SiteCopy = {
         shortName: "Classic",
         tagline: "Your money, across your whole household.",
         teaser: "Shared net worth, accounts and budget.",
-        features: ["Everything in Free", "Household: shared net worth, accounts and budget"],
+        features: [
+          "Everything in Free",
+          "Insights: spending trends, forecasts and retirement",
+          "Household: shared net worth, accounts and budget",
+        ],
       },
       advance: {
         name: "NixusCloud Advance",
@@ -428,7 +432,7 @@ export const EN: SiteCopy = {
     downloadCta: "Download Nixus",
     compare: {
       heading: "Compare the plans",
-      lead: "Everything you need to track your money is free on your computer. Cloud plans add the household view, AI that answers from your own numbers, and dashboards built your way.",
+      lead: "Everything you need to track your money is free on your computer. Cloud plans add Insights and the household view, AI that answers from your own numbers, and dashboards built your way.",
       caption: "Features included in each Nixus plan",
       featureColumn: "Feature",
       included: "Included",
@@ -462,11 +466,6 @@ export const EN: SiteCopy = {
               values: { free: true, classic: true, advance: true },
             },
             {
-              label: "Insights, forecasts and retirement planning",
-              hint: "Spending trends, a year in review and net worth projections.",
-              values: { free: true, classic: true, advance: true },
-            },
-            {
               label: "Next actions",
               hint: "A short, prioritized list each time you open the app.",
               values: { free: true, classic: true, advance: true },
@@ -488,6 +487,11 @@ export const EN: SiteCopy = {
             {
               label: "Household sharing",
               hint: "Share a household with one other person: a shared net worth, shared accounts and a shared budget. Each of you keeps your own ledger private, and either of you can leave with a copy.",
+              values: { free: false, classic: true, advance: true },
+            },
+            {
+              label: "Insights, forecasts and retirement planning",
+              hint: "Spending trends, a year in review, net worth projections and retirement.",
               values: { free: false, classic: true, advance: true },
             },
           ],
@@ -552,7 +556,7 @@ export const EN: SiteCopy = {
       {
         question: "Is Nixus on my computer really free?",
         answer:
-          "Yes. Budgets, cash flow, net worth history, registered accounts, savings goals, next actions and Garage all work on your computer at no cost, with no time limit and no card. It is not a trial that runs out. The 7-day free trial is a separate thing: it lets you try the paid NixusCloud Advance features before you pay for them.",
+          "Yes. Budgets, cash flow, net worth history, registered accounts, savings goals, next actions and Garage all work on your computer at no cost, with no time limit and no card. It is not a trial that runs out. Insights (spending trends, year in review, projections and retirement) come with NixusCloud Classic and Advance. The 7-day free trial is a separate thing: it lets you try the paid NixusCloud Advance features before you pay for them.",
       },
       {
         question: "How does the free trial work?",

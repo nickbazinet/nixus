@@ -131,16 +131,18 @@ test.describe("French page behaviour", () => {
     );
   });
 
-  test("keeps the announcement bar on the French home only", async ({ page }) => {
+  // The bar moved into the root layout (commit 1d93aa9) and is shown on every page, so this
+  // pins that it follows the page's language everywhere rather than appearing on the home only.
+  test("shows the French announcement bar on every French page", async ({ page }) => {
     // The sentence, not its CTA: the pricing page has its own "Voir le
     // programme" link to the same destination.
     const announcement = page.getByText(/les utilisateurs fondateurs obtiennent un accès anticipé/);
 
-    await page.goto("/fr/");
-    await expect(announcement).toBeVisible();
-
-    await page.goto("/fr/pricing");
-    await expect(announcement).toHaveCount(0);
+    for (const path of ["/fr/", "/fr/pricing"]) {
+      await page.goto(path);
+      await expect(announcement).toHaveCount(1);
+      await expect(announcement).toBeVisible();
+    }
   });
 
   test("shows no English copy on a French page", async ({ page }) => {

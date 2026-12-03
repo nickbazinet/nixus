@@ -342,11 +342,11 @@ export const FR: SiteCopy = {
         },
         {
           title: "Tendances et bilan de l'année",
-          body: "Repérez les tendances de dépenses dès qu'elles se forment, puis revoyez toute l'année d'un coup d'œil.",
+          body: "Avec Classic, repérez les tendances de dépenses dès qu'elles se forment, puis revoyez toute l'année d'un coup d'œil.",
         },
         {
           title: "Projections et retraite",
-          body: "Projetez votre valeur nette vers l'avant et testez votre plan de retraite avant de vous engager.",
+          body: "Avec Classic, projetez votre valeur nette vers l'avant et testez votre plan de retraite avant de vous engager.",
         },
         {
           title: "Un garage pour chaque véhicule",
@@ -388,7 +388,7 @@ export const FR: SiteCopy = {
     },
     closing: {
       heading: "Essayez-le sur votre propre relevé",
-      body: "Gratuit sur votre ordinateur, sans compte. L'import de relevés par l'IA fait partie de NixusCloud Advance, qui commence par 7 jours gratuits — une carte est exigée, et vous pouvez annuler avant la fin de l'essai.",
+      body: "Gratuit sur votre ordinateur, sans compte. Les analyses sont comprises dans NixusCloud Classic, et l'import de relevés par l'IA fait partie de NixusCloud Advance, qui commence par 7 jours gratuits — une carte est exigée, et vous pouvez annuler avant la fin de l'essai.",
       cta: "Télécharger Nixus",
     },
   },
@@ -400,7 +400,7 @@ export const FR: SiteCopy = {
       accent: "Les capacités infonuagiques",
       tail: ", quand vous le voulez.",
     },
-    lead: "Utiliser Nixus sur votre ordinateur ne coûte rien et ne demande aucun compte. NixusCloud ajoute la vue du ménage et l'IA, et Advance commence par 7 jours gratuits.",
+    lead: "Utiliser Nixus sur votre ordinateur ne coûte rien et ne demande aucun compte. NixusCloud Classic ajoute les analyses et la vue du ménage, Advance ajoute l'IA, et Advance commence par 7 jours gratuits.",
     taxNote:
       "Les prix sont en dollars canadiens, taxes comprises. À l'extérieur du Canada, le paiement affiche le prix dans votre propre devise. Les paiements sont traités par Stripe.",
     plans: {
@@ -422,6 +422,7 @@ export const FR: SiteCopy = {
         teaser: "Valeur nette, comptes et budget partagés.",
         features: [
           "Tout ce qu'il y a dans Gratuit",
+          "Analyses : tendances, projections et retraite",
           "Ménage : valeur nette, comptes et budget partagés",
         ],
       },
@@ -450,7 +451,7 @@ export const FR: SiteCopy = {
     downloadCta: "Télécharger Nixus",
     compare: {
       heading: "Comparer les forfaits",
-      lead: "Tout ce qu'il vous faut pour suivre votre argent est gratuit sur votre ordinateur. Les forfaits infonuagiques ajoutent la vue du ménage, une IA qui répond à partir de vos propres chiffres, et des tableaux de bord bâtis à votre façon.",
+      lead: "Tout ce qu'il vous faut pour suivre votre argent est gratuit sur votre ordinateur. Les forfaits infonuagiques ajoutent les analyses et la vue du ménage, une IA qui répond à partir de vos propres chiffres, et des tableaux de bord bâtis à votre façon.",
       caption: "Fonctionnalités comprises dans chaque forfait Nixus",
       featureColumn: "Fonctionnalité",
       included: "Compris",
@@ -484,11 +485,6 @@ export const FR: SiteCopy = {
               values: { free: true, classic: true, advance: true },
             },
             {
-              label: "Analyses, projections et planification de la retraite",
-              hint: "Tendances de dépenses, bilan de l'année et projections de valeur nette.",
-              values: { free: true, classic: true, advance: true },
-            },
-            {
               label: "Prochaines actions",
               hint: "Une courte liste priorisée chaque fois que vous ouvrez l'application.",
               values: { free: true, classic: true, advance: true },
@@ -510,6 +506,11 @@ export const FR: SiteCopy = {
             {
               label: "Partage du ménage",
               hint: "Partagez un ménage avec une autre personne : une valeur nette partagée, des comptes partagés et un budget partagé. Chacun garde son propre registre privé, et chacun peut partir avec une copie.",
+              values: { free: false, classic: true, advance: true },
+            },
+            {
+              label: "Analyses, projections et planification de la retraite",
+              hint: "Tendances de dépenses, bilan de l'année, projections de valeur nette et retraite.",
               values: { free: false, classic: true, advance: true },
             },
           ],
@@ -574,7 +575,7 @@ export const FR: SiteCopy = {
       {
         question: "Nixus sur mon ordinateur est-il vraiment gratuit ?",
         answer:
-          "Oui. Les budgets, le flux de trésorerie, l'historique de valeur nette, les comptes enregistrés, les objectifs d'épargne, les prochaines actions et le Garage fonctionnent tous sur votre ordinateur sans frais, sans limite de temps et sans carte. Ce n'est pas un essai qui finit par expirer. L'essai gratuit de 7 jours est autre chose : il vous laisse essayer les fonctions payantes de NixusCloud Advance avant de les payer.",
+          "Oui. Les budgets, le flux de trésorerie, l'historique de valeur nette, les comptes enregistrés, les objectifs d'épargne, les prochaines actions et le Garage fonctionnent tous sur votre ordinateur sans frais, sans limite de temps et sans carte. Ce n'est pas un essai qui finit par expirer. Les analyses (tendances de dépenses, bilan de l'année, projections et retraite) sont comprises dans NixusCloud Classic et Advance. L'essai gratuit de 7 jours est autre chose : il vous laisse essayer les fonctions payantes de NixusCloud Advance avant de les payer.",
       },
       {
         question: "Comment fonctionne l'essai gratuit ?",
