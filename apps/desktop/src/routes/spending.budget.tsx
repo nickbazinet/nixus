@@ -49,6 +49,17 @@ import { useExpensesByMonth, groupExpensesByCategory } from "@/hooks/useExpenses
 import { useApplyRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useFormatCurrency } from "@/hooks/useFormatCurrency";
 import { useInHouseholdView } from "@/hooks/useHousehold";
+import {
+  useMemberAddedSpending,
+  useMemberSpendFilter,
+} from "@/hooks/useMemberAddedSpending";
+import {
+  addedByMembersCents,
+  expensesForFilter,
+  spentCentsOf,
+  statusesForFilter,
+  MEMBER_SPEND_FILTERS,
+} from "@/components/budget/memberSpend";
 import type { BudgetCategoryStatus } from "@/lib/types";
 
 const GROUP_FILTERS = ["all", "over", "onTrack", "notStarted"] as const satisfies readonly GroupFilter[];
@@ -119,7 +130,7 @@ function BudgetPage() {
   const createGroup = useCreateBudgetGroup();
 
   const statusQuery = useBudgetStatus(selectedYear, selectedMonth);
-  const statusList = statusQuery.data ?? [];
+  const everyoneStatusList = statusQuery.data ?? [];
   const [filter, setFilter] = useState<GroupFilter>("all");
   const [editing, setEditing] = useState(false);
   // Which groups are open, by id. A group is seeded the first time it is seen with real status
@@ -132,7 +143,25 @@ function BudgetPage() {
   const searching = needle !== "";
   const { data: monthExpenses = [] } = useExpensesByMonth(selectedYear, selectedMonth);
   const { data: breakdown } = useSpendingBreakdown(selectedYear, selectedMonth);
-  const allExpensesByCategory = groupExpensesByCategory(monthExpenses);
+  // FR-24 / UX-DR12: the `Everyone | Joint only | Added by members` lens. In household view only —
+  // a personal ledger has no member-added rows, so the stored choice is ignored there and both the
+  // control and the recomputation are absent.
+  const memberAdded = useMemberAddedSpending();
+  const [storedSpendFilter, setSpendFilter] = useMemberSpendFilter();
+  const spendFilter = inHousehold ? storedSpendFilter : "everyone";
+  const allExpensesByCategory = expensesForFilter(
+    groupExpensesByCategory(monthExpenses),
+    memberAdded.addedBy,
+    spendFilter
+  );
+  // Group totals, the category meters and the KPI row are all restated from the rows the segment
+  // keeps, so no figure on the surface can disagree with the list underneath it.
+  const statusList = statusesForFilter(
+    everyoneStatusList,
+    allExpensesByCategory,
+    spendFilter
+  );
+  const membersAddedCents = addedByMembersCents(monthExpenses, memberAdded.addedBy);
   const budgetSummary = useBudgetSummary(selectedYear, selectedMonth);
   const summary = budgetSummary.data;
   const applyRecurring = useApplyRecurringExpenses();
@@ -356,10 +385,19 @@ function BudgetPage() {
 
         <BudgetSummaryStrip
           totalTargetCents={summary?.total_target_cents ?? 0}
-          totalSpentCents={summary?.total_spent_cents ?? 0}
-          remainingCents={summary?.remaining_cents ?? 0}
+          totalSpentCents={
+            spendFilter === "everyone"
+              ? (summary?.total_spent_cents ?? 0)
+              : spentCentsOf(statusList)
+          }
+          remainingCents={
+            spendFilter === "everyone"
+              ? (summary?.remaining_cents ?? 0)
+              : (summary?.total_target_cents ?? 0) - spentCentsOf(statusList)
+          }
           averageMonthlyIncomeCents={summary?.average_monthly_income_cents ?? 0}
           incomeMonthCount={summary?.income_month_count ?? 0}
+          addedByMembersCents={inHousehold ? membersAddedCents : undefined}
           budgetedCaption={
             hasGroups
               ? `${t("budget.v3.groupCount", { count: activeGroups.length })}, ${t(
@@ -455,6 +493,21 @@ function BudgetPage() {
                   data-testid="budget-group-filter"
                 />
               </div>
+              {inHousehold && (
+                <div role="group" aria-label={t("household.budgetWhoseFilter")}>
+                  <PillTabs
+                    options={MEMBER_SPEND_FILTERS}
+                    labels={{
+                      everyone: t("household.filterEveryone"),
+                      joint: t("household.filterJointOnly"),
+                      members: t("household.filterAddedByMembers"),
+                    }}
+                    value={storedSpendFilter}
+                    onChange={setSpendFilter}
+                    data-testid="budget-member-filter"
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <span />

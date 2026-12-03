@@ -24,6 +24,11 @@ interface BudgetSummaryStripProps {
   incomeMonthCount: number;
   /** Under the Budgeted figure: what the plan is made of, e.g. "7 groups, 14 categories". */
   budgetedCaption?: string;
+  /**
+   * Household view only (FR-24): how much of what was spent one of us added from a personal card.
+   * `undefined` in a personal ledger, where the sub-line stays the plain share of budget.
+   */
+  addedByMembersCents?: number;
 }
 
 /** Whole days left in the selected month, or null unless that month is the one in progress. */
@@ -45,6 +50,7 @@ export function BudgetSummaryStrip({
   averageMonthlyIncomeCents,
   incomeMonthCount,
   budgetedCaption,
+  addedByMembersCents,
 }: BudgetSummaryStripProps) {
   const { t, i18n } = useTranslation();
   const { year, month } = usePeriod();
@@ -69,6 +75,20 @@ export function BudgetSummaryStrip({
     totalTargetCents > 0 ? Math.round((totalSpentCents / totalTargetCents) * 100) : null;
   const daysLeft = daysLeftInPeriod(year, month);
 
+  // Mockup `06-hh-budget`'s sub-line: the share of budget and, in the household, the part of it one
+  // of us paid for personally — the one place "Spent so far" explains itself (FR-24).
+  const spentCaption = (() => {
+    const share =
+      spentShare !== null
+        ? t("budget.v2.percentOfBudget", { percent: spentShare })
+        : null;
+    if (addedByMembersCents === undefined) return share ?? undefined;
+    const added = t("household.budgetAddedByMembers", {
+      amount: formatCurrency(addedByMembersCents),
+    });
+    return share !== null ? `${share} · ${added}` : added;
+  })();
+
   return (
     <div className="flex flex-col gap-grid-gap" data-testid="budget-summary-strip">
       <div className="grid gap-grid-gap md:grid-cols-3">
@@ -82,9 +102,7 @@ export function BudgetSummaryStrip({
           icon={Tag}
           label={t("budget.v2.spentSoFar")}
           value={<Money cents={totalSpentCents} locale={i18n.language} {...maskProps} />}
-          caption={
-            spentShare !== null ? t("budget.v2.percentOfBudget", { percent: spentShare }) : undefined
-          }
+          caption={spentCaption}
           footer={
             totalTargetCents > 0 ? (
               <Meter

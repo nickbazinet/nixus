@@ -299,6 +299,25 @@ const ASSIGN_KEYS = [
   "household.inBudgetChipWithCategory",
 ] as const;
 
+/**
+ * Story 39.3: member-added spending in the household budget — the "added by members" sub-line of
+ * `Spent so far`, the `Everyone | Joint only | Added by members` lens, and the row cues of mockup
+ * `06-hh-budget` (the `From <Name>` chip and the personal card that paid).
+ */
+const MEMBER_SPEND_KEYS = [
+  "household.budgetAddedByMembers",
+  "household.budgetWhoseFilter",
+  "household.filterAddedByMembers",
+  "household.filterEveryone",
+  "household.filterJointOnly",
+  "household.fromAMember",
+  "household.fromMember",
+  "household.fromYou",
+  "household.paidPersonally",
+  "household.paidPersonallyMember",
+  "household.paidPersonallyYou",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
   ...SETTINGS_KEYS,
@@ -310,6 +329,7 @@ const ALL_KEYS = [
   ...NET_WORTH_KEYS,
   ...SUMMARY_KEYS,
   ...ASSIGN_KEYS,
+  ...MEMBER_SPEND_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {

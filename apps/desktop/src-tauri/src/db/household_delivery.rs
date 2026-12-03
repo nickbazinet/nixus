@@ -426,6 +426,37 @@ pub fn upsert_delivered_expense(
     Ok(true)
 }
 
+/// One household expense a member added from a personal card (Story 39.3, FR-24).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MemberAddedExpense {
+    pub expense_id: i64,
+    pub member_sub: String,
+}
+
+/// Every household expense that came from a member's own card, by local row id.
+///
+/// ONE call per LIST rather than per row, the rule `sync_roster::row_attribution` already follows:
+/// the budget renders a month of transactions, so a per-row command would be one IPC round trip
+/// per expense. A joint row is simply ABSENT from the answer — `from_member_sub` is NULL for every
+/// expense paid from an account the household holds — so the caller needs no second query to tell
+/// the two apart, and a personal dataset (where nothing ever writes the column) answers empty.
+pub fn member_added_expenses(conn: &Connection) -> Result<Vec<MemberAddedExpense>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, from_member_sub FROM expenses \
+         WHERE from_member_sub IS NOT NULL ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(MemberAddedExpense {
+                expense_id: row.get(0)?,
+                member_sub: row.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(rows)
+}
+
 /// Deletes the row one identity names, and answers whether there was one.
 ///
 /// A captured delete, so the other member's computer learns of it the ordinary way. An absent row
@@ -712,6 +743,50 @@ mod tests {
             "a household copy never names the member's card"
         );
         assert_eq!(from, SUB);
+    }
+
+    /// Story 39.3: the budget tells joint spending from what a member added, and counts both.
+    #[test]
+    fn member_added_expenses_names_only_the_rows_a_member_paid_for_and_the_budget_counts_both() {
+        let (_dir, conn) = dataset();
+        let category_id = category(&conn, "Groceries");
+
+        upsert_delivered_expense(
+            &conn,
+            &[0x55; 16],
+            &DeliveredExpense {
+                merchant: "Costco",
+                amount_cents: 12_884,
+                date: "2026-12-02",
+                budget_category_id: category_id,
+                from_member_sub: SUB,
+            },
+            "2026-12-02T00:00:00Z",
+        )
+        .expect("it applies");
+        conn.execute(
+            "INSERT INTO expenses (merchant, amount_cents, budget_category_id, date, source, \
+             created_at, account_id) VALUES ('Metro Plus', 18640, ?1, '2026-11-30', 'manual', \
+             '2026-11-30T00:00:00Z', NULL)",
+            params![category_id],
+        )
+        .expect("the joint row inserts");
+
+        let added = member_added_expenses(&conn).expect("it reads");
+        assert_eq!(added.len(), 1, "a joint row carries no member");
+        assert_eq!(added[0].member_sub, SUB);
+
+        // The one claim the "Spent so far" figure rests on: an expense with NO account is an
+        // ordinary row of the month, so `get_budget_status` already counts it.
+        let status = crate::db::budget::get_budget_status(&conn, 2026, 12).expect("it reads");
+        let groceries = status
+            .iter()
+            .find(|row| row.id == category_id)
+            .expect("the category is in the month");
+        assert_eq!(
+            groceries.spent_cents, 12_884,
+            "an assigned expense with no account is spent money like any other"
+        );
     }
 
     #[test]

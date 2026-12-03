@@ -57,6 +57,10 @@ import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { AddToHouseholdBudgetDialog } from "@/components/household/AddToHouseholdBudgetDialog";
 import { InHouseholdBudgetChip } from "@/components/household/InHouseholdBudgetChip";
 import {
+  FromMemberChip,
+  PersonalCardCell,
+} from "@/components/household/FromMemberChip";
+import {
   useAssignedExpenses,
   useAssignToHousehold,
   useCanAssignToHousehold,
@@ -64,6 +68,7 @@ import {
   useRemoveFromHouseholdBudget,
 } from "@/hooks/useHouseholdBudget";
 import { useHouseholdStatus } from "@/hooks/useHousehold";
+import { useMemberAddedSpending } from "@/hooks/useMemberAddedSpending";
 import { rampColor } from "@/components/spending-trends/insights-chart";
 import {
   useUpdateExpense,
@@ -410,6 +415,9 @@ export function ExpenseList({
     () => new Map(assigned.map((row) => [row.expense_id, row.category_name])),
     [assigned]
   );
+  // FR-24, Story 39.3: in HOUSEHOLD view, who added each member-paid row. Empty in personal view
+  // (the query is disabled there), so these two cues cost a ledger with no household nothing.
+  const memberAdded = useMemberAddedSpending();
   const assignToHousehold = useAssignToHousehold();
   const removeFromHousehold = useRemoveFromHouseholdBudget();
   const deleteAssigned = useDeleteAssignedExpense();
@@ -731,6 +739,11 @@ export function ExpenseList({
                   expense.account_id != null
                     ? accountNameById.get(expense.account_id)
                     : undefined;
+                const addedByMember = memberAdded.addedBy.get(expense.id);
+                const addedByMe =
+                  addedByMember != null && memberAdded.isMine(addedByMember);
+                const addedByName =
+                  addedByMember != null ? memberAdded.displayName(addedByMember) : null;
                 const isSelected = selectedIds.has(expense.id);
                 return (
                   <TableRow
@@ -762,6 +775,12 @@ export function ExpenseList({
                           />
                         </div>
                       )}
+                      {/* FR-24 on the household side of the same cell: whose card paid for it. */}
+                      {addedByMember != null && (
+                        <div className="mt-1">
+                          <FromMemberChip name={addedByName} isMine={addedByMe} />
+                        </div>
+                      )}
                       <RowAttributionNote
                         table="expenses"
                         rowId={expense.id}
@@ -785,7 +804,12 @@ export function ExpenseList({
                       </TableCell>
                     )}
                     <TableCell dim data-testid="expense-account">
-                      {accountName ?? <UnlinkedAccountCell source={expense.source} />}
+                      {accountName ??
+                        (addedByMember != null ? (
+                          <PersonalCardCell name={addedByName} isMine={addedByMe} />
+                        ) : (
+                          <UnlinkedAccountCell source={expense.source} />
+                        ))}
                     </TableCell>
                     <TableCell
                       numeric

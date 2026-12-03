@@ -16,6 +16,7 @@ use tracing::debug;
 
 use crate::db::household::{self as db_household, CachedContribution};
 use crate::db::household_ai as db_household_ai;
+use crate::db::household_delivery::{self as db_household_delivery, MemberAddedExpense};
 use crate::db::sync_roster::{self, RowAttribution};
 use crate::db::DbState;
 use crate::error::AppError;
@@ -176,6 +177,39 @@ pub async fn household_contributions_refresh(
     Ok(HouseholdContributions {
         member_sub: active_member_sub(&app, &state)?,
         items,
+    })
+}
+
+/// What each member added to the household budget from their own card (Story 39.3, FR-24).
+///
+/// `member_sub` is which member THIS computer is — the same offline registry read
+/// `household_contributions` uses, and for the same reason: "From you" must be right with no
+/// network. Display NAMES still come from the roster (`household_me`); this command names nobody.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MemberAddedSpending {
+    pub member_sub: Option<String>,
+    pub items: Vec<MemberAddedExpense>,
+}
+
+/// Every household expense a member added from a personal card, with who added it.
+///
+/// A LOCAL read of the open dataset's `expenses.from_member_sub` (written by 39.1's ingest), so
+/// the household budget separates joint spending from member-added spending offline. A personal
+/// dataset answers an empty list by construction — nothing there ever writes that column.
+#[tauri::command(rename_all = "snake_case")]
+pub fn household_member_added_expenses(
+    app: AppHandle,
+    state: State<DbState>,
+) -> Result<MemberAddedSpending, AppError> {
+    let member_sub = active_member_sub(&app, &state)?;
+    let active = state.0.lock().map_err(|error| AppError::Database {
+        message: error.to_string(),
+    })?;
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+    Ok(MemberAddedSpending {
+        member_sub,
+        items: db_household_delivery::member_added_expenses(conn)?,
     })
 }
 

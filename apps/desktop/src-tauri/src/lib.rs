@@ -415,6 +415,7 @@ pub fn run() {
             commands::household_ledger::household_row_attribution,
             commands::household_ledger::household_contributions,
             commands::household_ledger::household_contributions_refresh,
+            commands::household_ledger::household_member_added_expenses,
             commands::household_budget::household_budget_categories,
             commands::household_budget::household_assigned_expenses,
             commands::household_budget::household_assign_expenses,

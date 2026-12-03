@@ -162,6 +162,12 @@ export const queryKeys = {
     assignedExpenses: ["household", "assigned-expenses"] as const,
     budgetCategories: ["household", "budget-categories"] as const,
     /**
+     * Story 39.3: which household expenses a member added from a personal card, by local row id.
+     * One key for the whole open dataset — the command answers every such row in one read, so a
+     * month of budget rows costs one invoke — and under the `household` prefix the switcher keeps.
+     */
+    memberAddedExpenses: ["household", "member-added-expenses"] as const,
+    /**
      * Story 38.5's cached glance on PERSONAL Today. Under the `household` prefix like the rest:
      * it is a fact about the household rather than a reading of the ledger on screen, so the
      * switcher's sweep keeps it and re-reads it after a swap — which is the swap that just wrote
