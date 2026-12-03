@@ -1387,22 +1387,20 @@ mod tests {
         );
     }
 
-    /// REVIEW FIX 1: the copy goes through SQLite, so rows that are still only in `-wal` are in it.
-    /// Proven with a SECOND connection left open on the source holding committed WAL pages and no
-    /// checkpoint anywhere — the exact state a `fs::copy` of `nixus.db` alone would silently lose,
-    /// and this copy is about to become the only copy.
-    #[test]
-    fn the_copy_carries_rows_that_are_still_only_in_the_write_ahead_log() {
-        let _keyring = crate::credentials::test_keyring_guard();
-        let dir = TempDir::new().expect("temp dir");
-        let household = household_at(dir.path());
+    /// A household dataset whose newest committed row lives ONLY in `-wal`, held there by a second
+    /// connection that is deliberately never closed and never checkpointed — closing it would
+    /// checkpoint on the way out and destroy the very state under test.
+    ///
+    /// Returns the open connection, which the caller must keep alive for as long as the WAL-only
+    /// row has to stay WAL-only.
+    fn household_with_an_unchecked_wal(root: &Path) -> (Dataset, rusqlite::Connection) {
+        let household = household_at(root);
 
-        // Committed through a connection that is deliberately NOT closed and never checkpointed.
-        let live = crate::db::open_configured(&db_path(dir.path(), &household.id)).expect("open");
+        let live = crate::db::open_configured(&db_path(root, &household.id)).expect("open");
         live.execute_batch("INSERT INTO budget_groups (id, name) VALUES (2, 'Only in the WAL');")
             .expect("the row commits");
         assert!(
-            db_path(dir.path(), &household.id)
+            db_path(root, &household.id)
                 .with_extension("db-wal")
                 .metadata()
                 .map(|meta| meta.len() > 0)
@@ -1410,12 +1408,67 @@ mod tests {
             "the fixture needs an unchecked WAL to be meaningful"
         );
 
+        (household, live)
+    }
+
+    /// REVIEW FIX 1: the copy goes through SQLite, so rows that are still only in `-wal` are in it.
+    /// Proven on the copy STEP itself with a SECOND connection left open on the source holding
+    /// committed WAL pages and no checkpoint anywhere — the exact state a `fs::copy` of `nixus.db`
+    /// alone would silently lose, and this copy is about to become the only copy.
+    ///
+    /// The copy step rather than the whole conversion because this is the half the WAL claim is
+    /// about, and it is the half that can be exercised with the writer still attached on every
+    /// platform: the conversion's later DELETE of the source directory is impossible on Windows
+    /// while a connection holds the file open, which is why the real flow stops writers and closes
+    /// connections before it (and why the whole-flow assertion lives in the test below).
+    #[test]
+    fn the_copy_carries_rows_that_are_still_only_in_the_write_ahead_log() {
+        let _keyring = crate::credentials::test_keyring_guard();
+        let dir = TempDir::new().expect("temp dir");
+        let (household, live) = household_with_an_unchecked_wal(dir.path());
+
+        let copy = crate::datasets::copy_household_to_local_dataset_at(
+            dir.path(),
+            &household.id,
+            &copy_label("Our place", "2026-12-02"),
+            &db_path(dir.path(), &household.id),
+        )
+        .expect("the copy is taken with the writer still attached");
+
+        let conn = crate::db::open_configured(&db_path(dir.path(), &copy.id)).expect("open");
+        assert_eq!(
+            count(&conn, "budget_groups"),
+            2,
+            "a row still living in the source's -wal must be in the copy"
+        );
+        drop(conn);
+        drop(live);
+    }
+
+    /// The same WAL-only row, carried through the WHOLE conversion rather than the copy step: the
+    /// marker, the copy, the activation and the deletion of the source, with the writer still
+    /// attached for all of it.
+    ///
+    /// Not on Windows: the deletion step cannot remove a directory whose database file another
+    /// handle holds open, so this exact arrangement is unreachable there. Nothing is lost — the
+    /// test above proves the WAL claim on every platform, and the conversion's own ordering
+    /// (`stop_writers` before the copy, closed connections before the delete) is asserted by
+    /// `leaving_copies_the_household_into_an_unlinked_local_profile_and_deletes_the_original`.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_whole_conversion_carries_a_write_ahead_log_row_into_the_copy() {
+        let _keyring = crate::credentials::test_keyring_guard();
+        let dir = TempDir::new().expect("temp dir");
+        let (household, live) = household_with_an_unchecked_wal(dir.path());
+
         let mut host = FakeHost::default();
         let departure = record_departure(dir.path(), &known("Our place"), &household.id, false)
             .expect("the marker is recorded");
-        convert_to_private_copy(dir.path(), &mut host, &departure).expect("the conversion");
+        let converted =
+            convert_to_private_copy(dir.path(), &mut host, &departure).expect("the conversion");
         drop(live);
 
+        assert!(converted.completed);
         let copy = copies(dir.path()).pop().expect("the copy exists");
         let conn = crate::db::open_configured(&db_path(dir.path(), &copy.id)).expect("open");
         assert_eq!(
