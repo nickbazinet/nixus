@@ -16,6 +16,7 @@ import { CloudSignInNavigator } from "../components/shared/CloudSignInNavigator"
 import { SessionEndedNavigator } from "../components/shared/SessionEndedNavigator";
 import { HouseholdRouteGuard } from "../components/household/HouseholdRouteGuard";
 import { HouseholdDepartureNotice } from "../components/household/HouseholdDepartureNotice";
+import { HouseholdGraceBanner } from "../components/household/HouseholdGraceBanner";
 import { ValuesVisibilityProvider } from "../contexts/ValuesVisibilityContext";
 import { SURFACE_HEADING_ID } from "../components/shared/PageHeader";
 import { normalizePeriodParam } from "../hooks/usePeriod";
@@ -178,6 +179,7 @@ function RootLayout() {
                 {!isPicker && (
                   <div className="mx-auto w-full max-w-[1280px] px-page-x pt-2 empty:hidden">
                     <DestinationNav />
+                    <HouseholdGraceBanner />
                   </div>
                 )}
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -187,6 +189,12 @@ function RootLayout() {
             ) : (
               <div className="mx-auto flex w-full max-w-[1280px] flex-col px-page-x pt-2 pb-12">
                 {!isPicker && <DestinationNav />}
+                {/* FR-41's grace banners, above the surface and below the destination strip, as
+                  * mockups `17-grace-lapsed` and `18-grace-partner` draw them. In the shell
+                  * rather than on a surface: it is a statement about the open LEDGER, so it has
+                  * to be the same sentence in the same place on every household surface. It
+                  * renders nothing at all outside a household in grace. */}
+                {!isPicker && <HouseholdGraceBanner />}
                 <Outlet />
               </div>
             )}

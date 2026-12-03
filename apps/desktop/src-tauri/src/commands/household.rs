@@ -48,6 +48,15 @@ pub struct HouseholdStatus {
     pub dataset_id: Option<String>,
     /// HD-9: whether the household dataset refuses writes.
     pub read_only: bool,
+    /// The access level the last brokered session granted (`read_write`, `read_only`), or `None`
+    /// before one has been brokered on this computer. Surfaced beside `read_only` because the two
+    /// answer different questions: this one is what the SERVICE last said, and `read_only` is the
+    /// mode the dataset is in because of it.
+    pub access: Option<String>,
+    /// FR-41: the day this member's read-only week ends, when they are in `grace`.
+    pub grace_ends_at: Option<String>,
+    /// The other member's standing, with no reason for it (mockup `18-grace-partner`).
+    pub partner: Option<household_state::PartnerStanding>,
     /// Whether this account's plan grants the household capability (FR-2), from the signed
     /// entitlement statement.
     pub eligible: bool,
@@ -205,6 +214,9 @@ pub async fn household_status(app: AppHandle) -> Result<HouseholdStatus, AppErro
         read_only: known
             .as_ref()
             .is_some_and(|state| state.read_only() == ReadOnly::Household),
+        access: known.as_ref().and_then(|state| state.access.clone()),
+        grace_ends_at: known.as_ref().and_then(|state| state.grace_ends_at.clone()),
+        partner: known.as_ref().and_then(|state| state.partner.clone()),
         eligible,
         sync_ready: sync_ready.ready(),
         // Read from the marker and not from the membership cache, which the conversion clears:
@@ -384,6 +396,44 @@ pub fn record_brokered_access(
     emit_status(app);
 
     Ok(())
+}
+
+/// FR-41's regain, without a restart: asks the broker again and records what it answers.
+///
+/// Only ever worth doing while this computer believes the member is read-only — which is why the
+/// no-op comes FIRST and costs nothing. In every other state the engine's own `/credentials` call
+/// on each sync cycle is the authority and this would spend a request to be told what is already
+/// known.
+///
+/// The frontend calls it on window focus and on a slow interval while the grace banner is up
+/// (37.6): the brokered session is reused for 80 % of its lifetime, so without this a member who
+/// has just renewed would keep the read-only ledger for up to twelve more minutes. A refusal is
+/// not an error for the caller — the status it answers is still the best thing known, and NFR-8
+/// says a household-service outage may not break a surface.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn household_recheck_access(app: AppHandle) -> Result<HouseholdStatus, AppError> {
+    let subject = signed_in_subject().await?;
+    let root = datasets::global_root(&app)?;
+
+    let Some(known) = household_state::load(&root, &subject) else {
+        return household_status(app).await;
+    };
+    if known.read_only() != ReadOnly::Household {
+        return household_status(app).await;
+    }
+
+    match crate::sync::household_host::recheck_brokered_access(
+        &app,
+        &known.household_id,
+        &subject,
+    )
+    .await
+    {
+        Ok(access) => record_brokered_access(&app, &subject, &known.household_id, access)?,
+        Err(label) => info!("the household access level could not be re-checked ({label})"),
+    }
+
+    household_status(app).await
 }
 
 // ---------------------------------------------------------------------------

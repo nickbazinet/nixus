@@ -688,6 +688,65 @@ mod tests {
         assert_eq!(holder.broker.calls(), 2);
     }
 
+    /// 37.6's AC 3, end to end over the two pieces that make it true: a member in grace holds a
+    /// READ-ONLY session and a dataset to match it; they renew; the re-check drops the held
+    /// session, brokers a `read_write` one WELL INSIDE the 80 % refresh margin (the clock does not
+    /// move), and the recorded mode flips back — which is what lets editing resume with no restart
+    /// and no reopen of the dataset.
+    #[tokio::test]
+    async fn a_renewal_flips_the_recorded_read_only_mode_back_within_the_refresh_margin() {
+        use crate::household::state;
+        use tempfile::TempDir;
+
+        const SUB: &str = "66666666-7777-8888-9999-000000000000";
+        let dir = TempDir::new().expect("temp dir");
+        state::save(
+            dir.path(),
+            &state::HouseholdState {
+                household_id: HID.to_string(),
+                household_name: "Our place".to_string(),
+                member_sub: SUB.to_string(),
+                status: "grace".to_string(),
+                access: None,
+                grace_ends_at: Some("2026-12-08T00:00:00Z".to_string()),
+                partner: None,
+                dataset_id: Some("dataset-1".to_string()),
+                updated_at: "2026-12-02T00:00:00Z".to_string(),
+            },
+        )
+        .expect("the state saves");
+
+        let holder = holder(
+            vec![
+                Ok(wire(at(1_700_000_900), "read_only")),
+                Ok(wire(at(1_700_000_900), "read_write")),
+            ],
+            1_700_000_000,
+        );
+
+        let lapsed = holder.current().await.expect("brokers");
+        assert!(lapsed.read_only);
+        state::record_access(dir.path(), SUB, HID, state::ACCESS_READ_ONLY).expect("records");
+        assert_eq!(
+            state::load(dir.path(), SUB).map(|known| known.read_only()),
+            Some(crate::db::ReadOnly::Household),
+            "a grace member's dataset refuses writes (HD-9)"
+        );
+
+        // Without the forget the held read-only session would be reused for 720 s, and the member
+        // who has just paid would keep reading a view-only ledger.
+        holder.forget().await;
+        let renewed = holder.current().await.expect("brokers again");
+
+        assert!(!renewed.read_only);
+        state::record_access(dir.path(), SUB, HID, state::ACCESS_READ_WRITE).expect("records");
+        assert_eq!(
+            state::load(dir.path(), SUB).map(|known| known.read_only()),
+            Some(crate::db::ReadOnly::No)
+        );
+        assert_eq!(holder.broker.calls(), 2);
+    }
+
     /// AC: never logged. The holder's own `Debug` is the one a diagnostic would reach for.
     #[tokio::test]
     async fn none_of_the_three_secrets_can_reach_a_log_line() {

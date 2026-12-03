@@ -95,6 +95,9 @@ function status(over: Partial<HouseholdStatus> = {}): HouseholdStatus {
     member_status: null,
     dataset_id: null,
     read_only: false,
+    access: null,
+    grace_ends_at: null,
+    partner: null,
     eligible: true,
     sync_ready: true,
     departure: null,
@@ -557,6 +560,9 @@ describe("Settings › Household", () => {
       dataset_id: HOUSEHOLD_DATASET,
       eligible: false,
       read_only: true,
+      access: null,
+      grace_ends_at: null,
+      partner: null,
     });
     backend.me = roster(2);
     await render();

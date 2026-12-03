@@ -30,6 +30,20 @@ export interface HouseholdDepartureNotice {
 }
 
 /**
+ * The other member's standing, as the last `GET /me` stated it (`household::state`).
+ *
+ * It carries no reason, deliberately: mockup `18-grace-partner`'s banner says the plan ended and
+ * never why, because a cancellation and a failed card are that member's billing information.
+ */
+export interface HouseholdPartnerStanding {
+  display_name: string;
+  /** `active`, `grace` or `removed`. */
+  status: string;
+  /** RFC 3339, only for a `grace` member. */
+  grace_ends_at: string | null;
+}
+
+/**
  * `commands::household::HouseholdStatus`, snake_case off the wire.
  *
  * Answered from this computer's own files with no network call (NFR-8), which is what lets the
@@ -42,6 +56,11 @@ export interface HouseholdStatus {
   member_status: string | null;
   dataset_id: string | null;
   read_only: boolean;
+  /** `read_write` / `read_only`, from the last brokered session; `null` before the first one. */
+  access: string | null;
+  /** FR-41: the day this member's read-only week ends, while they are in `grace`. */
+  grace_ends_at: string | null;
+  partner: HouseholdPartnerStanding | null;
   eligible: boolean;
   sync_ready: boolean;
   /** `null` both when nothing was converted and while a conversion is still owed. */
@@ -265,4 +284,119 @@ export function useInHouseholdView(): {
     inHousehold: member && activeDatasetId.data === status?.dataset_id,
     householdName: status?.household_name ?? "",
   };
+}
+
+/**
+ * HD-9 on the screen: is the open household ledger refusing writes right now?
+ *
+ * ONE question asked in ONE place, because the alternative is every surface deciding for itself
+ * what "read-only" means — and the two facts that have to agree are not obvious: the dataset's
+ * mode (`read_only`, recorded from the brokered session) AND whether that dataset is the one on
+ * screen. A member in grace looking at their PERSONAL ledger may edit it freely; FR-41 takes
+ * nothing away from their own profile.
+ *
+ * It never decides anything about permission: the write is refused by `db::ActiveDataset::write`
+ * (36.7's guard) whatever this hook answers, so a stale `false` costs an honest refusal and never
+ * an unauthorized write.
+ */
+export function useHouseholdViewOnly(): boolean {
+  const status = useHouseholdStatus().data ?? null;
+  const { inHousehold } = useInHouseholdView();
+
+  return inHousehold && status?.read_only === true;
+}
+
+/** Which grace banner a surface owes the member, if any (mockups `17-grace-lapsed`, `18-grace-partner`). */
+export type HouseholdGraceAudience = "none" | "lapsed" | "partner";
+
+export interface HouseholdGraceModel {
+  audience: HouseholdGraceAudience;
+  householdName: string;
+  /** RFC 3339, the day the read-only week ends. Empty when the service stated none. */
+  graceEndsAt: string;
+  /** The partner's display name, for their banner only. */
+  partnerName: string;
+}
+
+/**
+ * FR-41's two banners, derived from the cached status alone.
+ *
+ * The lapsed banner is driven by `read_only` — the SAME fact the locks are — and deliberately not
+ * by `member_status`: `/credentials` is the only authority on access (HD-9), and a renewal is
+ * visible there first, while the member row stays `grace` until the lifecycle sweep moves it back.
+ * A banner reading "you can't change this" beside controls that work again would be worse than
+ * either state on its own.
+ *
+ * `lapsed` wins over `partner` when both are somehow true (a service that put BOTH members in
+ * grace): the member's own read-only week is the one they can act on, and two banners on one
+ * surface would bury it.
+ *
+ * Both are gated on being in the household VIEW: neither sentence is about the personal ledger,
+ * and a banner about a shared ledger that is not on screen is an interruption, not information.
+ */
+export function useHouseholdGrace(): HouseholdGraceModel {
+  const status = useHouseholdStatus().data ?? null;
+  const { inHousehold, householdName } = useInHouseholdView();
+
+  const lapsed = inHousehold && status?.read_only === true;
+  const partner =
+    inHousehold && !lapsed && status?.partner?.status === "grace";
+
+  return {
+    audience: lapsed ? "lapsed" : partner ? "partner" : "none",
+    householdName,
+    graceEndsAt:
+      (lapsed ? status?.grace_ends_at : status?.partner?.grace_ends_at) ?? "",
+    partnerName: status?.partner?.display_name ?? "",
+  };
+}
+
+/** How often the read-only ledger re-asks the broker whether the plan is back (ms). */
+export const GRACE_RECHECK_INTERVAL_MS = 120_000;
+
+/**
+ * FR-41's AC 3: a renewal lifts the read-only mode with no restart.
+ *
+ * The engine records the brokered access level on every connect, but a session is reused for 80 %
+ * of its own lifetime (36.6's margin), so a member who has just paid could keep the view-only
+ * ledger for twelve more minutes. This re-asks the broker — on window focus, which is exactly
+ * when somebody comes back from paying in a browser, and on a slow interval for a window they
+ * never left.
+ *
+ * `enabled` is the caller's and is FALSE unless the dataset is actually read-only, which is what
+ * keeps this off every other surface in the app: no household, no household view or a writable
+ * one spends no IPC and no request at all.
+ */
+export function useGraceAccessRecheck(enabled: boolean) {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (!enabled) return;
+
+    let cancelled = false;
+    const recheck = () => {
+      void invoke<HouseholdStatus>("household_recheck_access")
+        .then((status) => {
+          // Written straight into the cache rather than invalidated: the command answers the same
+          // status `household_status` would, so re-reading it would be a second IPC for an answer
+          // already in hand.
+          if (!cancelled) {
+            queryClient.setQueryData(queryKeys.household.status, status);
+          }
+        })
+        .catch(() => {
+          // No IPC, no service or a refusal: the status already on screen stays, per NFR-8.
+        });
+    };
+
+    recheck();
+    const timer = window.setInterval(recheck, GRACE_RECHECK_INTERVAL_MS);
+    window.addEventListener("focus", recheck);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [enabled, queryClient]);
 }

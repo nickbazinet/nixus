@@ -15,6 +15,26 @@ export function formatHouseholdDate(value: string, locale: string): string {
   }).format(parsed);
 }
 
+/**
+ * A grace deadline (FR-41), in the member's locale but on the UTC calendar day.
+ *
+ * `timeZone: "UTC"` and not the member's own zone, which is the one place in this file that
+ * deviates: the deadline is a UTC INSTANT the service enforces (`/credentials` refuses once
+ * `grace_ends_at <= now`), and the service computes it as a whole number of days. Rendered in
+ * local time, a deadline the service recorded at midnight UTC reads a day EARLY for every member
+ * west of Greenwich — the banner would promise six days of a seven-day week.
+ */
+export function formatHouseholdDeadline(value: string, locale: string): string {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "";
+
+  return new Intl.DateTimeFormat(locale, {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  }).format(parsed);
+}
+
 /** The longest a profile label may be (`datasets::MAX_DATASET_LABEL_CHARS`). */
 const MAX_PROFILE_LABEL_CHARS = 80;
 

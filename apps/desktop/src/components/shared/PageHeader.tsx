@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { MonthNavigator } from "@/components/budget/MonthNavigator";
 import { usePeriod } from "@/hooks/usePeriod";
 import { useInHouseholdView } from "@/hooks/useHousehold";
+import { ViewOnlyGate } from "@/components/household/ViewOnlyGate";
 import { PERIOD_AWARE_DESTINATIONS, findDestination } from "@/lib/navigation";
 
 /** The shell's skip link and its route-change focus move both target this id. */
@@ -111,7 +112,12 @@ export function PageHeader({ title, subtitle, actions, eyebrow, period }: PageHe
       </div>
       {(actions || showsPeriod) && (
         <div className="flex shrink-0 flex-wrap items-center gap-3">
-          {actions}
+          {/* HD-9: in a read-only household every page-level write affordance renders disabled
+           * with a lock and the reason (FR-41). Here rather than in each surface: `actions` is
+           * the one place every surface's primary action already passes through, so Add
+           * transactions, New account, Add an asset and New project are all covered at once —
+           * and the period navigator, which reads rather than writes, stays outside the gate. */}
+          {actions ? <ViewOnlyGate>{actions}</ViewOnlyGate> : null}
           {showsPeriod && <PeriodNavigator />}
         </div>
       )}

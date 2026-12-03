@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Input, Money, focusRing } from "@nixus/shared";
 import { MoneyInput } from "@/components/shared/MoneyInput";
+import { ViewOnlyGate } from "@/components/household/ViewOnlyGate";
+import { useHouseholdViewOnly } from "@/hooks/useHousehold";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +34,7 @@ export function InlineEditText({
   "data-testid": testId,
 }: InlineEditTextProps) {
   const { t } = useTranslation();
+  const viewOnly = useHouseholdViewOnly();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -87,6 +90,18 @@ export function InlineEditText({
     );
   }
 
+  // HD-9: the every-row half of the gate. The dotted affordance promises an edit, so in a
+  // read-only household it is replaced by the locked value rather than left clickable — this
+  // component is where a budget target, a category name, a balance and an amount are all edited,
+  // so one wrapper here covers every inline edit on every surface.
+  if (viewOnly) {
+    return (
+      <ViewOnlyGate inline testId={testId ? `${testId}-locked` : undefined}>
+        <span className={cn("text-body text-ink", className)}>{value}</span>
+      </ViewOnlyGate>
+    );
+  }
+
   return (
     <span
       role="button"
@@ -124,6 +139,7 @@ export function InlineEditMoney({
 }: InlineEditMoneyProps) {
   const { t, i18n } = useTranslation();
   const maskProps = useMaskProps();
+  const viewOnly = useHouseholdViewOnly();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
 
@@ -171,6 +187,16 @@ export function InlineEditMoney({
           className="h-7 w-28"
         />
       </span>
+    );
+  }
+
+  if (viewOnly) {
+    return (
+      <ViewOnlyGate inline testId={testId ? `${testId}-locked` : undefined}>
+        <span className={cn("text-body text-ink", className)}>
+          <Money cents={value} locale={i18n.language} {...maskProps} />
+        </span>
+      </ViewOnlyGate>
     );
   }
 

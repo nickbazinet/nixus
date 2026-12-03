@@ -324,7 +324,7 @@ development_status:
   37-3-leave-and-remove-from-settings: done
   37-4-billing-announces-entitlement-changes: done
   37-5-grace-and-removal-lifecycle-service: done
-  37-6-read-only-grace-experience-on-the-desktop: backlog
+  37-6-read-only-grace-experience-on-the-desktop: done
   37-7-keep-sync-on-while-in-a-household: done
   epic-37-retrospective: optional
 

@@ -26,6 +26,7 @@ import {
   useRemoveProjectImage,
 } from "@/hooks/useProjects";
 import { useProjectBudgetActions } from "@/components/projects/useProjectBudgetActions";
+import { ViewOnlyGate } from "@/components/household/ViewOnlyGate";
 import { GENERIC_FAILURE_KEY } from "@/hooks/useProjectImagePicker";
 import { projectImageMessageKey } from "@/lib/appError";
 import type { Project } from "@/lib/types";
@@ -84,10 +85,13 @@ export function ProjectRowMenu({
 
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
+      {/* HD-9: a row's own write actions (edit, archive, remove the image, budget links) are all
+       * behind this one trigger, so the gate sits on the trigger rather than on four items. */}
+      <ViewOnlyGate inline testId="project-row-menu-locked">
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
               variant="ghost"
               size="icon-sm"
               aria-label={t("projects.rowActions", { name: project.name })}
@@ -142,8 +146,9 @@ export function ProjectRowMenu({
             <Archive aria-hidden="true" />
             {t("projects.archive")}
           </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ViewOnlyGate>
 
       {budgetActions.dialogs}
 

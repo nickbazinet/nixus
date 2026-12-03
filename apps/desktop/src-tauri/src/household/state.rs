@@ -32,6 +32,22 @@ const FILE_NAME: &str = "household-state.json";
 pub const ACCESS_READ_WRITE: &str = "read_write";
 pub const ACCESS_READ_ONLY: &str = "read_only";
 
+/// The OTHER member's standing, as the last `GET /me` stated it (FR-41, HD-9).
+///
+/// It carries a status and a date and NOTHING ELSE on purpose: the partner's banner (mockup
+/// `18-grace-partner`) must say that the plan ended without saying WHY, because a cancellation and
+/// a failed card are that member's billing information and not this computer's to publish. There
+/// is therefore no `removal_reason` and no entitlement member here — not even a private one — so a
+/// later surface cannot read a reason that was never carried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartnerStanding {
+    pub display_name: String,
+    /// `active`, `grace` or `removed` (`client::MEMBER_STATUSES`).
+    pub status: String,
+    /// RFC 3339, set only for a `grace` member: the day their read-only week ends.
+    pub grace_ends_at: Option<String>,
+}
+
 /// One member's last known standing in one household.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HouseholdState {
@@ -45,6 +61,17 @@ pub struct HouseholdState {
     /// `read_write` or `read_only`, from the last brokered session (HD-9). `None` before one has
     /// ever been brokered on this computer.
     pub access: Option<String>,
+    /// FR-41: the day this member's read-only week ends, from `GET /me`'s own member row. `None`
+    /// unless the service has put them in `grace`.
+    ///
+    /// `serde(default)` on this and on `partner`, like every field added to a file an earlier build
+    /// already wrote: a state written before 37.6 carries neither, and a missing field must read as
+    /// "nothing known" rather than make the whole cache unparsable (AD-16's direction).
+    #[serde(default)]
+    pub grace_ends_at: Option<String>,
+    /// The other member's standing, for the partner's banner (mockup `18-grace-partner`).
+    #[serde(default)]
+    pub partner: Option<PartnerStanding>,
     /// The local dataset holding this household's ledger, once one exists.
     pub dataset_id: Option<String>,
     /// RFC 3339, for diagnostics only: nothing branches on how old this is, because an old cache
@@ -181,8 +208,8 @@ pub fn from_membership(
     membership: &crate::household::client::HouseholdMembershipWire,
     previous: Option<&HouseholdState>,
 ) -> HouseholdState {
-    let status = membership
-        .member_for_caller()
+    let caller = membership.member_for_caller();
+    let status = caller
         .map(|member| member.status.clone())
         // A membership whose roster does not contain the caller is a partially applied change
         // (36.3's 403 case). Recorded as `removed`, which refuses locally and lets the broker —
@@ -197,6 +224,18 @@ pub fn from_membership(
         access: previous
             .filter(|state| state.household_id == membership.household.household_id)
             .and_then(|state| state.access.clone()),
+        // FR-41's date is `/me`'s to state, so it is replaced by every answer and never carried
+        // over: a member restored to `active` must not keep yesterday's deadline.
+        grace_ends_at: caller.and_then(|member| member.grace_ends_at.clone()),
+        partner: membership
+            .members
+            .iter()
+            .find(|member| member.member_sub != membership.member_sub)
+            .map(|member| PartnerStanding {
+                display_name: member.display_name.clone(),
+                status: member.status.clone(),
+                grace_ends_at: member.grace_ends_at.clone(),
+            }),
         dataset_id: previous
             .filter(|state| state.household_id == membership.household.household_id)
             .and_then(|state| state.dataset_id.clone()),
@@ -221,6 +260,8 @@ mod tests {
             member_sub: SUB.to_string(),
             status: status.to_string(),
             access: access.map(str::to_string),
+            grace_ends_at: None,
+            partner: None,
             dataset_id: Some("dataset-1".to_string()),
             updated_at: "2026-12-02T00:00:00Z".to_string(),
         }
@@ -386,6 +427,79 @@ mod tests {
             Some(crate::db::ReadOnly::No),
             "a member who paid again writes again, with no reopen"
         );
+    }
+
+    /// FR-41: the lapsed member's own deadline and the PARTNER's standing both come from `/me`,
+    /// and the partner's carries no reason — the banner mockup `18-grace-partner` draws must say
+    /// the plan ended without saying why.
+    #[test]
+    fn a_membership_answer_records_the_grace_deadline_and_the_partners_standing() {
+        let mut answer = membership("active");
+        answer.members.push(MemberWire {
+            member_sub: OTHER.to_string(),
+            display_name: "Émilie".to_string(),
+            status: "grace".to_string(),
+            joined_at: "2026-12-01T00:00:00Z".to_string(),
+            grace_ends_at: Some("2026-12-08T00:00:00Z".to_string()),
+            removed_at: None,
+            removal_reason: Some("lapsed".to_string()),
+        });
+
+        let recorded = from_membership(&answer, None);
+        let partner = recorded.partner.expect("the other member is the partner");
+
+        assert_eq!(recorded.grace_ends_at, None, "the caller is still active");
+        assert_eq!(partner.display_name, "Émilie");
+        assert_eq!(partner.status, "grace");
+        assert_eq!(
+            partner.grace_ends_at.as_deref(),
+            Some("2026-12-08T00:00:00Z")
+        );
+        assert!(
+            !serde_json::to_string(&partner)
+                .expect("the partner serializes")
+                .contains("lapsed"),
+            "the reason the plan ended is the partner's billing information, never carried here"
+        );
+    }
+
+    /// The caller's own deadline is replaced by every answer and never carried over: a member
+    /// restored to `active` must not keep last week's date and keep reading "until Dec 8".
+    #[test]
+    fn a_deadline_does_not_survive_an_answer_that_no_longer_states_one() {
+        let mut lapsed = membership("grace");
+        lapsed.members[0].grace_ends_at = Some("2026-12-08T00:00:00Z".to_string());
+
+        let in_grace = from_membership(&lapsed, None);
+        assert_eq!(
+            in_grace.grace_ends_at.as_deref(),
+            Some("2026-12-08T00:00:00Z")
+        );
+
+        let restored = from_membership(&membership("active"), Some(&in_grace));
+        assert_eq!(restored.grace_ends_at, None);
+        assert_eq!(restored.status, "active");
+    }
+
+    /// A state file written before 37.6 carries neither new field. It must still read as this
+    /// person's membership: a cache that fails to parse is a member with no household at all.
+    #[test]
+    fn a_state_written_before_the_grace_fields_existed_still_reads() {
+        let dir = TempDir::new().expect("temp dir");
+        std::fs::write(
+            dir.path().join(FILE_NAME),
+            format!(
+                r#"{{"household_id":"{HID}","household_name":"Our place","member_sub":"{SUB}",
+                   "status":"grace","access":"read_only","dataset_id":"dataset-1",
+                   "updated_at":"2026-12-02T00:00:00Z"}}"#
+            ),
+        )
+        .expect("the file writes");
+
+        let read = load(dir.path(), SUB).expect("an older state is still this person's membership");
+        assert_eq!(read.grace_ends_at, None);
+        assert_eq!(read.partner, None);
+        assert_eq!(read.read_only(), crate::db::ReadOnly::Household);
     }
 
     /// 36.3's partially-applied-removal case: a roster that does not name the caller is recorded as

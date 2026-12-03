@@ -182,12 +182,37 @@ const LEDGER_KEYS = [
   "household.updatedByYou",
 ] as const;
 
+/**
+ * Story 37.6's copy: FR-41's read-only week — the lock tooltip every disabled affordance carries,
+ * the lapsed member's caution banner (mockup `17-grace-lapsed`) with its explainer, and the
+ * partner's dismissible banner (mockup `18-grace-partner`).
+ *
+ * Each sentence has a DATED and an undated variant, because `grace_ends_at` is the service's to
+ * state and a member whose row is half-transitioned has none: a banner reading "until " would be
+ * worse than one that says "a few more days".
+ */
+const GRACE_KEYS = [
+  "household.graceDismiss",
+  "household.graceExplainerBody",
+  "household.graceExplainerBodyDated",
+  "household.graceExplainerClose",
+  "household.graceExplainerTitle",
+  "household.graceLapsed",
+  "household.graceLapsedDated",
+  "household.gracePartner",
+  "household.gracePartnerDated",
+  "household.graceRenew",
+  "household.graceWhatHappens",
+  "household.viewOnlyTooltip",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
   ...SETTINGS_KEYS,
   ...SHARING_KEYS,
   ...DEPARTURE_KEYS,
   ...LEDGER_KEYS,
+  ...GRACE_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {

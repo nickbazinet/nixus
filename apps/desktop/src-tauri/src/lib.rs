@@ -399,6 +399,7 @@ pub fn run() {
             commands::backup::import_backup,
             commands::danger_zone::delete_all_data,
             commands::household::household_status,
+            commands::household::household_recheck_access,
             commands::household::household_create,
             commands::household::household_invite,
             commands::household::household_revoke_invite,

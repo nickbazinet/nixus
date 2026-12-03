@@ -936,6 +936,8 @@ mod tests {
             member_sub: SUB.to_string(),
             status: status.to_string(),
             access: access.map(str::to_string),
+            grace_ends_at: None,
+            partner: None,
             dataset_id: None,
             updated_at: "2026-12-02T00:00:00Z".to_string(),
         };

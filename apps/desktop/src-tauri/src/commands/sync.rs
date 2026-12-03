@@ -683,6 +683,8 @@ mod tests {
             member_sub: "sub-a".to_string(),
             status: status.to_string(),
             access: None,
+            grace_ends_at: None,
+            partner: None,
             dataset_id: Some("01J0DATASET".to_string()),
             updated_at: "2026-12-02T10:00:00Z".to_string(),
         }

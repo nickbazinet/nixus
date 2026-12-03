@@ -566,6 +566,46 @@ impl crate::household::publisher::ProjectionStore for BrokeredProjectionStore {
     }
 }
 
+/// HD-9's REGAIN path, on demand: brokers a fresh session and answers the access level it granted.
+///
+/// The engine already records the level on every connect, but a brokered session is reused until
+/// 80 % of its own lifetime has elapsed (36.6's margin), so a member who has just paid again would
+/// otherwise keep the read-only session — and the read-only UI — for up to twelve more minutes.
+/// `forget()` first is the whole point: this is the one caller that wants a NEW answer rather than
+/// a cheap one, and it is only ever reached while the member is in grace.
+///
+/// The failure is a fixed label, never the broker's prose (AD-16), and it is a `String` for the
+/// same reason `brokered_projection_store`'s is: `ScopeCredentialError` is `pub(in crate::sync)`.
+pub(crate) async fn recheck_brokered_access(
+    app: &AppHandle,
+    household_id: &str,
+    member_sub: &str,
+) -> Result<&'static str, String> {
+    let credentials = brokered_credentials(app).await?;
+    credentials.forget().await;
+
+    let brokered = HouseholdCredentialSource::new(household_id, credentials.as_ref())
+        .credentials()
+        .await
+        .map_err(|error| {
+            // The same HD-10 trigger `connect` has: if the broker says the membership has ended,
+            // the private copy is owed, and this may well be the first call to hear it — a grace
+            // week that ran out is exactly what 36.5 answers `not_member` for.
+            if error.ended_membership() {
+                crate::commands::household::note_not_member(app, member_sub, household_id);
+            }
+
+            match error {
+                super::scope::ScopeCredentialError::Household(
+                    crate::household::credentials::CredentialsError::Refused(_),
+                ) => "refused".to_string(),
+                _ => "unusable".to_string(),
+            }
+        })?;
+
+    Ok(brokered.access_level())
+}
+
 /// The process-wide brokered session holder, so the publisher's `/credentials` calls coalesce on
 /// 36.6's own 720-second refresh margin instead of brokering one session per poll.
 async fn brokered_credentials(app: &AppHandle) -> Result<Arc<BrokeredCredentials>, String> {
