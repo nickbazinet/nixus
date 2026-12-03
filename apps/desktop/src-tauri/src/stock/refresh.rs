@@ -15,7 +15,6 @@ use std::sync::{Mutex, MutexGuard};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 
 use crate::db::audit as audit_db;
-use crate::db::net_worth as net_worth_db;
 use crate::db::stock as stock_db;
 use crate::db::{ActiveDataset, DbState};
 use crate::error::AppError;
@@ -394,7 +393,7 @@ fn record_outcomes(active: &ActiveDataset, applied: &[Applied]) -> bool {
     }
 
     if changed {
-        if let Err(error) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+        if let Err(error) = crate::commands::net_worth::record_snapshot(active) {
             tracing::error!("Failed to record snapshot after a price refresh: {error}");
         }
     }

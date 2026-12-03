@@ -12,6 +12,8 @@ interface BreakdownJson {
   vehicles_cents: number;
   stock_cents?: number;
   other_cents: number;
+  /** Story 38.4's household split, which is not a category of the bar. */
+  household?: unknown;
 }
 
 const CATEGORY_CONFIG: Record<string, { label: string; color: string }> = {
@@ -33,13 +35,19 @@ export function parseNetWorthBreakdown(
 ): NetWorthBreakdownCategory[] {
   const data: BreakdownJson = JSON.parse(breakdownJson);
 
-  const total = Object.values(data).reduce((sum, val) => sum + (val ?? 0), 0);
+  // Numbers only: Story 38.4 made the breakdown additive (a household snapshot carries a
+  // `household` OBJECT holding the joint and per-member totals), and a sum over every value would
+  // turn into NaN the first time this parsed one.
+  const total = Object.values(data).reduce(
+    (sum, val) => sum + (typeof val === "number" ? val : 0),
+    0
+  );
   if (total === 0) return [];
 
   const categories: NetWorthBreakdownCategory[] = [];
 
   for (const [key, cents] of Object.entries(data)) {
-    if (cents === 0) continue;
+    if (typeof cents !== "number" || cents === 0) continue;
     const config = CATEGORY_CONFIG[key];
     if (!config) continue;
 

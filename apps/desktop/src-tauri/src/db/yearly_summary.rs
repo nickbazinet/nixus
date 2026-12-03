@@ -159,7 +159,7 @@ fn get_net_worth_gain_for_year(
     };
 
     let end_cents = if is_current_year {
-        net_worth::get_current_net_worth(conn)?.total_cents
+        net_worth::get_current_net_worth(conn, None)?.total_cents
     } else {
         let year_str = format!("{:04}", year);
         conn.query_row(

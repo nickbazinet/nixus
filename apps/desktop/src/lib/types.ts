@@ -233,6 +233,19 @@ export interface NetWorthCurrent {
   investments_cents: number;
   assets_cents: number;
   liabilities_cents: number;
+  /**
+   * FR-21: each member's shared items, net, in household view only.
+   *
+   * Empty for a personal net worth — the member's own figures never move because they joined a
+   * household, shared an item, or received their partner's shares.
+   */
+  members: MemberContribution[];
+}
+
+/** `models::MemberContribution`: one member's shared items as a single net figure. */
+export interface MemberContribution {
+  member_sub: string;
+  net_cents: number;
 }
 
 export interface NetWorthSnapshotSummary {

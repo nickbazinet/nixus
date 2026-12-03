@@ -197,6 +197,10 @@ pub const HOUSEHOLD_TABLE_OVERRIDES: &[TableOverride] = &[
     // (`scoped_local_only_tables`): a projection cache that travelled would make the owner's own
     // published items replicate a second time and be snapshot-double-counted.
     table_override("household_contribution_cache", TableClass::LocalOnly, None),
+    // Story 39.2 / HD-8: a link says "this PERSONAL expense of mine is in the household budget".
+    // It is a fact about a row of the member's own ledger, which the household does not hold, so
+    // in this scope the table is local and a household snapshot carries none of it.
+    table_override("household_links", TableClass::LocalOnly, None),
     // FR-23 + HD-7. Two members' computers each compute net worth for the same date, so the row
     // needs a key both derive the same way: UUIDv5 over `(snapshot_date)`
     // (`identity::net_worth_snapshot`). Surrogate identities would give one date two rows and
@@ -284,6 +288,7 @@ pub struct ScopedRegistry {
     overrides: &'static [TableOverride],
     columns: &'static [ColumnRule],
     config_keys: ConfigKeyPolicy,
+    shared: bool,
 }
 
 impl ScopedRegistry {
@@ -292,6 +297,7 @@ impl ScopedRegistry {
         overrides: &[],
         columns: &[],
         config_keys: ConfigKeyPolicy::AllButDenied,
+        shared: false,
     };
 
     /// Household scope (HD-7).
@@ -299,7 +305,20 @@ impl ScopedRegistry {
         overrides: HOUSEHOLD_TABLE_OVERRIDES,
         columns: HOUSEHOLD_COLUMN_OVERRIDES,
         config_keys: ConfigKeyPolicy::OnlyAllowed(HOUSEHOLD_SYNCED_CONFIG_KEYS),
+        shared: true,
     };
+
+    /// Whether this scope's ledger is shared by SEVERAL PEOPLE rather than by one person's own
+    /// computers (HD-7).
+    ///
+    /// The one question about the scope itself that a surface outside the engine asks, declared
+    /// here next to the overlay for the same reason the overlay is: a caller that re-derived "am I
+    /// in a household" from a dataset registry read could disagree with what capture is actually
+    /// doing. Story 38.4's net worth is the first consumer — a shared ledger's net worth includes
+    /// what each member chose to share (FR-21), a personal one never does.
+    pub fn is_shared_ledger(&self) -> bool {
+        self.shared
+    }
 
     pub fn config_keys(&self) -> ConfigKeyPolicy {
         self.config_keys

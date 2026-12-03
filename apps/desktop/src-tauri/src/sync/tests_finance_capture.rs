@@ -531,7 +531,7 @@ fn the_passive_asset_and_net_worth_write_sites_are_captured() {
 
     replica.clear_log();
     replica
-        .write(|tx| net_worth_db::record_net_worth_snapshot(tx))
+        .write(|tx| net_worth_db::record_net_worth_snapshot(tx, None))
         .expect("the snapshot is recorded");
     assert!(
         !replica.kinds_for("net_worth_snapshots").is_empty(),
@@ -962,7 +962,7 @@ fn a_local_only_profile_captures_no_finance_write() {
         })
         .expect("the expense is created");
     replica
-        .write(|tx| net_worth_db::record_net_worth_snapshot(tx))
+        .write(|tx| net_worth_db::record_net_worth_snapshot(tx, None))
         .expect("the snapshot is recorded");
 
     assert!(replica.touched_tables().is_empty());

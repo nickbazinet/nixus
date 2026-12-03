@@ -199,6 +199,13 @@ pub const TABLES: &[TableRule] = &[
     // what the household holds. `Natural` over `(member_sub, seq)` — a message's own name
     // (`identity::household_ingest_log`), which is what makes two computers' records one row.
     rule("household_ingest_log", Synced, Some(Natural)),
+    // Story 39.2 / HD-8: which of MY personal expenses are in the household budget. `Synced`,
+    // because the `In household budget` chip and the edit hook are facts about my own expense and
+    // belong on both of my computers; `Natural` over `(household_id, source_identity)`
+    // (`identity::household_link`) so my two computers assigning one expense write ONE link. The
+    // household overlay makes it `LocalOnly` there: nothing in household scope writes a link, and
+    // a row naming a personal expense has no meaning in the shared ledger.
+    rule("household_links", Synced, Some(Natural)),
     // Story 39.1 / HD-8: the PERSONAL dataset's queue of messages owed to the household. Local in
     // every scope, and that is the privacy claim: the queue holds the framed bytes of what this
     // member chose to deliver, and what travels is the OBJECT the publisher uploads to
@@ -320,6 +327,24 @@ pub const COLUMNS: &[ColumnRule] = &[
     // apply one message and each honestly stamps its own instant, and that disagreement is not an
     // error anyone should hear about.
     column("household_ingest_log", "applied_at", Lww),
+    // When the `acks/<sub>/<seq>` object was written, or NULL while the message still owes one.
+    // Lww for the same reason `applied_at` is, and it TRAVELS deliberately: an ack is a fact about
+    // the bucket, so once either computer has written it the other has nothing left to do.
+    column("household_ingest_log", "acked_at", Lww),
+    column("household_links", "id", LocalId),
+    // The three identity columns of the link, hence `Immutable`: a link whose household, member or
+    // source row changed would be a different link, not an edited one.
+    column("household_links", "household_id", Immutable),
+    column("household_links", "member_sub", Immutable),
+    column("household_links", "source_identity", Immutable),
+    column("household_links", "source_kind", Immutable),
+    column("household_links", "household_identity", Immutable),
+    // The chosen household category. Last-write-wins: re-assigning an expense to another household
+    // category is an edit of this value, and the later choice on either of my computers wins.
+    column("household_links", "category_name", Lww),
+    column("household_links", "category_identity", Lww),
+    column("household_links", "created_at", Immutable),
+    column("household_links", "updated_at", Lww),
     column("home_widgets", "id", LocalId),
     // The key the Composer and the model name a widget by; minted once and never re-pointed, which
     // is what lets a modify keep the widget's identity.
@@ -922,9 +947,9 @@ mod tests {
 
         // The write path that IS the guarantee for the exception: recording twice for one day
         // leaves one row, so the local writer can never be the source of a second one.
-        let first = crate::db::net_worth::record_net_worth_snapshot(&conn)
+        let first = crate::db::net_worth::record_net_worth_snapshot(&conn, None)
             .expect("the first record writes");
-        let second = crate::db::net_worth::record_net_worth_snapshot(&conn)
+        let second = crate::db::net_worth::record_net_worth_snapshot(&conn, None)
             .expect("the second record writes");
         assert_eq!(
             first.snapshot_date, second.snapshot_date,

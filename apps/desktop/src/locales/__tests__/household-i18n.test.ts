@@ -230,6 +230,26 @@ const SHARED_ITEM_KEYS = [
   "household.youShareThis",
 ] as const;
 
+/**
+ * Story 38.4's copy: the household Net worth page — its three section cards, the one-snapshot-a-day
+ * caption and the card that states what this page does NOT change (FR-21, FR-22, UX-DR10).
+ *
+ * The three section TITLES are 38.3's `donut*` keys, deliberately reused: the Assets donut's
+ * `By who` toggle already names the same three groups, and two spellings of "Your shares" would
+ * eventually drift apart.
+ */
+const NET_WORTH_KEYS = [
+  "household.netWorthChooseShares",
+  "household.netWorthMemberSharesNothing",
+  "household.netWorthNothingShared",
+  "household.netWorthPersonalUnchangedBody",
+  "household.netWorthPersonalUnchangedTitle",
+  "household.netWorthSnapshotCaption",
+  "household.netWorthSubtitle",
+  "household.netWorthTitle",
+  "household.netWorthToday",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
   ...SETTINGS_KEYS,
@@ -238,6 +258,7 @@ const ALL_KEYS = [
   ...LEDGER_KEYS,
   ...GRACE_KEYS,
   ...SHARED_ITEM_KEYS,
+  ...NET_WORTH_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {

@@ -26,6 +26,14 @@ interface ContributionsAnswer {
 }
 
 export interface HouseholdContributionsModel {
+  /**
+   * The member THIS computer is, from the open dataset's own registry entry (38.3) — `null`
+   * outside household view.
+   *
+   * Exposed alongside the groups because a member who shares nothing has no `mine` group, and
+   * "which of these figures is mine" still has an answer then (Story 38.4's section cards).
+   */
+  mySub: string | null;
   /** This member's own shared items, read back from their OWN published projection. */
   mine: ContributionGroup | null;
   /** Every other member's, in cache order. */
@@ -108,6 +116,7 @@ export function useHouseholdContributions(): HouseholdContributionsModel {
   );
 
   return {
+    mySub: contributions.data?.member_sub ?? null,
     mine,
     others,
     nameOf: (memberSub: string) =>

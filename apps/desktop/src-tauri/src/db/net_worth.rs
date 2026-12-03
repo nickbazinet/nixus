@@ -4,10 +4,36 @@ use rusqlite::{params, Connection};
 use crate::db::account;
 use crate::error::AppError;
 use crate::models::{
-    NetWorthBreakdown, NetWorthChange, NetWorthCurrent, NetWorthSnapshot, NetWorthSnapshotSummary,
+    HouseholdBreakdown, MemberContribution, NetWorthBreakdown, NetWorthChange, NetWorthCurrent,
+    NetWorthSnapshot, NetWorthSnapshotSummary,
 };
+use crate::sync::{capture, identity};
 
-pub fn get_current_net_worth(conn: &Connection) -> Result<NetWorthCurrent, AppError> {
+/// The members' shared items, or nothing at all — the one argument that makes this module compute
+/// a HOUSEHOLD's net worth without knowing that households exist (FR-21).
+///
+/// `None` is the personal path and it is byte-identical to what shipped: no member figure in the
+/// answer, no `household` object in the breakdown, no identity bound. `Some` is passed only by the
+/// command, and only when the open dataset's scope says the ledger is shared — `db/` never asks
+/// which dataset it is writing to.
+///
+/// `Some(&[])` is a real state and not the same as `None`: a household where nobody shares
+/// anything still records a household snapshot, which is why the distinction is an `Option` rather
+/// than an empty slice.
+pub type Contributions<'a> = Option<&'a [MemberContribution]>;
+
+fn shared_total_cents(contributions: Contributions<'_>) -> i64 {
+    contributions
+        .unwrap_or_default()
+        .iter()
+        .map(|member| member.net_cents)
+        .sum()
+}
+
+pub fn get_current_net_worth(
+    conn: &Connection,
+    contributions: Contributions<'_>,
+) -> Result<NetWorthCurrent, AppError> {
     let cash_cents: i64 = conn.query_row(
         "SELECT COALESCE(SUM(balance_cents), 0) FROM accounts WHERE account_type IN ('chequing', 'savings')",
         [],
@@ -29,11 +55,13 @@ pub fn get_current_net_worth(conn: &Connection) -> Result<NetWorthCurrent, AppEr
     let liabilities_cents = account::get_total_liabilities_cents(conn)?;
 
     Ok(NetWorthCurrent {
-        total_cents: cash_cents + investments_cents + assets_cents - liabilities_cents,
+        total_cents: cash_cents + investments_cents + assets_cents - liabilities_cents
+            + shared_total_cents(contributions),
         cash_cents,
         investments_cents,
         assets_cents,
         liabilities_cents,
+        members: contributions.unwrap_or_default().to_vec(),
     })
 }
 
@@ -92,7 +120,10 @@ fn map_asset_type_to_category(asset_type: &str) -> &str {
 }
 
 /// CAPTURE-SANCTIONED (AD-3): reached only through `ActiveDataset::write`.
-pub fn record_net_worth_snapshot(conn: &Connection) -> Result<NetWorthSnapshot, AppError> {
+pub fn record_net_worth_snapshot(
+    conn: &Connection,
+    contributions: Contributions<'_>,
+) -> Result<NetWorthSnapshot, AppError> {
     let mut breakdown = NetWorthBreakdown {
         cash_cents: 0,
         crypto_cents: 0,
@@ -105,6 +136,7 @@ pub fn record_net_worth_snapshot(conn: &Connection) -> Result<NetWorthSnapshot, 
         vehicles_cents: 0,
         stock_cents: 0,
         other_cents: 0,
+        household: None,
     };
 
     // Aggregate accounts by type
@@ -148,7 +180,7 @@ pub fn record_net_worth_snapshot(conn: &Connection) -> Result<NetWorthSnapshot, 
 
     let liabilities_cents = account::get_total_liabilities_cents(conn)?;
 
-    let total_cents = breakdown.cash_cents
+    let joint_cents = breakdown.cash_cents
         + breakdown.crypto_cents
         + breakdown.housing_cents
         + breakdown.tfsa_cents
@@ -160,6 +192,15 @@ pub fn record_net_worth_snapshot(conn: &Connection) -> Result<NetWorthSnapshot, 
         + breakdown.stock_cents
         + breakdown.other_cents
         - liabilities_cents;
+
+    let total_cents = joint_cents + shared_total_cents(contributions);
+
+    // Written only in a shared ledger, so a personal snapshot's JSON is byte for byte what it was
+    // before this story (FR-21).
+    breakdown.household = contributions.map(|members| HouseholdBreakdown {
+        joint_cents,
+        members: members.to_vec(),
+    });
 
     let breakdown_json = serde_json::to_string(&breakdown).map_err(|e| AppError::Database {
         message: format!("Failed to serialize breakdown: {}", e),
@@ -188,6 +229,8 @@ pub fn record_net_worth_snapshot(conn: &Connection) -> Result<NetWorthSnapshot, 
         )?;
     }
 
+    bind_snapshot_identity(conn, &today)?;
+
     let snapshot = conn.query_row(
         "SELECT id, total_cents, snapshot_date, breakdown_json, created_at FROM net_worth_snapshots WHERE snapshot_date = ?1",
         params![today],
@@ -203,6 +246,48 @@ pub fn record_net_worth_snapshot(conn: &Connection) -> Result<NetWorthSnapshot, 
     )?;
 
     Ok(snapshot)
+}
+
+/// Binds the day's UUIDv5 identity when the running scope keys this table by its natural key
+/// (HD-7, FR-23) — the insert site AD-2 requires, and the reason two members recording the same
+/// date end up with ONE row instead of two.
+///
+/// The decision is CAPTURE's, exactly as `db::config::set`'s is: the question asked is whether the
+/// scope the running captured write belongs to classifies `net_worth_snapshots` as `Natural`, so
+/// this module needs to know neither which dataset is open nor that households exist. Asking the
+/// same source capture itself will ask is what makes a mismatch impossible — and a scope that
+/// says `Natural` while the binding is missing is refused by capture with "written through
+/// ActiveDataset::write without the derived identity AD-2 requires at its insert site", so a
+/// forgotten binding fails loudly rather than silently splitting one date into two rows.
+///
+/// Nothing is bound in a personal dataset or a local-only profile: the table is `Surrogate` there
+/// and a `sync_uuid` row for it would re-identify snapshots in every existing dataset.
+fn bind_snapshot_identity(conn: &Connection, snapshot_date: &str) -> Result<(), AppError> {
+    if !capture::is_capturing() || !capture::table_identity_is_natural("net_worth_snapshots") {
+        return Ok(());
+    }
+
+    let row_id: i64 = conn.query_row(
+        "SELECT id FROM net_worth_snapshots WHERE snapshot_date = ?1",
+        params![snapshot_date],
+        |row| row.get(0),
+    )?;
+
+    let mapping = identity::ensure_derived(
+        conn,
+        "net_worth_snapshots",
+        row_id,
+        &identity::net_worth_snapshot(snapshot_date),
+    )?;
+
+    if mapping.row_id != row_id {
+        // One date is one row by construction here (the upsert above), so this can only mean a
+        // dataset that already held two rows for the date — the documented pre-sync case HD-7
+        // records. The row keeps the identity it has rather than being bound to a second one.
+        tracing::warn!("a net worth snapshot's identity already belongs to another local row");
+    }
+
+    Ok(())
 }
 
 /// A period spans this many calendar months *including* the current one, so 6M on September 10
@@ -409,7 +494,7 @@ mod tests {
             [],
         ).unwrap();
 
-        let snapshot = record_net_worth_snapshot(&conn).unwrap();
+        let snapshot = record_net_worth_snapshot(&conn, None).unwrap();
         assert_eq!(snapshot.total_cents, 100000 + 200000 + 50000000);
     }
 
@@ -426,7 +511,7 @@ mod tests {
             [],
         ).unwrap();
 
-        let snapshot = record_net_worth_snapshot(&conn).unwrap();
+        let snapshot = record_net_worth_snapshot(&conn, None).unwrap();
         let breakdown: NetWorthBreakdown = serde_json::from_str(&snapshot.breakdown_json).unwrap();
         assert_eq!(breakdown.cash_cents, 150000);
         assert_eq!(breakdown.vehicles_cents, 2500000);
@@ -442,7 +527,7 @@ mod tests {
             [],
         ).unwrap();
 
-        let snap1 = record_net_worth_snapshot(&conn).unwrap();
+        let snap1 = record_net_worth_snapshot(&conn, None).unwrap();
 
         // Update balance and record again
         conn.execute(
@@ -450,7 +535,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let snap2 = record_net_worth_snapshot(&conn).unwrap();
+        let snap2 = record_net_worth_snapshot(&conn, None).unwrap();
 
         // Same ID = updated, not duplicated
         assert_eq!(snap1.id, snap2.id);
@@ -468,7 +553,7 @@ mod tests {
     #[test]
     fn test_empty_accounts_produces_zero_snapshot() {
         let conn = setup_test_db();
-        let snapshot = record_net_worth_snapshot(&conn).unwrap();
+        let snapshot = record_net_worth_snapshot(&conn, None).unwrap();
         assert_eq!(snapshot.total_cents, 0);
 
         let breakdown: NetWorthBreakdown = serde_json::from_str(&snapshot.breakdown_json).unwrap();
@@ -492,7 +577,7 @@ mod tests {
         )
         .unwrap();
 
-        let nw = get_current_net_worth(&conn).unwrap();
+        let nw = get_current_net_worth(&conn, None).unwrap();
         assert_eq!(nw.liabilities_cents, 200000);
         assert_eq!(nw.total_cents, 300000);
     }
@@ -512,7 +597,7 @@ mod tests {
         )
         .unwrap();
 
-        let snapshot = record_net_worth_snapshot(&conn).unwrap();
+        let snapshot = record_net_worth_snapshot(&conn, None).unwrap();
         assert_eq!(snapshot.total_cents, 300000);
 
         let breakdown: NetWorthBreakdown = serde_json::from_str(&snapshot.breakdown_json).unwrap();
@@ -650,5 +735,205 @@ mod tests {
         // Then 6M is measured from April, not from the excluded March snapshot
         assert_eq!(six_month.absolute_change_cents, 50000);
         assert_eq!(one_year.absolute_change_cents, 150000);
+    }
+
+    // ---- Story 38.4: the household's net worth (FR-21, FR-22, FR-23) ----
+
+    fn share(member_sub: &str, net_cents: i64) -> MemberContribution {
+        MemberContribution {
+            member_sub: member_sub.to_string(),
+            net_cents,
+        }
+    }
+
+    fn seed_joint_household(conn: &Connection) {
+        // A joint house, a joint chequing account and the mortgage against it: the three kinds the
+        // joint subtotal is made of.
+        conn.execute(
+            "INSERT INTO accounts (name, institution, account_type, balance_cents) VALUES ('Joint chequing', 'Bank', 'chequing', 2_509_217)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accounts (name, institution, account_type, balance_cents) VALUES ('Mortgage', 'Bank', 'mortgage', 41_238_055)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO passive_assets (name, asset_type, value_cents) VALUES ('Home', 'real_estate', 68_500_000)",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// The joint half: the household's own accounts and assets minus its own debts.
+    const JOINT_CENTS: i64 = 2_509_217 + 68_500_000 - 41_238_055;
+
+    #[test]
+    fn the_household_total_is_the_joint_figure_plus_every_members_share() {
+        // Given a household with joint rows and two members who share items
+        let conn = setup_test_db();
+        seed_joint_household(&conn);
+        let members = [share("alice", 13_844_593), share("emilie", 6_802_010)];
+
+        // When its net worth is computed with the members' contributions passed in
+        let nw = get_current_net_worth(&conn, Some(&members)).unwrap();
+
+        // Then the total is the joint figure plus each member's share — which is also what makes
+        // the page's three section cards sum to its hero total (FR-22).
+        assert_eq!(nw.total_cents, JOINT_CENTS + 13_844_593 + 6_802_010);
+        assert_eq!(nw.members, members);
+        assert_eq!(
+            nw.total_cents - nw.members.iter().map(|m| m.net_cents).sum::<i64>(),
+            JOINT_CENTS,
+            "the Joint subtotal the surface derives is the joint figure itself"
+        );
+    }
+
+    #[test]
+    fn a_members_shared_debt_lowers_the_household_net_worth() {
+        // Given a member whose shared items are net NEGATIVE (a student loan outweighing a TFSA)
+        let conn = setup_test_db();
+        seed_joint_household(&conn);
+        let members = [share("emilie", -940_000)];
+
+        // When the household's net worth is computed
+        let nw = get_current_net_worth(&conn, Some(&members)).unwrap();
+
+        // Then it is lower than the joint figure by exactly that amount
+        assert_eq!(nw.total_cents, JOINT_CENTS - 940_000);
+    }
+
+    #[test]
+    fn the_breakdown_records_the_joint_and_per_member_totals() {
+        // Given a household snapshot recorded with two members' contributions
+        let conn = setup_test_db();
+        seed_joint_household(&conn);
+        let members = [share("alice", 13_844_593), share("emilie", 6_802_010)];
+
+        // When the snapshot is recorded
+        let snapshot = record_net_worth_snapshot(&conn, Some(&members)).unwrap();
+
+        // Then its breakdown holds the joint figure and each member's, and the two sum to the
+        // recorded total — the history and the sections can never tell different stories
+        let breakdown: NetWorthBreakdown = serde_json::from_str(&snapshot.breakdown_json).unwrap();
+        let household = breakdown.household.expect("a household snapshot is split");
+        assert_eq!(household.joint_cents, JOINT_CENTS);
+        assert_eq!(household.members, members);
+        assert_eq!(
+            household.joint_cents + household.members.iter().map(|m| m.net_cents).sum::<i64>(),
+            snapshot.total_cents
+        );
+        // And the buckets keep meaning what they always meant: the household's OWN holdings.
+        assert_eq!(breakdown.housing_cents, 68_500_000);
+        assert_eq!(breakdown.cash_cents, 2_509_217);
+    }
+
+    #[test]
+    fn a_household_that_shares_nothing_is_still_split() {
+        // Given a household in which neither member has shared an item
+        let conn = setup_test_db();
+        seed_joint_household(&conn);
+
+        // When the snapshot is recorded with an EMPTY contribution list
+        let snapshot = record_net_worth_snapshot(&conn, Some(&[])).unwrap();
+
+        // Then it is still a household snapshot: `Some(&[])` says "nobody shares anything", which
+        // is a different fact from the personal path's `None`
+        let breakdown: NetWorthBreakdown = serde_json::from_str(&snapshot.breakdown_json).unwrap();
+        let household = breakdown.household.expect("still a household snapshot");
+        assert_eq!(household.joint_cents, JOINT_CENTS);
+        assert!(household.members.is_empty());
+        assert_eq!(snapshot.total_cents, JOINT_CENTS);
+    }
+
+    /// FR-21, the promise the whole feature rests on: a person's own net worth does not move
+    /// because they joined a household, shared an item, or received their partner's shares.
+    ///
+    /// All three are present at once in the "after" state and the comparison is the SERIALIZED
+    /// breakdown plus every figure of the answer, so a new field that leaked into the personal
+    /// path would fail here rather than in a reviewer's reading.
+    #[test]
+    fn a_personal_net_worth_is_unchanged_by_membership_sharing_or_receiving_shares() {
+        use crate::db::test_dataset::migrated_dataset;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().expect("temp dir");
+        let conn = migrated_dataset(&dir.path().join("nixus.db"));
+        conn.execute(
+            "INSERT INTO accounts (name, institution, account_type, balance_cents) VALUES ('Chequing', 'Bank', 'chequing', 500_000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO passive_assets (name, asset_type, value_cents) VALUES ('Car', 'vehicle', 2_500_000)",
+            [],
+        )
+        .unwrap();
+
+        // Given the member's personal net worth before anything household happened
+        let before = get_current_net_worth(&conn, None).unwrap();
+        let before_snapshot = record_net_worth_snapshot(&conn, None).unwrap();
+
+        // When they join a household, share both items, and receive a partner's shares
+        conn.execute("UPDATE accounts SET share_with_household = 1", [])
+            .unwrap();
+        conn.execute("UPDATE passive_assets SET share_with_household = 1", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO household_contribution_cache \
+             (member_sub, source_uuid, kind, name, item_type, institution, currency, \
+              balance_cents, value_cents, as_of, fetched_at) \
+             VALUES ('emilie', 'uuid-1', 'account', 'Émilie TFSA', 'tfsa', 'Bank', 'CAD', \
+                     4_892_010, NULL, '2026-12-02 10:00:00', '2026-12-02 10:05:00')",
+            [],
+        )
+        .unwrap();
+
+        // Then their personal net worth is byte for byte what it was
+        let after = get_current_net_worth(&conn, None).unwrap();
+        let after_snapshot = record_net_worth_snapshot(&conn, None).unwrap();
+
+        assert_eq!(after.total_cents, before.total_cents);
+        assert_eq!(after.cash_cents, before.cash_cents);
+        assert_eq!(after.assets_cents, before.assets_cents);
+        assert_eq!(after.liabilities_cents, before.liabilities_cents);
+        assert!(
+            after.members.is_empty() && before.members.is_empty(),
+            "a personal answer names no member"
+        );
+        assert_eq!(after_snapshot.total_cents, before_snapshot.total_cents);
+        assert_eq!(
+            after_snapshot.breakdown_json, before_snapshot.breakdown_json,
+            "a personal snapshot's JSON must not gain a household object"
+        );
+        assert!(
+            !after_snapshot.breakdown_json.contains("household"),
+            "the personal breakdown is what every older reader already parses"
+        );
+    }
+
+    #[test]
+    fn nothing_binds_a_snapshot_identity_outside_a_captured_shared_write() {
+        use crate::db::test_dataset::migrated_dataset;
+        use tempfile::TempDir;
+
+        // Given a dataset with no capture running at all (a local-only profile)
+        let dir = TempDir::new().expect("temp dir");
+        let conn = migrated_dataset(&dir.path().join("nixus.db"));
+
+        // When a snapshot is recorded
+        record_net_worth_snapshot(&conn, None).unwrap();
+
+        // Then no `sync_uuid` row exists for it: the table is `Surrogate` outside a household and
+        // binding a derived identity would re-identify snapshots in every existing dataset
+        let bound: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_uuid WHERE table_name = 'net_worth_snapshots'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bound, 0);
     }
 }

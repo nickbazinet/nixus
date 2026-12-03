@@ -5,6 +5,7 @@ import {
   ChartNoAxesColumn,
   CreditCard,
   House,
+  Info,
   LineChart,
   TrendingDown,
   TrendingUp,
@@ -25,6 +26,8 @@ import {
   Money,
   PillTabs,
 } from "@nixus/shared";
+import { HouseholdNetWorthSections } from "@/components/household/HouseholdNetWorthSections";
+import type { SectionLine } from "@/components/household/HouseholdNetWorthSections";
 import { NetWorthTrendChart } from "@/components/net-worth/NetWorthTrendChart";
 import { NetWorthBreakdownBar } from "@/components/net-worth/NetWorthBreakdownBar";
 import { PageHeader } from "@/components/shared/PageHeader";
@@ -36,6 +39,9 @@ import {
 import { useAccounts } from "@/hooks/useAccounts";
 import { useAssets } from "@/hooks/useAssets";
 import { useYearlySummary } from "@/hooks/useYearlySummary";
+import { useInHouseholdView } from "@/hooks/useHousehold";
+import { useHouseholdContributions } from "@/hooks/useHouseholdContributions";
+import { splitHouseholdNetWorth } from "@/lib/householdNetWorth";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import {
   isLiabilityAccountType,
@@ -102,6 +108,7 @@ function NetWorthIndexPage() {
     all: t("netWorth.periodAll"),
   };
 
+  const { inHousehold } = useInHouseholdView();
   const netWorth = useCurrentNetWorth();
   const history = useNetWorthHistory(period);
   const change = useNetWorthChange(period);
@@ -113,6 +120,7 @@ function NetWorthIndexPage() {
   const accounts = accountsQuery.data ?? [];
   const assets = assetsQuery.data ?? [];
   const yearlySummary = useYearlySummary(new Date().getFullYear());
+  const contributions = useHouseholdContributions();
 
   const nw = netWorth.data;
   const historyData = history.data ?? [];
@@ -191,6 +199,29 @@ function NetWorthIndexPage() {
     accounts.filter((account) => isLiabilityAccountType(account.account_type))
   );
 
+  // FR-22: the hero total, partitioned. Rust folded each member's share and the Joint figure is
+  // the remainder, so the three section cards cannot fail to sum to the figure above them.
+  const split = splitHouseholdNetWorth(nw, contributions.mySub);
+  // The joint section's rows are the composition cards' own lines, with a debt pointing the way a
+  // debt points: a section whose rows added up to more than its subtotal would be unreadable.
+  const jointLines = useMemo<SectionLine[]>(
+    () => [
+      ...holdings.map((line) => ({
+        key: line.key,
+        label: line.label,
+        caption: line.caption,
+        cents: line.cents,
+      })),
+      ...debts.map((line) => ({
+        key: line.key,
+        label: line.label,
+        caption: line.caption,
+        cents: -line.cents,
+      })),
+    ],
+    [holdings, debts]
+  );
+
   // Only the year's own figures, and only when Rust says the net-worth gain is knowable: the two
   // halves are "what you put in" (cash flow) and "what the market and the house did" (the rest).
   const year = yearlySummary.data;
@@ -233,8 +264,12 @@ function NetWorthIndexPage() {
       {/* Carries the surface <h1>, which is also the shell's skip-link and route-change focus
        * target — without it a keyboard user landing here has nothing to focus. */}
       <PageHeader
-        title={t("nav.netWorth")}
-        subtitle={t("surface.subtitle.netWorth")}
+        title={inHousehold ? t("household.netWorthTitle") : t("nav.netWorth")}
+        subtitle={
+          inHousehold
+            ? t("household.netWorthSubtitle")
+            : t("surface.subtitle.netWorth")
+        }
       />
 
       <div className="flex flex-col gap-grid-gap">
@@ -262,7 +297,9 @@ function NetWorthIndexPage() {
               <CardHeader>
                 <div>
                   <p className="text-label text-ink-dim">
-                    {t("wealth.v2.netWorth.today")}
+                    {inHousehold
+                      ? t("household.netWorthToday")
+                      : t("wealth.v2.netWorth.today")}
                   </p>
                   {nw && (
                     <p
@@ -303,9 +340,52 @@ function NetWorthIndexPage() {
                   data={historyData}
                   isLoading={history.isPending}
                 />
+                {/* FR-23 stated on the surface: the history is the HOUSEHOLD's, one row a day,
+                  * recorded by whichever member's computer gets there first. */}
+                {inHousehold && (
+                  <p
+                    className="mt-3 text-caption text-ink-dim"
+                    data-testid="household-net-worth-caption"
+                  >
+                    {t("household.netWorthSnapshotCaption")}
+                  </p>
+                )}
               </CardContent>
             </Card>
 
+            {inHousehold && (
+              <>
+                <HouseholdNetWorthSections
+                  split={split}
+                  mine={contributions.mine}
+                  others={contributions.others}
+                  nameOf={contributions.nameOf}
+                  jointLines={jointLines}
+                />
+
+                {/* FR-21, said out loud where the member can see both numbers in one session: the
+                  * figure is deliberately NOT quoted, because the personal ledger is a different
+                  * dataset and only one is open at a time (AD-6). */}
+                <Card data-testid="household-net-worth-personal-note">
+                  <CardHeader>
+                    <CardTitle icon={Info}>
+                      {t("household.netWorthPersonalUnchangedTitle")}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-body text-ink-dim">
+                      {t("household.netWorthPersonalUnchangedBody")}
+                    </p>
+                  </CardContent>
+                </Card>
+              </>
+            )}
+
+            {/* The personal composition of one person's money: Cash / Investments / Things, their
+              * debts and what moved this year. In household view the three section cards above
+              * answer the same question for the people who share the ledger (`04-hh-networth`),
+              * and the yearly movement is a personal figure this dataset cannot compute. */}
+            {!inHousehold && (
             <div className="grid gap-grid-gap md:grid-cols-2 xl:grid-cols-3">
               {holdings.length > 0 && (
                 <Card data-testid="net-worth-holdings">
@@ -429,11 +509,14 @@ function NetWorthIndexPage() {
                 </Card>
               )}
             </div>
+            )}
 
-            <NetWorthBreakdownBar
-              breakdown={breakdownCategories}
-              isLoading={history.isPending}
-            />
+            {!inHousehold && (
+              <NetWorthBreakdownBar
+                breakdown={breakdownCategories}
+                isLoading={history.isPending}
+              />
+            )}
           </>
         )}
       </div>

@@ -2,7 +2,6 @@ use tauri::State;
 
 use crate::db::account as account_db;
 use crate::db::audit as audit_db;
-use crate::db::net_worth as net_worth_db;
 use crate::db::projects as projects_db;
 use crate::db::{ActiveDataset, DbState};
 use crate::error::AppError;
@@ -37,7 +36,7 @@ pub fn create_account(
         Some(&details),
     );
 
-    if let Err(e) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(e) = crate::commands::net_worth::record_snapshot(&active) {
         tracing::error!("Failed to record snapshot: {}", e);
     }
     Ok(result)
@@ -74,7 +73,7 @@ pub fn update_account_balance(
         Some(&balance_cents.to_string()),
     );
 
-    if let Err(e) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(e) = crate::commands::net_worth::record_snapshot(&active) {
         tracing::error!("Failed to record snapshot: {}", e);
     }
 
@@ -190,7 +189,7 @@ pub fn delete_account(state: State<DbState>, id: i64) -> Result<(), AppError> {
 
     audit_db::record(&active, "account", id, "delete", old_json.as_deref(), None);
 
-    if let Err(e) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(e) = crate::commands::net_worth::record_snapshot(&active) {
         tracing::error!("Failed to record snapshot: {}", e);
     }
     Ok(())

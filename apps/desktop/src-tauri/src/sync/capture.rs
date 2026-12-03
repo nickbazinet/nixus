@@ -288,6 +288,29 @@ pub fn config_key_travels(key: &str) -> bool {
     })
 }
 
+/// Whether the scope the RUNNING captured write belongs to identifies `table` by a NATURAL key
+/// (AD-2, HD-7).
+///
+/// The third question a write site outside `sync/` may ask, and it exists because an identity is
+/// per SCOPE: `net_worth_snapshots` is `Surrogate` for one person's computers and `Natural` over
+/// `(snapshot_date)` in a household (HD-7), so the insert site has to bind a derived identity in
+/// the second case and must not in the first. Asked of CAPTURE rather than of the dataset, so
+/// `db/` still knows neither which dataset nor which scope it is writing in — and asking the same
+/// value capture will itself use is what stops the write site and the flush from disagreeing.
+///
+/// `false` when nothing is capturing: a local-only profile grows no `sync_uuid` row at all
+/// (inherited AD-12), and there is no flush to satisfy.
+pub fn table_identity_is_natural(table: &str) -> bool {
+    ACTIVE_WRITE.with(|active| {
+        active.borrow().as_ref().is_some_and(|inner| {
+            inner
+                .registry
+                .table(table)
+                .is_some_and(|rule| rule.identity == Some(RowIdentity::Natural))
+        })
+    })
+}
+
 /// AD-5's absolute set: the user typed a balance, or an account was created with one.
 pub fn emit_balance_set(account_id: i64, balance_cents: i64) {
     buffer_balance(

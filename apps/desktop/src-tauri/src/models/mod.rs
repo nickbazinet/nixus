@@ -292,6 +292,26 @@ pub struct NetWorthCurrent {
     pub investments_cents: i64,
     pub assets_cents: i64,
     pub liabilities_cents: i64,
+    /// FR-21/FR-22: what each member chose to share, NET, in the scope where a ledger is shared.
+    ///
+    /// Empty for a personal net worth — and that is the acceptance criterion, not an
+    /// implementation detail: joining a household, sharing an item or receiving a partner's share
+    /// leaves the member's own figures exactly as they were. The household page reads its "Joint"
+    /// subtotal as `total_cents` minus these, so the three sections it shows cannot fail to sum to
+    /// the hero total.
+    #[serde(default)]
+    pub members: Vec<MemberContribution>,
+}
+
+/// One member's shared items as a single net figure (FR-21).
+///
+/// Debts subtract, so a member who shares a line of credit lowers the household's net worth by it.
+/// The member is named by their Cognito `sub` only: the display name is the roster's fact (HD-6),
+/// and this figure has to be computable offline.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemberContribution {
+    pub member_sub: String,
+    pub net_cents: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +351,23 @@ pub struct NetWorthBreakdown {
     #[serde(default)]
     pub stock_cents: i64,
     pub other_cents: i64,
+    /// FR-22/FR-23: the household split of a snapshot recorded in a shared ledger.
+    ///
+    /// ADDITIVE on purpose, and absent from every personal snapshot: the buckets above keep
+    /// meaning exactly what they meant (the ledger's OWN accounts and assets), so a reader that
+    /// predates this field — the breakdown bar, the yearly summary, an older build applying a
+    /// synced row — is unaffected by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub household: Option<HouseholdBreakdown>,
+}
+
+/// Who a shared ledger's net worth is made of, as the snapshot records it (FR-22).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HouseholdBreakdown {
+    /// The household's own accounts and assets minus its own debts: the "Joint" section card.
+    pub joint_cents: i64,
+    /// Each member's shared items, net. `joint_cents` plus these is the snapshot's `total_cents`.
+    pub members: Vec<MemberContribution>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

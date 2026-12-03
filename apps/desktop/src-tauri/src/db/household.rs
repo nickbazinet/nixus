@@ -9,9 +9,15 @@
 //! that has no identity yet is therefore left out rather than published under a made-up one — the
 //! capture hook mints it on the next write and the next publish carries the item.
 
+use std::collections::BTreeMap;
+
 use rusqlite::Connection;
 
 use crate::error::AppError;
+use crate::models::MemberContribution;
+
+/// A stock holding's `asset_type`, the one item type the net-worth fold skips.
+const STOCK_ITEM_TYPE: &str = "stock";
 
 /// One shared account or asset, exactly as the local tables hold it.
 ///
@@ -258,6 +264,58 @@ pub fn cached_contributions(conn: &Connection) -> Result<Vec<CachedContribution>
     Ok(items)
 }
 
+/// Each member's shared items as ONE net figure, which is what the household's net worth adds
+/// (FR-21, FR-22).
+///
+/// Three rules, all of them here so no surface can apply a fourth:
+/// - a LIABILITY account SUBTRACTS, whatever sign its owner's ledger happens to store (a card
+///   balance may be either), so a member who shares a line of credit lowers the household's net
+///   worth by it;
+/// - a STOCK asset is SKIPPED: the holding sits inside an account whose balance is what its owner
+///   actually shares, so counting it would count the same money twice (the same rule 38.3 applies
+///   to the shared groups on screen);
+/// - an item that contradicts its own kind (an account with no balance) contributes nothing rather
+///   than a guessed zero-for-something.
+///
+/// Ordered by `member_sub` so two computers recording the same day's snapshot serialize the same
+/// breakdown JSON.
+pub fn member_contributions(conn: &Connection) -> Result<Vec<MemberContribution>, AppError> {
+    Ok(net_contributions(&cached_contributions(conn)?))
+}
+
+/// The fold itself, over rows rather than over the database, so the arithmetic is testable without
+/// one.
+fn net_contributions(items: &[CachedContribution]) -> Vec<MemberContribution> {
+    let mut totals: BTreeMap<&str, i64> = BTreeMap::new();
+
+    for item in items {
+        let net_cents = match item.kind.as_str() {
+            "account" => match item.balance_cents {
+                Some(cents) if crate::db::account::is_liability_account_type(&item.item_type) => {
+                    -cents.abs()
+                }
+                Some(cents) => cents,
+                None => continue,
+            },
+            _ if item.item_type == STOCK_ITEM_TYPE => continue,
+            _ => match item.value_cents {
+                Some(cents) => cents,
+                None => continue,
+            },
+        };
+
+        *totals.entry(item.member_sub.as_str()).or_default() += net_cents;
+    }
+
+    totals
+        .into_iter()
+        .map(|(member_sub, net_cents)| MemberContribution {
+            member_sub: member_sub.to_string(),
+            net_cents,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +447,103 @@ mod tests {
             second.iter().map(|item| item.uuid).collect::<Vec<_>>()
         );
         assert_eq!(first[0].name, "Alpha");
+    }
+
+    fn cached(member_sub: &str, kind: &str, item_type: &str, cents: i64) -> CachedContribution {
+        CachedContribution {
+            member_sub: member_sub.to_string(),
+            source_uuid: format!("{member_sub}-{item_type}-{cents}"),
+            kind: kind.to_string(),
+            name: format!("{item_type} of {member_sub}"),
+            item_type: item_type.to_string(),
+            institution: None,
+            currency: Some("CAD".to_string()),
+            balance_cents: (kind == "account").then_some(cents),
+            value_cents: (kind != "account").then_some(cents),
+            as_of: "2026-12-02 10:00:00".to_string(),
+        }
+    }
+
+    /// FR-21/FR-22's arithmetic: one net figure per member, debts subtracting.
+    #[test]
+    fn a_members_net_share_is_their_assets_minus_their_shared_debts() {
+        let items = [
+            cached("alice", "account", "tfsa", 11_744_593),
+            cached("alice", "passive_asset", "vehicle", 2_100_000),
+            cached("alice", "account", "credit_card", 121_488),
+            cached("emilie", "account", "tfsa", 4_892_010),
+        ];
+
+        assert_eq!(
+            net_contributions(&items),
+            vec![
+                MemberContribution {
+                    member_sub: "alice".to_string(),
+                    net_cents: 11_744_593 + 2_100_000 - 121_488,
+                },
+                MemberContribution {
+                    member_sub: "emilie".to_string(),
+                    net_cents: 4_892_010,
+                },
+            ],
+            "a shared card SUBTRACTS whichever sign its owner's ledger stores it with"
+        );
+    }
+
+    /// A liability stored NEGATIVE must not be added back: the sign is normalised, not trusted.
+    #[test]
+    fn a_shared_debt_subtracts_whichever_sign_it_arrives_with() {
+        let positive = net_contributions(&[cached("alice", "account", "mortgage", 41_238_055)]);
+        let negative = net_contributions(&[cached("alice", "account", "mortgage", -41_238_055)]);
+
+        assert_eq!(positive, negative);
+        assert_eq!(positive[0].net_cents, -41_238_055);
+    }
+
+    /// UX-DR9's rule, in the arithmetic rather than only on screen: the holding lives inside an
+    /// account whose balance is what its owner shares, so counting it would count it twice.
+    #[test]
+    fn a_stock_holding_inside_a_shared_account_is_not_counted_again() {
+        let items = [
+            cached("alice", "account", "non_registered", 9_000_000),
+            cached("alice", "passive_asset", "stock", 9_000_000),
+        ];
+
+        assert_eq!(net_contributions(&items)[0].net_cents, 9_000_000);
+    }
+
+    /// An item that contradicts its own kind contributes nothing rather than a guessed zero.
+    #[test]
+    fn an_item_with_no_amount_for_its_kind_is_skipped() {
+        let mut broken = cached("alice", "account", "tfsa", 100);
+        broken.balance_cents = None;
+
+        assert!(net_contributions(&[broken]).is_empty());
+    }
+
+    /// The command's own path: the fold reads the cache through the same ordered query the surface
+    /// does, so the breakdown JSON two computers serialize for one day is the same JSON.
+    #[test]
+    fn the_cache_folds_into_one_ordered_figure_per_member() {
+        let db = test_db();
+        let conn = db.conn();
+        for (member, kind, item_type, cents) in [
+            ("emilie", "account", "tfsa", 4_892_010_i64),
+            ("alice", "account", "chequing", 1_000_000),
+        ] {
+            let item = cached(member, kind, item_type, cents);
+            replace_member_contributions(conn, member, &[item], "2026-12-02 10:05:00")
+                .expect("the cache writes");
+        }
+
+        let folded = member_contributions(conn).expect("the fold reads");
+        assert_eq!(
+            folded
+                .iter()
+                .map(|m| m.member_sub.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alice", "emilie"]
+        );
+        assert_eq!(folded[1].net_cents, 4_892_010);
     }
 }

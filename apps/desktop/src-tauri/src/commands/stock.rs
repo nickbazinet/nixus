@@ -1,7 +1,6 @@
 use tauri::State;
 
 use crate::db::audit as audit_db;
-use crate::db::net_worth as net_worth_db;
 use crate::db::{stock as stock_db, DbState};
 use crate::error::AppError;
 use crate::models::{
@@ -135,7 +134,7 @@ pub async fn create_stock_asset(
             Some(&details),
         );
 
-        if let Err(error) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+        if let Err(error) = crate::commands::net_worth::record_snapshot(&active) {
             tracing::error!("Failed to record snapshot: {error}");
         }
 
@@ -203,7 +202,7 @@ pub fn update_stock_quantity(
         Some(&new_json),
     );
 
-    if let Err(error) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(error) = crate::commands::net_worth::record_snapshot(&active) {
         tracing::error!("Failed to record snapshot: {error}");
     }
 

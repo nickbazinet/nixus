@@ -3,7 +3,6 @@ use tauri::State;
 use crate::db::account::BalanceChange;
 use crate::db::audit as audit_db;
 use crate::db::expense as expense_db;
-use crate::db::net_worth as net_worth_db;
 use crate::db::{ActiveDataset, DbState};
 use crate::error::AppError;
 use crate::models::{CreateExpenseInput, Expense, UpdateExpenseInput};
@@ -185,7 +184,7 @@ fn record_account_balance_changes(active: &ActiveDataset, changes: &[BalanceChan
         );
     }
 
-    if let Err(e) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(e) = crate::commands::net_worth::record_snapshot(active) {
         tracing::error!("Failed to record snapshot: {}", e);
     }
 }

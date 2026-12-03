@@ -2,7 +2,6 @@ use tauri::State;
 
 use crate::db::asset as asset_db;
 use crate::db::audit as audit_db;
-use crate::db::net_worth as net_worth_db;
 use crate::db::{ActiveDataset, DbState};
 use crate::error::AppError;
 use crate::models::{CreateAssetInput, PassiveAsset, UpdateAssetInput};
@@ -34,7 +33,7 @@ pub fn create_asset(
         Some(&details),
     );
 
-    if let Err(e) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(e) = crate::commands::net_worth::record_snapshot(&active) {
         tracing::error!("Failed to record snapshot: {}", e);
     }
     Ok(result)
@@ -71,7 +70,7 @@ pub fn update_asset_value(
         Some(&value_cents.to_string()),
     );
 
-    if let Err(e) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(e) = crate::commands::net_worth::record_snapshot(&active) {
         tracing::error!("Failed to record snapshot: {}", e);
     }
 
@@ -170,7 +169,7 @@ pub fn delete_asset(state: State<DbState>, id: i64) -> Result<(), AppError> {
         None,
     );
 
-    if let Err(e) = active.write(|tx| net_worth_db::record_net_worth_snapshot(tx)) {
+    if let Err(e) = crate::commands::net_worth::record_snapshot(&active) {
         tracing::error!("Failed to record snapshot: {}", e);
     }
     Ok(())

@@ -442,3 +442,116 @@ fn two_members_editing_one_transaction_merge_per_field_with_nothing_to_ask() {
         );
     }
 }
+
+/// FR-23 through the PRODUCT's OWN write site, which is the claim 38.4 actually has to make.
+///
+/// The test above proves the engine converges when the identity is bound; this one proves that
+/// `db::net_worth::record_net_worth_snapshot` — the function every money surface reaches when it
+/// records a snapshot — is what binds it. The two members compute DIFFERENT joint figures (their
+/// datasets are seeded differently, as two computers mid-sync are) and each passes their own
+/// members' shares in, exactly as `commands::net_worth::record_snapshot` does in a shared ledger.
+///
+/// A binding this write site forgot would not be a silent wrong number: capture refuses a
+/// `Natural` row with no mapping, so the write would fail loudly. What this test adds is the other
+/// half — that the identity it binds is the one the OTHER member's computer derives.
+#[test]
+fn the_products_own_snapshot_write_converges_on_one_row_for_the_date() {
+    let one = Member::in_a_household();
+    let two = Member::in_a_household();
+
+    let shares = [crate::models::MemberContribution {
+        member_sub: "emilie".to_string(),
+        net_cents: 6_802_010,
+    }];
+
+    for (member, balance) in [(&one, 2_509_217_i64), (&two, 1_000_000)] {
+        member.write(|tx| {
+            tx.execute(
+                "INSERT INTO accounts (name, institution, account_type, balance_cents) \
+                 VALUES ('Joint chequing', 'Bank', 'chequing', ?1)",
+                rusqlite::params![balance],
+            )?;
+
+            Ok(())
+        });
+        let recorded = member
+            .write(|tx| crate::db::net_worth::record_net_worth_snapshot(tx, Some(&shares[..])));
+        assert_eq!(
+            recorded.total_cents,
+            balance + 6_802_010,
+            "each computer records the household's net worth as it sees it"
+        );
+    }
+
+    let from_one = one.ship();
+    let from_two = two.ship();
+    assert!(
+        !from_one.is_empty() && !from_two.is_empty(),
+        "a household snapshot travels, so there is something to exchange"
+    );
+    two.receive(&from_one);
+    one.receive(&from_two);
+
+    for member in [&one, &two] {
+        let today: String = member
+            .conn()
+            .query_row("SELECT date('now')", [], |row| row.get(0))
+            .expect("the date reads");
+        assert_eq!(
+            member.count(
+                "net_worth_snapshots",
+                &format!("WHERE snapshot_date = '{today}'")
+            ),
+            1,
+            "two members recording the same date hold ONE row, not two"
+        );
+    }
+
+    // And the surviving row carries the split: the receiving computer can render the three
+    // sections of a day it did not record itself (FR-22).
+    let (total, breakdown_json): (i64, String) = two
+        .conn()
+        .query_row(
+            "SELECT total_cents, breakdown_json FROM net_worth_snapshots",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the row reads");
+    let breakdown: crate::models::NetWorthBreakdown =
+        serde_json::from_str(&breakdown_json).expect("the breakdown parses");
+    let household = breakdown.household.expect("a household snapshot is split");
+    assert_eq!(household.members, shares.to_vec());
+    assert_eq!(
+        household.joint_cents + household.members[0].net_cents,
+        total,
+        "the joint and member totals of the row that survived sum to its own total"
+    );
+}
+
+/// The regression half, and FR-21 restated in engine terms: the SAME product call on a personal
+/// dataset binds nothing, so a snapshot of one person's ledger is identified exactly as it has
+/// been since the table shipped.
+#[test]
+fn the_same_snapshot_write_keeps_the_surrogate_identity_on_a_personal_dataset() {
+    let alone = Member::personal();
+
+    let recorded = alone.write(|tx| crate::db::net_worth::record_net_worth_snapshot(tx, None));
+
+    // Capture still mints an identity — every synced row has one — and the claim is about WHICH
+    // one: a surrogate, not the date's UUIDv5. Binding the derived one here would re-identify the
+    // snapshots of every dataset that has already synced.
+    let stored: Vec<u8> = alone
+        .conn()
+        .query_row(
+            "SELECT uuid FROM sync_uuid WHERE table_name = 'net_worth_snapshots'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the surrogate identity is there");
+    assert_ne!(
+        stored.as_slice(),
+        &identity::net_worth_snapshot(&recorded.snapshot_date)[..],
+        "a personal snapshot keeps the surrogate identity it shipped with"
+    );
+    assert_eq!(alone.count("net_worth_snapshots", ""), 1);
+}
