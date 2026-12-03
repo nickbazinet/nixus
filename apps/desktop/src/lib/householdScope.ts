@@ -78,7 +78,9 @@ export function householdIdOfDataset(entry: {
   kind: Dataset["kind"];
 }): string | null {
   const kind = entry.kind;
-  if (typeof kind === "string") return null;
+  // Anything that is not the object form (a string kind, or an answer that carries no kind at all)
+  // is not a household: a malformed profile read must not take the shell down.
+  if (typeof kind !== "object" || kind === null) return null;
   return kind.household?.household_id ?? null;
 }
 

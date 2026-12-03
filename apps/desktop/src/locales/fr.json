@@ -102,7 +102,7 @@
   "profile.avatar.addAction": "Ajouter une photo",
   "profile.avatar.replaceAction": "Remplacer la photo",
   "profile.avatar.uploading": "Téléversement…",
-  "profile.avatar.hint": "La taille idéale de l'image est de 192 x 192 pixels. La taille maximale du fichier autorisée est de 64 Kio.",
+  "profile.avatar.hint": "La taille idéale de l'image est de 192 x 192 pixels. La taille maximale du fichier autorisée est de 64 Kio. Conservée dans votre compte Nixus Cloud.",
   "profile.avatar.filterName": "Images",
   "profile.avatar.saveFailed": "Cette photo n'a pas pu être enregistrée. Veuillez réessayer.",
   "profile.avatar.unsupportedType": "Ce type de fichier ne peut pas être utilisé comme photo de profil. Utilisez un PNG ou un JPEG.",

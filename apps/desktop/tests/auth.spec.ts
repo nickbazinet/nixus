@@ -646,11 +646,13 @@ test.describe("header profile entry point", () => {
     await expect(header).not.toContainText("profile.");
   });
 
-  test("the centred search trigger is not displaced by the profile icon", async ({
+  test("the search trigger is centred in its own region and never overlaps the profile icon", async ({
     page,
   }) => {
-    // The local profile's labelled button is the widest shape this slot ever takes, so it is the one
-    // that would displace the centred field if the header laid it out as a flex sibling.
+    // The local profile's labelled button is the widest shape this slot ever takes. Since the
+    // header went to a flex layout (commit c3b59b1) the field is a SIBLING of the right-hand
+    // cluster, not a field centred on the whole header: it must be centred in the space the
+    // cluster leaves it, and it must give way rather than sit under the cluster.
     await setupTauriMock(page, {
       session: { status: "LoggedOut" },
       activeProfile: LOCAL_PROFILE,
@@ -658,16 +660,19 @@ test.describe("header profile entry point", () => {
     await page.goto("/");
 
     const search = page.getByTestId("topbar-search-trigger");
+    const profile = page.getByTestId("profile-menu-trigger");
     await expect(search).toBeVisible();
-    await expect(page.getByTestId("profile-menu-trigger")).toBeVisible();
+    await expect(profile).toBeVisible();
 
-    // A right-hand icon laid out as a flex sibling in this `justify-center` row would shift the
-    // search field by roughly half its footprint — at least 16px for any target meeting
-    // min-h-target-min. 8px is tight enough to catch that and loose enough for subpixel rounding.
-    const drift = Math.abs(
-      (await centreX(search)) - (await centreX(page.locator("header"))),
-    );
+    const region = search.locator("xpath=..");
+    const drift = Math.abs((await centreX(search)) - (await centreX(region)));
     expect(drift).toBeLessThan(8);
+
+    const searchBox = await search.boundingBox();
+    const profileBox = await profile.boundingBox();
+    expect(searchBox).not.toBeNull();
+    expect(profileBox).not.toBeNull();
+    expect(searchBox!.x + searchBox!.width).toBeLessThanOrEqual(profileBox!.x);
 
     await search.click();
     await expect(page.getByTestId("floating-chat-bar")).toBeVisible();

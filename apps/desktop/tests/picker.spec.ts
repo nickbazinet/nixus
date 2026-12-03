@@ -959,48 +959,29 @@ test.describe("the cloud-first launch composition", () => {
     expect(colors.divider).not.toBe(colors.line);
   });
 
-  test("every rendered Nixus mark owns its own gradient id", async ({ page }) => {
+  // The mark is the charte's glossy N, shipped as one raster asset and rendered by `BrandMark`
+  // (commit 4083236), so there is no drawn `<polygon>` / per-instance `<linearGradient>` left whose
+  // id could collide. What still has to hold is the same intent: no two marks share a gradient id.
+  test("no rendered Nixus mark draws a gradient whose id could collide", async ({ page }) => {
     await setupTauriMock(page, { needsPicker: true, datasets: [DEFAULT_ENTRY] });
     await page.goto("/picker");
     await expect(page.getByTestId("picker-brand-mark")).toBeVisible();
     await expect(page.getByTestId("picker-brand-visual")).toBeVisible();
 
     const marks = await page.evaluate(() => {
-      // Scoped to the drawn mark's own ids: the shell also mounts one shared
-      // `<linearGradient id="nx-icon-gradient">` for every brand line icon in the document, which
-      // is a document-level def rather than a per-instance one and is deliberately not counted.
-      const gradientIds = [...document.querySelectorAll("linearGradient")]
+      // The shell mounts one shared `<linearGradient id="nx-icon-gradient">` for every brand line
+      // icon: a document-level def, deliberately not counted.
+      const ids = [...document.querySelectorAll("linearGradient")]
         .map((gradient) => gradient.id)
-        .filter((id) => id.startsWith("nixus-grad-"));
-      const refs = [...document.querySelectorAll("polygon[fill^='url(']")].map(
-        (polygon) => {
-          const raw = polygon.getAttribute("fill") ?? "";
-          const id = raw.slice(raw.indexOf("#") + 1, raw.lastIndexOf(")"));
-          return { id, resolves: document.getElementById(id) !== null };
-        },
-      );
-      return { gradientIds, refs };
+        .filter((id) => id !== "nx-icon-gradient");
+      return { ids, drawnPolygons: document.querySelectorAll("polygon[fill^='url(']").length };
     });
 
-    // The illustration draws the drawn mark; the heading's lockup carries the glossy `BrandMark`
-    // artwork instead. A shared hardcoded id would make every `url(#…)` reference resolve to
-    // whichever `<defs>` parsed first, so unmounting one instance silently un-paints the other.
-    expect(marks.gradientIds).toHaveLength(1);
-    expect(new Set(marks.gradientIds).size).toBe(marks.gradientIds.length);
-
-    // Every id is a legal fragment reference, so `url(#…)` cannot silently fail to match.
-    for (const id of marks.gradientIds) {
-      expect(id, `${id} is not a safe fragment id`).toMatch(
-        /^nixus-grad-[A-Za-z0-9_-]+$/,
-      );
-    }
-
-    // And every polygon points at a gradient that is actually in this document.
-    expect(marks.refs).toHaveLength(1);
-    for (const ref of marks.refs) {
-      expect(ref.resolves, `${ref.id} does not resolve to a gradient`).toBe(true);
-      expect(marks.gradientIds).toContain(ref.id);
-    }
+    expect(marks.ids).toEqual([]);
+    expect(marks.drawnPolygons).toBe(0);
+    // The panel's mark is one decorative image from the shared asset.
+    await expect(page.getByTestId("picker-brand-visual").locator("img")).toHaveCount(1);
+    await expect(page.getByTestId("picker-brand-visual").locator("img")).toHaveAttribute("alt", "");
   });
 
   test("the decorative column is hidden from assistive tech and holds no focus stop", async ({
@@ -1019,13 +1000,13 @@ test.describe("the cloud-first launch composition", () => {
       visual.locator("a, button, input, select, textarea, [tabindex]"),
     ).toHaveCount(0);
 
-    // Exactly one gradient in the whole panel, and it is the canonical mark's own `<linearGradient>`.
-    // Lucide primitives define none, so this pins "the logo is the only gradient, surfaces stay flat"
-    // — which counting `<svg>` elements cannot, since the illustration is free to add module icons.
-    await expect(visual.locator("linearGradient")).toHaveCount(1);
+    // No SVG gradient in the panel: the logo is the shared raster mark (one decorative `<img>`,
+    // alt=""), the line icons paint through the document-level gradient def, and surfaces stay
+    // flat. Lucide primitives define no gradient of their own.
+    await expect(visual.locator("linearGradient")).toHaveCount(0);
 
-    // Drawn, never shipped as an asset, and never elevated: this is not a floating layer.
-    await expect(visual.locator("img")).toHaveCount(0);
+    // Drawn from live primitives, never shipped as a panel-sized asset: the only image is the mark.
+    await expect(visual.locator("img")).toHaveCount(1);
     const shadow = await visual.evaluate(
       (el) => getComputedStyle(el.firstElementChild as Element).boxShadow,
     );
