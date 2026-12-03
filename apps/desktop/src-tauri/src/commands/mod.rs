@@ -19,6 +19,7 @@ pub mod household;
 pub mod household_admin;
 pub mod household_budget;
 pub mod household_ledger;
+pub mod household_move;
 pub mod household_summary;
 pub mod import;
 pub mod income;

@@ -738,20 +738,21 @@ async fn deliver(app: &AppHandle) -> Delivery {
     let now = SystemClock.now();
 
     match role {
-        ActiveRole::MyLedger => Delivery::Sent(
-            outbox::drain(
-                &store,
-                &ActiveOutbox {
-                    app: app.clone(),
-                    household_id,
-                    member_sub: member_sub.clone(),
-                    dataset_id,
-                },
-                &member_sub,
-                now,
-            )
-            .await,
-        ),
+        ActiveRole::MyLedger => {
+            let queue = ActiveOutbox {
+                app: app.clone(),
+                household_id: household_id.clone(),
+                member_sub: member_sub.clone(),
+                dataset_id,
+            };
+            let outcome = outbox::drain(&store, &queue, &member_sub, now).await;
+            // HD-8's SECOND PHASE, and the order on this line is the safety argument: the drain
+            // has just collected whatever acks the bucket holds, so a move whose every chunk is
+            // acknowledged may now lose its personal originals — and not one moment before.
+            complete_moves(&queue, &household_id, &member_sub);
+
+            Delivery::Sent(outcome)
+        }
         ActiveRole::TheHousehold => {
             // While the shared ledger is the open one, write down its budget categories for the
             // personal-side picker (Story 39.2): this is the only context that can read them, and
@@ -772,6 +773,50 @@ async fn deliver(app: &AppHandle) -> Delivery {
             )
         }
         ActiveRole::Neither => Delivery::Nothing,
+    }
+}
+
+/// The moves whose personal originals have just been deleted, waiting for the surface to toast
+/// them (Story 39.4, AC 4).
+///
+/// A small in-memory buffer rather than a row or a file: the fact is "tell the member once, on
+/// this computer, now". A quit before the toast loses only the toast — the move itself is
+/// finished, the household has the item and the originals are gone from the ledger the member is
+/// looking at, so nothing is left in an unclear state.
+static COMPLETED_MOVES: std::sync::Mutex<Vec<crate::household::move_item::CompletedMove>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Takes everything the buffer holds (`household_completed_moves`).
+pub fn drain_completed_moves() -> Vec<crate::household::move_item::CompletedMove> {
+    match COMPLETED_MOVES.lock() {
+        Ok(mut held) => std::mem::take(&mut *held),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// HD-8's phase 2: the personal originals of every fully acknowledged move.
+///
+/// Guarded on the open dataset by `ActiveOutbox::with`, for the reason 39.1's review recorded:
+/// the drain awaits the store between operations, and a context switch to the household dataset
+/// in between must not let a personal delete run against the shared ledger.
+///
+/// Best effort and silent on failure: the link and the queue rows are durable, so the next cycle
+/// tries again, and nothing has been deleted that is not already in the household.
+fn complete_moves(queue: &ActiveOutbox, household_id: &str, member_sub: &str) {
+    let completed = queue.with(|active| {
+        crate::household::move_item::complete_acked_moves(active, household_id, member_sub)
+    });
+    match completed {
+        Ok(moves) if !moves.is_empty() => {
+            if let Ok(mut held) = COMPLETED_MOVES.lock() {
+                held.extend(moves);
+            }
+        }
+        Ok(_) => {}
+        Err(_) => {
+            // A fixed label, never the error (AD-16).
+            tracing::warn!("a household move could not be completed on this cycle");
+        }
     }
 }
 

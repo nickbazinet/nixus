@@ -168,6 +168,16 @@ export const queryKeys = {
      */
     memberAddedExpenses: ["household", "member-added-expenses"] as const,
     /**
+     * Story 39.4's move. Three keys: which personal items are in flight (the `Moving…` chip), one
+     * item's review (loaded only while that dialog is open, because it counts the item's whole
+     * history), and the completed moves the toast drains. All under the `household` prefix the
+     * switcher's sweep keeps.
+     */
+    movingItems: ["household", "moving-items"] as const,
+    moveReview: (kind: string, itemId: number) =>
+      ["household", "move-review", kind, itemId] as const,
+    completedMoves: ["household", "completed-moves"] as const,
+    /**
      * Story 38.5's cached glance on PERSONAL Today. Under the `household` prefix like the rest:
      * it is a fact about the household rather than a reading of the ledger on screen, so the
      * switcher's sweep keeps it and re-reads it after a swap — which is the swap that just wrote

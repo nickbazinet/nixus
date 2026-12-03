@@ -21,19 +21,22 @@
 //!   produced before the remove, but delivered after it, would resurrect the copy. A genuine
 //!   re-add carries a higher `seq` and applies normally.
 //!
-//! WHAT IS NOT HERE. The bodies. `assign_upsert` and `assign_remove` are implemented because the
-//! story needs a real row to prove convergence on; `move_bundle`'s body is Story 39.4's and is
-//! registered as DEFERRED — not applied, not acked, not deleted. Guessing it would write wrong
-//! rows, and acking it would let the sender delete the only copy of the bundle.
+//! MOVES (Story 39.4). `move_bundle` is a CHUNK of one moved account or asset: chunk 0 carries the
+//! item and the category mapping, every chunk carries children. Each row in it is identified from
+//! its OWN source uuid, so the chunks are independent and idempotent and may arrive in any order;
+//! a chunk whose item has not been applied here yet defers rather than writing a history with
+//! nothing holding it. The sender deletes its originals only once every chunk is acked (HD-8).
 
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use tracing::warn;
 
 use crate::db::household_delivery::{self as delivery_db, DeliveredExpense};
+use crate::db::household_move::{self as move_db, ItemKind};
 use crate::db::sync_identity::RowUuid;
 use crate::error::AppError;
 use crate::household::inbox::{self, DeliveryStore, InboxAckV1, InboxMessageV1};
+use crate::household::move_item;
 use crate::sync::identity;
 use crate::sync::store::StoreError;
 
@@ -124,12 +127,10 @@ pub const HANDLERS: &[Registered] = &[
         target: TARGET_ASSIGNED_EXPENSE,
         handle: Some(apply_assign_remove),
     },
-    // Story 39.4 owns this body. Registered rather than absent, so the ingest reports a known
-    // kind it cannot yet apply instead of an unknown one.
     Registered {
         kind: inbox::KIND_MOVE_BUNDLE,
         target: TARGET_MOVED_BUNDLE,
-        handle: None,
+        handle: Some(apply_move_bundle),
     },
 ];
 
@@ -294,6 +295,291 @@ fn apply_assign_remove(
     let deleted = delivery_db::delete_delivered_row(conn, TABLE_EXPENSES, &context.identity)?;
 
     Ok(Ok(Applied::Tombstone { deleted }))
+}
+
+/// `move_bundle` (FR-29..FR-32, Story 39.4): one chunk of a moved account or asset, with its
+/// history.
+///
+/// IDENTITY PER ROW, not per message. The chunk's own `source_uuid` is the moved ITEM's, which is
+/// how every chunk of one move names the same item; each CHILD carries its own source uuid and is
+/// written under `UUIDv5(member_sub, that uuid, its target kind)`. So a chunk applied twice, or
+/// applied on both computers, writes the same rows — and the chunks of one move may arrive in any
+/// order, because only chunk 0 carries the item and a child whose parent has not arrived yet
+/// defers rather than inventing one.
+///
+/// Categories are CREATED as needed, which is the one place this differs from an assignment: the
+/// mapping was computed at move time and shown to the member as `Same name` / `New in <household>`
+/// (HD-8), so a name the household lacks is one they already approved.
+fn apply_move_bundle(
+    conn: &Connection,
+    context: &Context<'_>,
+) -> Result<Result<Applied, Deferral>, AppError> {
+    let body = &context.message.body;
+    let member_sub = &context.message.member_sub;
+    let Some(move_id) = text(body, "move_id") else {
+        return Ok(Err(Deferral::Malformed));
+    };
+
+    // The item, from chunk 0. A later chunk names the item it belongs to and finds the row the
+    // first chunk created; if that chunk has not arrived yet, the children wait for it.
+    let item_kind = body
+        .get("item")
+        .and_then(|item| item.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(ItemKind::parse);
+
+    let item_row = match item_kind {
+        Some(kind) => {
+            let Some(facts) = item_facts(body.get("item"), kind) else {
+                return Ok(Err(Deferral::Malformed));
+            };
+            let item_identity =
+                identity::household_delivered_row(member_sub, &move_id, move_item::target_of(kind));
+            let row_id = match kind {
+                ItemKind::Account => {
+                    move_db::upsert_moved_account(conn, &item_identity, &facts, context.now)?
+                }
+                ItemKind::Asset => {
+                    move_db::upsert_moved_asset(conn, &item_identity, &facts, context.now)?
+                }
+            };
+            Some((kind, row_id))
+        }
+        None => {
+            // A later chunk: find the item either kind of move may have created.
+            let account = identity::household_delivered_row(
+                member_sub,
+                &move_id,
+                move_item::target_of(ItemKind::Account),
+            );
+            let asset = identity::household_delivered_row(
+                member_sub,
+                &move_id,
+                move_item::target_of(ItemKind::Asset),
+            );
+            match crate::db::sync_identity::row_id_for(conn, "accounts", &account)? {
+                Some(row_id) => Some((ItemKind::Account, row_id)),
+                None => crate::db::sync_identity::row_id_for(conn, "passive_assets", &asset)?
+                    .map(|row_id| (ItemKind::Asset, row_id)),
+            }
+        }
+    };
+
+    let children = body
+        .get("children")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let Some((item_kind, item_row_id)) = item_row else {
+        if children.is_empty() {
+            return Ok(Err(Deferral::Malformed));
+        }
+        // Chunk 0 has not been applied here yet. Waiting is right: writing the children against no
+        // account would put the history in the household with nothing holding it.
+        return Ok(Err(Deferral::NotYetResolvable));
+    };
+
+    let account_id = match item_kind {
+        ItemKind::Account => Some(item_row_id),
+        ItemKind::Asset => None,
+    };
+
+    for child in &children {
+        let Some(kind) = child.get("kind").and_then(serde_json::Value::as_str) else {
+            return Ok(Err(Deferral::Malformed));
+        };
+        let Some(source_uuid) = text(child, "source_uuid") else {
+            return Ok(Err(Deferral::Malformed));
+        };
+        let child_identity =
+            |target: &str| identity::household_delivered_row(member_sub, &source_uuid, target);
+
+        match kind {
+            "expense" => {
+                let Some(facts) = money_and_date(child) else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                let Some(merchant) = text(child, "merchant") else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                let category = move_db::ensure_category(
+                    conn,
+                    &text(child, "category_name").unwrap_or_else(|| "Uncategorized".to_string()),
+                    context.now,
+                )?;
+                move_db::upsert_moved_expense(
+                    conn,
+                    &child_identity("moved_expense"),
+                    account_id,
+                    category,
+                    &merchant,
+                    facts.0,
+                    &facts.1,
+                    member_sub,
+                    context.now,
+                )?;
+            }
+            "income_entry" => {
+                let Some(facts) = money_and_date(child) else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                let source_id = moved_income_source(conn, member_sub, child, &source_uuid)?;
+                let month = text(child, "month")
+                    .unwrap_or_else(|| facts.1.chars().take(7).collect::<String>());
+                move_db::upsert_moved_income_entry(
+                    conn,
+                    &child_identity("moved_income_entry"),
+                    source_id,
+                    account_id,
+                    facts.0,
+                    &facts.1,
+                    &month,
+                )?;
+            }
+            "recurring_expense" => {
+                let Some(amount_cents) = amount(child) else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                let Some(merchant) = text(child, "merchant") else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                let category = move_db::ensure_category(
+                    conn,
+                    &text(child, "category_name").unwrap_or_else(|| "Uncategorized".to_string()),
+                    context.now,
+                )?;
+                move_db::upsert_moved_recurring_expense(
+                    conn,
+                    &child_identity("moved_recurring_expense"),
+                    category,
+                    &merchant,
+                    amount_cents,
+                    &schedule_of(child),
+                    context.now,
+                )?;
+            }
+            "recurring_income" => {
+                let Some(amount_cents) = amount(child) else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                let source_id = moved_income_source(conn, member_sub, child, &source_uuid)?;
+                move_db::upsert_moved_recurring_income(
+                    conn,
+                    &child_identity("moved_recurring_income"),
+                    source_id,
+                    account_id,
+                    amount_cents,
+                    &schedule_of(child),
+                    context.now,
+                )?;
+            }
+            "stock_holding" => {
+                let Some(symbol) = text(child, "symbol") else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                let Some(quantity_micros) = child
+                    .get("quantity_micros")
+                    .and_then(serde_json::Value::as_i64)
+                    .filter(|quantity| *quantity > 0)
+                else {
+                    return Ok(Err(Deferral::Malformed));
+                };
+                move_db::upsert_moved_holding(
+                    conn,
+                    item_row_id,
+                    &symbol,
+                    &text(child, "exchange").unwrap_or_default(),
+                    text(child, "currency").as_deref(),
+                    quantity_micros,
+                    child
+                        .get("last_price_cents")
+                        .and_then(serde_json::Value::as_i64),
+                    text(child, "last_price_at").as_deref(),
+                    child
+                        .get("fx_rate_to_base_micros")
+                        .and_then(serde_json::Value::as_i64),
+                    context.now,
+                )?;
+            }
+            // A child kind from a later build. Deferring the whole chunk is right: acking it would
+            // let the sender delete an original this build cannot carry.
+            _ => return Ok(Err(Deferral::NoHandler)),
+        }
+    }
+
+    Ok(Ok(Applied::Row { created: true }))
+}
+
+/// The income source a moved entry or template hangs off, created under its own derived identity.
+///
+/// A converted transfer carries no source of its own (there was none), so the entry's own uuid
+/// names it: one source per converted transfer, which is what keeps the household's income list
+/// honest about where the money came from.
+fn moved_income_source(
+    conn: &Connection,
+    member_sub: &str,
+    child: &serde_json::Value,
+    source_uuid: &str,
+) -> Result<i64, AppError> {
+    let naming = text(child, "source_source_uuid").unwrap_or_else(|| source_uuid.to_string());
+    let identity_uuid =
+        identity::household_delivered_row(member_sub, &naming, "moved_income_source");
+    let name = text(child, "source_name").unwrap_or_else(|| "Income".to_string());
+    let income_type = text(child, "income_type").unwrap_or_else(|| "other".to_string());
+
+    move_db::upsert_moved_income_source(conn, &identity_uuid, &name, &income_type)
+}
+
+fn item_facts(item: Option<&serde_json::Value>, kind: ItemKind) -> Option<move_db::ItemFacts> {
+    let item = item?;
+
+    Some(move_db::ItemFacts {
+        kind,
+        name: text(item, "name")?,
+        institution: text(item, "institution"),
+        item_type: text(item, "item_type")?,
+        currency: text(item, "currency").unwrap_or_else(|| "CAD".to_string()),
+        amount_cents: item
+            .get("amount_cents")
+            .and_then(serde_json::Value::as_i64)?,
+    })
+}
+
+fn amount(child: &serde_json::Value) -> Option<i64> {
+    child
+        .get("amount_cents")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|amount| *amount > 0)
+}
+
+/// `(amount_cents, date)`, with `date` validated as a real calendar date — every surface that
+/// reads an expense or an income entry parses it as one.
+fn money_and_date(child: &serde_json::Value) -> Option<(i64, String)> {
+    let amount_cents = amount(child)?;
+    let date = text(child, "date")?;
+    chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok()?;
+
+    Some((amount_cents, date))
+}
+
+fn schedule_of(child: &serde_json::Value) -> move_db::Schedule<'_> {
+    move_db::Schedule {
+        day_of_month: child
+            .get("day_of_month")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|day| (1..=31).contains(day))
+            .unwrap_or(1),
+        frequency: child
+            .get("frequency")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("monthly"),
+        start_date: child.get("start_date").and_then(serde_json::Value::as_str),
+        is_active: child
+            .get("is_active")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(1),
+    }
 }
 
 fn text(body: &serde_json::Value, member: &str) -> Option<String> {
@@ -913,10 +1199,11 @@ mod tests {
         assert_eq!(household.expenses().len(), 1);
     }
 
-    /// `move_bundle` is registered and deferred (Story 39.4): not applied, not acknowledged, not
-    /// lost.
+    /// Story 39.4 implemented `move_bundle`, so the deferral this asserts is now the MALFORMED
+    /// one: a bundle with no manifest (`move_id`) is not applied, not acknowledged and not
+    /// deleted — exactly what a body this build cannot read must cost.
     #[tokio::test]
-    async fn a_move_bundle_is_deferred_rather_than_guessed_at() {
+    async fn a_move_bundle_with_no_manifest_is_deferred_rather_than_guessed_at() {
         let household = Household::new();
         let mut bundle = assign("0000000001000-aaaaaaaa-0000", SOURCE, 1, "Groceries");
         bundle.kind = inbox::KIND_MOVE_BUNDLE.to_string();

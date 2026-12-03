@@ -126,6 +126,50 @@ pub fn link_for(
     Ok(link)
 }
 
+/// A link plus the kind of row it is about, for a surface that reads several kinds at once
+/// (Story 39.4's moving items — `Link` alone cannot tell an account from an asset).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindedLink {
+    pub household_id: String,
+    pub member_sub: String,
+    pub source_identity: String,
+    pub source_kind: String,
+    pub household_identity: String,
+    pub category_name: String,
+}
+
+/// Every link whose `source_kind` is one of `kinds`, oldest first.
+///
+/// `kinds` is a slice of this build's own `&'static str`s, expanded into placeholders rather than
+/// interpolated: the values still bind as parameters (AD-2's no-input-in-SQL rule).
+pub fn links_of_kinds(conn: &Connection, kinds: &[&str]) -> Result<Vec<KindedLink>, AppError> {
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = (1..=kinds.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut statement = conn.prepare(&format!(
+        "SELECT household_id, member_sub, source_identity, source_kind, household_identity, \
+         category_name FROM household_links WHERE source_kind IN ({placeholders}) ORDER BY id"
+    ))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(kinds.iter()), |row| {
+            Ok(KindedLink {
+                household_id: row.get(0)?,
+                member_sub: row.get(1)?,
+                source_identity: row.get(2)?,
+                source_kind: row.get(3)?,
+                household_identity: row.get(4)?,
+                category_name: row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(rows)
+}
+
 /// One assigned expense, as a list surface needs it: the LOCAL id it is drawn under, plus the
 /// household category the member chose.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

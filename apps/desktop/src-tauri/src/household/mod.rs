@@ -22,6 +22,7 @@ pub mod credentials;
 pub mod inbox;
 pub mod ingest;
 pub mod lifecycle;
+pub mod move_item;
 pub mod outbox;
 pub mod projection;
 pub mod publisher;

@@ -398,6 +398,7 @@ const ALL_KEYS = [
   ...SUMMARY_KEYS,
   ...ASSIGN_KEYS,
   ...MEMBER_SPEND_KEYS,
+  ...MOVE_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {
@@ -708,3 +709,4 @@ describe("household shell i18n", () => {
     }
     expect(fr["household.todaySettings"]).toMatch(/ménage/i);
   });
+});

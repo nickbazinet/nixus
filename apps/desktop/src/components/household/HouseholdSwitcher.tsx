@@ -11,6 +11,7 @@ import {
 } from "@/hooks/useHousehold";
 import { useUserAvatar } from "@/hooks/useProfile";
 import { useHouseholdPartnerName } from "@/hooks/useShareWithHousehold";
+import { useCompletedMoveToasts } from "@/hooks/useHouseholdMove";
 import { deriveProfileSource } from "@/lib/profileSource";
 import { cn } from "@/lib/utils";
 
@@ -60,6 +61,10 @@ export function HouseholdSwitcher() {
     enabled: switcher.visible,
   });
   const refs = useRef<Partial<Record<HouseholdContext, HTMLButtonElement | null>>>({});
+  // Story 39.4's "<Item> is now in <household>" toast. Mounted HERE because the switcher is the
+  // one always-mounted household surface: a move finishes on the publisher's cycle, which may be
+  // minutes after the dialog that started it was closed and whatever page it was on left.
+  useCompletedMoveToasts();
 
   if (!switcher.visible) return null;
 

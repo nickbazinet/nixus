@@ -23,6 +23,10 @@ import { MetricInfoTooltip } from "@/components/financial-health/MetricInfoToolt
 import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { ShareAccountToggle } from "@/components/household/ShareItemToggles";
 import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
+import {
+  MoveToHouseholdMenuItem,
+  MovingToHouseholdChip,
+} from "@/components/household/MoveItemToHousehold";
 import { StockRowDetail } from "@/components/assets/StockRowDetail";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import {
@@ -209,6 +213,7 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
               {account.name}
             </span>
             {account.share_with_household && <SharedWithHouseholdChip />}
+            <MovingToHouseholdChip kind="account" itemId={account.id} />
           </span>
           <p className="text-caption text-ink-dim">
             {account.institution} · {typeLabel} · {account.currency}
@@ -308,6 +313,11 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
             <ShareAccountToggle
               account={account}
               testId="account-share-toggle"
+            />
+            <MoveToHouseholdMenuItem
+              kind="account"
+              itemId={account.id}
+              itemName={account.name}
             />
             <DropdownMenuItem
               variant="destructive"

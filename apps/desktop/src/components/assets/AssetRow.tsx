@@ -32,6 +32,10 @@ import { StockRowDetail } from "@/components/assets/StockRowDetail";
 import { ShareAssetToggle } from "@/components/household/ShareItemToggles";
 import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
+import {
+  MoveToHouseholdMenuItem,
+  MovingToHouseholdChip,
+} from "@/components/household/MoveItemToHousehold";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
 import type { PassiveAsset } from "@/lib/types";
 
@@ -187,6 +191,11 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
           {t("assets.editAsset_action")}
         </DropdownMenuItem>
         <ShareAssetToggle asset={asset} testId="asset-share-toggle" />
+        <MoveToHouseholdMenuItem
+          kind="asset"
+          itemId={asset.id}
+          itemName={asset.name}
+        />
         <DropdownMenuItem
           variant="destructive"
           onClick={() => setShowDeleteDialog(true)}
@@ -240,6 +249,7 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
           <h3 className="flex min-w-0 items-center gap-2 text-label font-bold text-ink">
             <span className="truncate">{asset.name}</span>
             {asset.share_with_household && <SharedWithHouseholdChip />}
+            <MovingToHouseholdChip kind="asset" itemId={asset.id} />
           </h3>
           {holding ? (
             <StockRowDetail holding={holding} />
@@ -280,6 +290,7 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
           <h3 className="flex min-w-0 items-center gap-2 text-h1 text-ink">
             <span className="truncate">{asset.name}</span>
             {asset.share_with_household && <SharedWithHouseholdChip />}
+            <MovingToHouseholdChip kind="asset" itemId={asset.id} />
           </h3>
           {holding ? (
             <StockRowDetail holding={holding} />

@@ -69,6 +69,8 @@ mod tests_gate_boundary;
 #[cfg(test)]
 mod tests_household_delivery;
 #[cfg(test)]
+mod tests_household_move;
+#[cfg(test)]
 mod tests_household_overlay;
 #[cfg(test)]
 mod tests_household_scope;

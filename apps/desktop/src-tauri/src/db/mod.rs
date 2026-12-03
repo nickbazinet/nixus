@@ -26,6 +26,7 @@ pub mod household;
 pub mod household_ai;
 pub mod household_delivery;
 pub mod household_links;
+pub mod household_move;
 pub mod household_seed;
 pub mod income;
 pub mod maintenance;
