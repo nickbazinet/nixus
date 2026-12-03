@@ -716,23 +716,16 @@ member can act, PITR and a hand repair are the only remaining option — in whic
 case treat it as the `dangling_membership` procedure in §7, and never delete a
 `MEMBER#` row (it is the tombstone the departure is audited by).
 
-Verify a removal landed, from the household's own partition:
+**Verify it from the household's own partition, and read §8.4 first for why
+this runbook gives you parameters and not a command.** The removed member must
+appear as a `removed` *tombstone*, never as an absent row:
 
-```bash
-set -euo pipefail
-: "${HOUSEHOLD_TABLE:?set to the household table name (nixus-household stack output)}"
-: "${HID:?set to the household id}"
-
-# The roster as the service sees it: the removed member is a `removed` tombstone,
-# never an absent row.
-aws dynamodb query \
-  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
-  --key-condition-expression 'PK = :pk AND begins_with(SK, :sk)' \
-  --expression-attribute-values '{":pk":{"S":"HOUSEHOLD#'"${HID}"'"},":sk":{"S":"MEMBER#"}}' \
-  --expression-attribute-names '{"#s":"status"}' \
-  --projection-expression 'SK, #s, lifecycle_status, removal_reason, removed_at, objects_cleaned' \
-  --output table
-```
+| | |
+|---|---|
+| Partition key | `PK = HOUSEHOLD#<hid>` |
+| Sort key | `begins_with(SK, "MEMBER#")` |
+| Project | `SK`, `status`, `lifecycle_status`, `removal_reason`, `removed_at`, `objects_cleaned` (`status` is reserved, so it needs an expression-attribute name) |
+| Expect | the remaining member `active`; the departed one `removed` with a `removal_reason` of `left`, `removed_by_member` or `lapsed` |
 
 If a tombstone shows no `objects_cleaned`, the member's own
 `members/<sub>/*` / `inbox/<sub>/*` objects may still be in the bucket —
@@ -754,23 +747,13 @@ state means, exactly:
 - **It is not reopened.** There is no un-archive route. A couple that wants to
   share again forms a new household.
 
-So an archived household costs storage and nothing else. Find them, and how old
-they are, before deciding anything:
-
-```bash
-set -euo pipefail
-: "${HOUSEHOLD_TABLE:?set to the household table name}"
-
-# Archived households only. A Scan is granted to no Lambda; this is an operator
-# query, run deliberately and rarely.
-aws dynamodb scan \
-  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
-  --filter-expression 'SK = :meta AND #s = :archived' \
-  --expression-attribute-names '{"#s":"status"}' \
-  --expression-attribute-values '{":meta":{"S":"META"},":archived":{"S":"archived"}}' \
-  --projection-expression 'PK, created_at, version' \
-  --output table
-```
+So an archived household costs storage and nothing else, and there is **no
+routine reason to enumerate them** — this runbook deliberately carries no
+whole-table listing (§8.4). You arrive at one household at a time, from a
+request naming it: read that household's `META` (`PK = HOUSEHOLD#<hid>`,
+`SK = META`) and check `status`. A `Scan` of this table is granted to no Lambda
+and no deploy role, and the reason is the same one that keeps it out of here —
+a full listing of `META` rows is a list of every couple using Nixus.
 
 ### 8.3 Erasure on request
 
@@ -844,34 +827,30 @@ lapse are **one** action, `member_removed`, distinguished by `reason`
 carries a financial value. They are what you read to answer "what happened to
 this household", and they are the evidence for §8.3.
 
-Keys sort lexically, so `EVENT#` rows come back oldest-first and a time window
-is a `begins_with` on the timestamp prefix.
+**This runbook carries no pasteable membership read, deliberately.** Every
+`EVENT#`, `MEMBER#` and `META` read in §8 is given as *parameters* rather than as
+an `aws dynamodb` command line, and `src/household-runbook.test.ts` fails the
+build if one appears (NFR-5, HD-5). Two reasons, and the second is the real one:
 
-```bash
-set -euo pipefail
-: "${HOUSEHOLD_TABLE:?}" ; : "${HID:?}"
+1. A command in a runbook is pasted without being read. A sort-key typo turns a
+   one-household Query into a wider read, and a `Scan` left in a document is
+   eventually run "just to see".
+2. Membership metadata is the whole of what this service stores about people
+   (§0). "No procedure in the runbook dumps membership" is a property worth
+   being able to *prove*, and a tested absence proves it; a comment asking an
+   operator to be careful does not.
 
-# The whole history of one household, oldest first.
-aws dynamodb query \
-  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
-  --key-condition-expression 'PK = :pk AND begins_with(SK, :sk)' \
-  --expression-attribute-values '{":pk":{"S":"HOUSEHOLD#'"${HID}"'"},":sk":{"S":"EVENT#"}}' \
-  --query 'Items[].{Event: SK.S, Action: action.S, Actor: actor_sub.S, Subject: subject_sub.S, Reason: reason.S}' \
-  --output table
-```
+So compose the read yourself, against **one named household**, in the console's
+item explorer or with your own ad-hoc call, and only when a request or an
+incident named that household:
 
-```bash
-set -euo pipefail
-: "${HOUSEHOLD_TABLE:?}" ; : "${HID:?}"
-
-# Newest first, last 20 - which is usually the question ("what just happened").
-aws dynamodb query \
-  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
-  --key-condition-expression 'PK = :pk AND begins_with(SK, :sk)' \
-  --expression-attribute-values '{":pk":{"S":"HOUSEHOLD#'"${HID}"'"},":sk":{"S":"EVENT#"}}' \
-  --no-scan-index-forward --max-items 20 \
-  --query 'Items[].{Event: SK.S, Action: action.S}' --output table
-```
+| | |
+|---|---|
+| Partition key | `PK = HOUSEHOLD#<hid>` |
+| Sort key | `begins_with(SK, "EVENT#")` |
+| Project | `SK`, `action`, `actor_sub`, `subject_sub`, `reason` |
+| Order | keys sort lexically and the sort key carries the ISO instant, so the natural order is **oldest first**; reverse the index direction for "what just happened" |
+| Window | a time range is a `begins_with` on the timestamp prefix — e.g. everything in a month is `EVENT#2026-12` |
 
 Three things this trail proves that nothing else does:
 
