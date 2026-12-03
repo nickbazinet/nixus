@@ -66,7 +66,10 @@ mod tests {
         ),
     ];
 
-    fn body_start<'a>(source: &'a str, name: &str) -> &'a str {
+    /// The first statement of `name`'s body. Line endings are normalised first: a Windows checkout
+    /// has CRLF in `include_str!`, which would otherwise hide every `{\n`.
+    fn first_statement(source: &str, name: &str) -> String {
+        let source = source.replace("\r\n", "\n");
         let marker = format!("pub async fn {name}(");
         let start = source
             .find(&marker)
@@ -74,7 +77,7 @@ mod tests {
         let after = &source[start..];
         let brace = after.find(") -> ").expect("a command returns a Result");
         let open = after[brace..].find("{\n").expect("a command has a body") + brace + 2;
-        &after[open..]
+        after[open..].trim_start().to_string()
     }
 
     #[test]
@@ -82,9 +85,8 @@ mod tests {
         let mut checked = 0;
         for (source, names) in GATED {
             for name in *names {
-                let body = body_start(source, name);
                 assert!(
-                    body.trim_start()
+                    first_statement(source, name)
                         .starts_with("insights_gate::require_insights().await?;"),
                     "{name} must open with the Insights capability check"
                 );
