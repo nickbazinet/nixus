@@ -211,7 +211,11 @@ export function useSetAssetShared() {
         id: input.id,
         share_with_household: input.share_with_household,
       }),
-    onSuccess: () => {
+    // See `useSetAccountShared`: the answered row replaces its entry so the switch moves at once.
+    onSuccess: (updated) => {
+      queryClient.setQueryData<PassiveAsset[]>(queryKeys.assets, (list) =>
+        list?.map((asset) => (asset.id === updated.id ? updated : asset))
+      );
       queryClient.invalidateQueries({ queryKey: queryKeys.assets });
     },
   });

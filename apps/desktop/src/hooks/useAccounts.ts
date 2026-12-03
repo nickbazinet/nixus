@@ -107,7 +107,13 @@ export function useSetAccountShared() {
         id: input.id,
         share_with_household: input.share_with_household,
       }),
-    onSuccess: () => {
+    // The row the command answered with replaces its entry at once: the switch is a controlled
+    // input, so it only moves when the list does, and waiting for a refetch left it looking
+    // pressed-and-ignored.
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Account[]>(queryKeys.accounts, (list) =>
+        list?.map((account) => (account.id === updated.id ? updated : account))
+      );
       queryClient.invalidateQueries({ queryKey: queryKeys.accounts });
     },
   });
