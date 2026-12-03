@@ -35,7 +35,10 @@ export function InviteReceivedCallout() {
   const status = useHouseholdStatus().data ?? null;
   const notAMember = status !== null && status.household_id === null;
 
-  const me = useHouseholdMe({ enabled: notAMember });
+  // Polled, because the answer can legitimately change while Today stays open: the invitation may be
+  // sent after this computer last asked, and a just-signed-in account's verified email can reach
+  // the service a moment after the first read.
+  const me = useHouseholdMe({ enabled: notAMember, pollMs: 60_000 });
   const decline = useDeclineInvite();
 
   const activeProfile = useActiveProfile();

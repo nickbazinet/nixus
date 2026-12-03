@@ -39,13 +39,21 @@ export interface SentInvite {
  * a rejection means no IPC or no service, and NFR-8 says neither may break the surface. The
  * caller renders what the cached status already told it.
  */
-export function useHouseholdMe({ enabled }: { enabled: boolean }) {
+export function useHouseholdMe({
+  enabled,
+  pollMs,
+}: {
+  enabled: boolean;
+  /** Re-ask on this interval: an invitation nobody emails about must still find its invitee. */
+  pollMs?: number;
+}) {
   return useQuery({
     queryKey: queryKeys.household.me,
     queryFn: () => invoke<HouseholdMe>("household_me"),
     enabled,
     retry: false,
     staleTime: 30_000,
+    refetchInterval: enabled && pollMs !== undefined ? pollMs : false,
   });
 }
 
