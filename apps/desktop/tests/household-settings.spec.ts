@@ -263,7 +263,11 @@ test.describe("Settings › Household", () => {
     // possible yet.
     await expect(page.getByTestId("household-turn-on-sync")).toBeDisabled();
     await expect(page.getByTestId("household-create-open")).toHaveCount(0);
-    await expect(checklist).not.toContainText(/premium|advance|classic/i);
+    // The explanation names the capability; the upsell button is the one place that names the plan.
+    await expect(
+      page.getByTestId("household-eligibility-plan").locator("p.text-caption")
+    ).not.toContainText(/premium|advance|classic/i);
+    await expect(page.getByTestId("household-see-plans")).toContainText(/advance/i);
   });
 
   test("creates a household, then invites a partner and shows the pending row", async ({
@@ -352,9 +356,8 @@ test.describe("Settings › Household", () => {
     await expect(page.getByTestId("household-join-name-input")).toHaveValue(
       "Nicolas"
     );
-    await expect(
-      page.getByTestId("household-join-eligibility-plan")
-    ).toHaveAttribute("data-met", "true");
+    // An eligible invitee is not shown a list of things they already have.
+    await expect(page.getByTestId("household-join-eligibility-plan")).toHaveCount(0);
 
     await page.getByTestId("household-join-submit").click();
 

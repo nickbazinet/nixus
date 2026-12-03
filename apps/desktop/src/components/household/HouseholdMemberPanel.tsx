@@ -21,8 +21,7 @@ import {
   Label,
 } from "@nixus/shared";
 import { HOUSEHOLD_NAME_MAX_LENGTH, type HouseholdMembership, type Member } from "@nixus/shared";
-import { isHouseholdError, parseAppError } from "@/lib/appError";
-import { householdMessageKey } from "@/lib/household";
+import { householdErrorMessage } from "@/lib/household";
 import { formatHouseholdDate } from "@/lib/householdFormat";
 import { LeaveHouseholdDialog } from "@/components/household/LeaveHouseholdDialog";
 import { MemberLeftNote } from "@/components/household/MemberLeftNote";
@@ -352,12 +351,7 @@ function RenameHouseholdDialog({
     rename.mutate(name.trim(), {
       onSuccess: () => onOpenChange(false),
       onError: (error) => {
-        const parsed = parseAppError(error);
-        setFailure(
-          isHouseholdError(parsed)
-            ? t(householdMessageKey(parsed.code))
-            : t("household.errorUnavailable")
-        );
+        setFailure(householdErrorMessage(t, error));
       },
     });
   };

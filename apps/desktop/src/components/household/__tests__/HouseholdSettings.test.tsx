@@ -380,7 +380,8 @@ describe("Settings › Household", () => {
     backend.status = status({ eligible: true, sync_ready: false });
     await render();
 
-    expect(find("household-eligibility-plan")?.dataset.met).toBe("true");
+    // A requirement that is met is not listed at all.
+    expect(find("household-eligibility-plan")).toBeNull();
     expect(find("household-eligibility-sync")?.dataset.met).toBe("false");
     const sync = find("household-turn-on-sync");
     expect(sync?.tagName).toBe("A");
@@ -392,9 +393,13 @@ describe("Settings › Household", () => {
     backend.status = status({ eligible: false, sync_ready: true });
     await render();
 
-    expect(find("household-eligibility-plan")?.textContent ?? "").not.toMatch(
+    // The explanation names the capability; the separate upsell button is the one place that
+    // names the plan on purpose.
+    const row = find("household-eligibility-plan");
+    expect(row?.querySelector("p.text-caption")?.textContent ?? "").not.toMatch(
       /premium|advance|classic/i
     );
+    expect(find("household-see-plans")?.textContent).toMatch(/advance/i);
   });
 
   /**

@@ -1,3 +1,5 @@
+import type { TFunction } from "i18next";
+import { isHouseholdError, parseAppError } from "@/lib/appError";
 import {
   HOUSEHOLD_ERROR_CODES,
   type HouseholdErrorCode,
@@ -39,3 +41,16 @@ export const HOUSEHOLD_MESSAGE_KEYS: readonly string[] = [
   ...HOUSEHOLD_ERROR_CODES.map((code) => MESSAGE_KEYS[code]),
   "household.errorUnavailable",
 ];
+
+/**
+ * The sentence for any failure of a household call. The auth case is its own sentence on purpose:
+ * a sign-in that predates the household scope can never be refreshed into one, and "couldn't be
+ * reached" would send the user to wait for a service that is up.
+ */
+export function householdErrorMessage(t: TFunction, error: unknown): string {
+  const parsed = parseAppError(error);
+  if (isHouseholdError(parsed)) return t(householdMessageKey(parsed.code));
+  if (parsed.type === "auth") return t("household.errorSignInAgain");
+
+  return t("household.errorUnavailable");
+}

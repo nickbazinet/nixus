@@ -13,8 +13,7 @@ import {
   Label,
 } from "@nixus/shared";
 import { MEMBER_DISPLAY_NAME_MAX_LENGTH, type Invite } from "@nixus/shared";
-import { isHouseholdError, parseAppError } from "@/lib/appError";
-import { householdMessageKey } from "@/lib/household";
+import { householdErrorMessage } from "@/lib/household";
 import { BillingUpgradeAction } from "@/components/billing/BillingUpgradeAction";
 import { HouseholdEligibilityChecklist } from "@/components/household/HouseholdEligibilityChecklist";
 import {
@@ -66,12 +65,7 @@ export function JoinHouseholdDialog({
   const pending = accept.isPending || decline.isPending;
   const canJoin = name.trim().length > 0 && eligibility.eligible && !pending;
 
-  const describe = (error: unknown): string => {
-    const parsed = parseAppError(error);
-    return isHouseholdError(parsed)
-      ? t(householdMessageKey(parsed.code))
-      : t("household.errorUnavailable");
-  };
+  const describe = (error: unknown): string => householdErrorMessage(t, error);
 
   const facts = [
     {
@@ -208,7 +202,7 @@ export function JoinHouseholdDialog({
             </Button>
           ) : (
             <BillingUpgradeAction
-              labelKey="household.seePlans"
+              labelKey="household.upgradeAdvance"
               testId="household-join-see-plans"
             />
           )}

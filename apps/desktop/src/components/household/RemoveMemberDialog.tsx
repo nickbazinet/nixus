@@ -9,8 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@nixus/shared";
-import { isHouseholdError, parseAppError } from "@/lib/appError";
-import { householdMessageKey } from "@/lib/household";
+import { householdErrorMessage } from "@/lib/household";
 
 import { useRemoveMember } from "@/hooks/useHouseholdAdmin";
 
@@ -100,12 +99,7 @@ export function RemoveMemberDialog({
               remove.mutate(memberSub, {
                 onSuccess: () => onOpenChange(false),
                 onError: (error) => {
-                  const parsed = parseAppError(error);
-                  setFailure(
-                    isHouseholdError(parsed)
-                      ? t(householdMessageKey(parsed.code))
-                      : t("household.errorUnavailable")
-                  );
+                  setFailure(householdErrorMessage(t, error));
                 },
               });
             }}

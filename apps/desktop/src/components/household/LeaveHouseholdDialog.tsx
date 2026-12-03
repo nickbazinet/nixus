@@ -10,8 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@nixus/shared";
-import { isHouseholdError, parseAppError } from "@/lib/appError";
-import { householdMessageKey } from "@/lib/household";
+import { householdErrorMessage } from "@/lib/household";
 import { householdCopyLabel, localIsoDate } from "@/lib/householdFormat";
 import { useLeaveHousehold } from "@/hooks/useHouseholdAdmin";
 
@@ -160,12 +159,7 @@ export function LeaveHouseholdDialog({
                 // Left open on a refusal, with the reason beside the button that was pressed: a
                 // toast would be dismissed while the dialog went on looking untouched.
                 onError: (error) => {
-                  const parsed = parseAppError(error);
-                  setFailure(
-                    isHouseholdError(parsed)
-                      ? t(householdMessageKey(parsed.code))
-                      : t("household.errorUnavailable")
-                  );
+                  setFailure(householdErrorMessage(t, error));
                 },
                 onSuccess: () => onOpenChange(false),
               });

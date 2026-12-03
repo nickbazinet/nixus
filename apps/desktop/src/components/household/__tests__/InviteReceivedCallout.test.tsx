@@ -228,12 +228,9 @@ describe("the invitation waiting on Today", () => {
     expect(
       (onDocument("household-join-name-input") as HTMLInputElement | null)?.value
     ).toBe("Émilie");
-    expect(onDocument("household-join-eligibility-plan")?.dataset.met).toBe(
-      "true"
-    );
-    expect(onDocument("household-join-eligibility-sync")?.dataset.met).toBe(
-      "true"
-    );
+    // An eligible invitee sees only the standing note: met requirements are not listed.
+    expect(onDocument("household-join-eligibility-plan")).toBeNull();
+    expect(onDocument("household-join-eligibility-sync")).toBeNull();
   });
 
   it("joins with the typed name through the accept command", async () => {

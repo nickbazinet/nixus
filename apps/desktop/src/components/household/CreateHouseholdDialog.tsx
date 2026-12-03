@@ -13,8 +13,7 @@ import {
   focusRing,
 } from "@nixus/shared";
 import { HOUSEHOLD_NAME_MAX_LENGTH, MEMBER_DISPLAY_NAME_MAX_LENGTH } from "@nixus/shared";
-import { isHouseholdError, parseAppError } from "@/lib/appError";
-import { householdMessageKey } from "@/lib/household";
+import { householdErrorMessage } from "@/lib/household";
 import { useCreateHousehold } from "@/hooks/useHouseholdAdmin";
 import { cn } from "@/lib/utils";
 
@@ -98,12 +97,7 @@ export function CreateHouseholdDialog({
           onCreated();
         },
         onError: (error) => {
-          const parsed = parseAppError(error);
-          setFailure(
-            isHouseholdError(parsed)
-              ? t(householdMessageKey(parsed.code))
-              : t("household.errorUnavailable")
-          );
+          setFailure(householdErrorMessage(t, error));
         },
       }
     );

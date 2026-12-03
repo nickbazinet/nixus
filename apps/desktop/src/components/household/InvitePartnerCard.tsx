@@ -3,8 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Mail } from "lucide-react";
 import { Button, Card, CardContent, Input } from "@nixus/shared";
 import { HOUSEHOLD_DEFAULT_MAX_MEMBERS } from "@nixus/shared";
-import { isHouseholdError, parseAppError } from "@/lib/appError";
-import { householdMessageKey } from "@/lib/household";
+import { householdErrorMessage } from "@/lib/household";
 import {
   useInvitePartner,
   useRevokeInvite,
@@ -51,12 +50,7 @@ export function InvitePartnerCard({
   const pending = invite.isPending;
   const canSend = email.trim().length > 0 && !pending && !full;
 
-  const describe = (error: unknown): string => {
-    const parsed = parseAppError(error);
-    return isHouseholdError(parsed)
-      ? t(householdMessageKey(parsed.code))
-      : t("household.errorUnavailable");
-  };
+  const describe = (error: unknown): string => householdErrorMessage(t, error);
 
   const send = () => {
     if (!canSend) return;

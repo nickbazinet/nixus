@@ -101,7 +101,7 @@ export function HouseholdSettings() {
             eligibility={settings.eligibility}
             planAction={
               <BillingUpgradeAction
-                labelKey="household.seePlans"
+                labelKey="household.upgradeAdvance"
                 testId="household-see-plans"
               />
             }

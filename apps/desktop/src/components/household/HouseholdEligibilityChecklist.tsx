@@ -9,7 +9,7 @@ import type { HouseholdEligibility } from "@/hooks/useHouseholdAdmin";
  * (mockup `13-invite-received`) so the invitee reads the identical two facts in the identical
  * order as the inviter.
  *
- * It names the CAPABILITY and never a tier as the error: the title is "a plan that includes
+ * Only unmet requirements are listed. It names the CAPABILITY and never a tier as the error: the title is "a plan that includes
  * Household", and the body of the unmet row says the plan does not include the shared ledger yet.
  * A paying subscriber on a plan without it is still a subscriber, and "upgrade to premium" would
  * be wrong for them (billing AD-12).
@@ -35,6 +35,8 @@ export function HouseholdEligibilityChecklist({
 }) {
   const { t } = useTranslation();
 
+  // A met requirement is noise: the list only ever shows what is still in the way, plus the
+  // standing note that the partner needs the same.
   const rows: {
     id: string;
     met: boolean | null;
@@ -61,6 +63,10 @@ export function HouseholdEligibilityChecklist({
       action: eligibility.sync ? undefined : syncAction,
     },
   ];
+
+  const unmet = rows.filter((row) => row.met !== true);
+  rows.length = 0;
+  rows.push(...unmet);
 
   if (showPartnerNote) {
     rows.push({

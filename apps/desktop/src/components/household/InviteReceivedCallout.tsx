@@ -2,8 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { House } from "lucide-react";
 import { Button, Card, CardContent } from "@nixus/shared";
-import { isHouseholdError, parseAppError } from "@/lib/appError";
-import { householdMessageKey } from "@/lib/household";
+import { householdErrorMessage } from "@/lib/household";
 import { useHouseholdStatus } from "@/hooks/useHousehold";
 import {
   eligibilityOf,
@@ -99,12 +98,7 @@ export function InviteReceivedCallout() {
                 setFailure(null);
                 decline.mutate(invite.invite_id, {
                   onError: (error) => {
-                    const parsed = parseAppError(error);
-                    setFailure(
-                      isHouseholdError(parsed)
-                        ? t(householdMessageKey(parsed.code))
-                        : t("household.errorUnavailable")
-                    );
+                    setFailure(householdErrorMessage(t, error));
                   },
                 });
               }}
