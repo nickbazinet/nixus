@@ -136,6 +136,22 @@ async function resolveToken(page: Page, token: string): Promise<string> {
   }, token);
 }
 
+/**
+ * Waits until the shell is in the document and nothing is still about to move focus.
+ *
+ * `goto` resolving is not enough: the root route renders the shell BEHIND an async picker gate
+ * (`check_picker_gate`), so for a beat `/` is an empty document — a `Tab` pressed in that beat
+ * moves focus nowhere and the skip link then mounts unfocused, which is exactly how this spec
+ * fails under CI contention and never on a fast machine.
+ */
+async function waitForShellFocusReady(page: Page) {
+  await expect(page.getByTestId("skip-to-content")).toBeAttached();
+  await expect(page.getByTestId("rail-home")).toBeVisible();
+  // The surface itself, not just the shell around it: the heading is what the route-change focus
+  // move targets, so its presence is the proof that move has nothing left to do.
+  await expect(page.locator("#surface-heading")).toBeVisible();
+}
+
 test.describe("Accessibility", () => {
   test("semantic HTML: nav for sidebar and tabs, main for content, h1 for page title", async ({ page }) => {
     await setupTauriMock(page);
@@ -164,6 +180,7 @@ test.describe("Accessibility", () => {
   test("the skip link is the first tab stop, ahead of the rail", async ({ page }) => {
     await setupTauriMock(page);
     await page.goto("/");
+    await waitForShellFocusReady(page);
 
     await page.keyboard.press("Tab");
 
@@ -179,6 +196,7 @@ test.describe("Accessibility", () => {
   test("activating the skip link moves focus to the surface heading", async ({ page }) => {
     await setupTauriMock(page);
     await page.goto("/");
+    await waitForShellFocusReady(page);
 
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");

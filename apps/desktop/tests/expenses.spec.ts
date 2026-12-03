@@ -518,6 +518,15 @@ test.describe("Expense Tracking", () => {
     await form.getByLabel("Amount").fill("1200");
     await form.getByLabel("Category").click();
     await page.getByRole("option", { name: "Housing" }).click();
+    // Every field has to have LANDED in the form before the submit. The amount and the category
+    // are controlled by react-hook-form through a money input that reformats on blur and a Select
+    // that commits as its popup closes, so a submit fired in the same beat can reach validation
+    // with an empty field — which refuses it silently and raises no toast at all. That is how this
+    // spec failed in CI and never on a fast machine: the assertions below are the proof the save
+    // is being asked for with the values the test typed.
+    await expect(form.getByLabel("Merchant")).toHaveValue("Rent Payment");
+    await expect(form.getByLabel("Amount")).toHaveValue("1,200.00");
+    await expect(form.getByLabel("Category")).toContainText("Housing");
     await page.getByRole("button", { name: "Save Expense" }).click();
 
     // Wait for success toast

@@ -304,6 +304,14 @@ async function createAccount(
   await expect(
     page.getByTestId("account-row").filter({ hasText: name })
   ).toBeVisible();
+  // The creation toast lands bottom-right, which is exactly where the row menu's panel opens, so
+  // a test that reaches for Edit or Delete in the next beat clicks the toast instead — and a
+  // success toast is not dismissible by clicking, so Playwright retries until it times out. The
+  // account exists at this point; this waits for the four-second timer that is the only thing
+  // standing between the row and the next interaction.
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, {
+    timeout: 10_000,
+  });
 }
 
 test.describe("Accounts Page", () => {

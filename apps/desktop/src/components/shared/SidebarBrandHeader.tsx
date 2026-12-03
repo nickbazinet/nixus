@@ -44,7 +44,10 @@ export function SidebarBrandHeader({ expanded }: { expanded: boolean }) {
         expanded ? "px-6" : "justify-center px-0"
       )}
     >
-      <span className="flex min-w-0 items-center gap-2">
+      <span
+        className="flex min-w-0 items-center gap-2"
+        data-testid="rail-brand-lockup"
+      >
         <BrandMark />
         <span
           className={cn(

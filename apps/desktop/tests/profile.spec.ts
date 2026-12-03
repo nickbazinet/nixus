@@ -918,7 +918,10 @@ test.describe("account menu hosted-AI entitlement", () => {
     });
     await page.goto("/");
 
-    const lockup = page.locator("aside button[aria-expanded]").first();
+    const lockup = page.locator("aside").getByTestId("rail-brand-lockup");
+    // The lockup is a plain element, not a control: collapsing moved to the rail's own toggle at
+    // the bottom, so the header carries the brand and nothing else.
+    await expect(lockup).toHaveCount(1);
     // The rail mark is the charte's glossy `BrandMark` artwork now, not a drawn `<svg>`.
     await expect(lockup.locator("img")).toHaveCount(1);
     // The redesigned rail pairs the glossy mark with the full "Nixus" wordmark.

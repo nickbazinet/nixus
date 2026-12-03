@@ -330,7 +330,10 @@ test.describe("Home widget customization", () => {
     page,
   }) => {
     const first = page.getByTestId("home-widget").first();
-    expect(await chartMarkup(page, 0)).toContain("var(--chart-1)");
+    // No accent means the charte's default for a LONE series: the violet trend colour
+    // (`SERIES_COLOR.projected`), not the rank ramp's first step — a single line has no rank to
+    // read. An accent is what puts the widget back on the ramp, rotated to the chosen start.
+    expect(await chartMarkup(page, 0)).toContain("var(--chart-4)");
 
     await first.getByTestId("widget-accent-trigger").click();
     const picker = page.getByTestId("widget-accent-popover");
@@ -343,8 +346,8 @@ test.describe("Home widget customization", () => {
     ]);
     await expect.poll(() => chartMarkup(page, 0)).toContain("var(--chart-3)");
 
-    // A widget's accent is its own: the other two cards keep the default ramp.
-    expect(await chartMarkup(page, 1)).toContain("var(--chart-1)");
+    // A widget's accent is its own: the other two cards keep the default colour.
+    expect(await chartMarkup(page, 1)).toContain("var(--chart-4)");
     expect(await chartMarkup(page, 1)).not.toContain("var(--chart-3)");
 
     await first.getByTestId("widget-accent-trigger").click();
@@ -353,7 +356,7 @@ test.describe("Home widget customization", () => {
       cmd: "set_home_widget_accent",
       args: { widget_id: "w_net_worth", accent: null },
     });
-    await expect.poll(() => chartMarkup(page, 0)).toContain("var(--chart-1)");
+    await expect.poll(() => chartMarkup(page, 0)).toContain("var(--chart-4)");
   });
 
   test("widgets reorder from the keyboard, without a pointer", async ({ page }) => {
