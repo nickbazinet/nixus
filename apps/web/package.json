@@ -36,7 +36,7 @@
     "tailwindcss": "^4.2.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.58.2",
+    "@playwright/test": "^1.65.2",
     "@resvg/resvg-js": "^2.6.2",
     "@tanstack/router-generator": "^1.166.42",
     "@tanstack/router-plugin": "^1.166.9",
