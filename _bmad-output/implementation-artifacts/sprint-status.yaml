@@ -354,3 +354,26 @@ development_status:
   40-4-disclosure-documentation-and-copy: done
   40-5-release-gates-and-beta-rollout: done
   epic-40-retrospective: optional
+
+  # Epic 41: The `insights` capability (contract, billing, account site)
+  epic-41: in-progress
+  41-1-decisions-on-paper: done
+  41-2-insights-capability-contract: done
+  41-3-runbook-add-capability-to-tier: done
+  41-4-reconverge-existing-entitlements: done
+  epic-41-retrospective: optional
+
+  # Epic 42: Insights gated on the desktop
+  epic-42: in-progress
+  42-1-insights-access-model: done
+  42-2-rust-gate-insights-commands: done
+  42-3-insights-destination-gate-and-locked-page: done
+  42-4-insights-moved-notice: done
+  42-5-insights-gate-matrix-spec: done
+  epic-42-retrospective: optional
+
+  # Epic 43: Marketing copy and release readiness
+  epic-43: in-progress
+  43-1-marketing-copy-patch: done
+  43-2-release-readiness-pack: done
+  epic-43-retrospective: optional
