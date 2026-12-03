@@ -21,7 +21,7 @@ This is a **pnpm monorepo** with three packages:
 ## Prerequisites
 
 - **[pnpm](https://pnpm.io/)** >= 9
-- **Node.js** >= 20
+- **Node.js** 26 LTS (see `.nvmrc`)
 - **Rust** — install via [rustup](https://rustup.rs/). The repo pins its toolchain in
   `rust-toolchain.toml` (currently **1.94.1**, also declared as `rust-version` in
   `apps/desktop/src-tauri/Cargo.toml`), so rustup selects the right compiler for you

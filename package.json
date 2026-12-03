@@ -1,6 +1,9 @@
 {
   "name": "nixus",
   "private": true,
+  "engines": {
+    "node": ">=26"
+  },
   "scripts": {
     "desktop:dev": "pnpm --filter @nixus/desktop dev",
     "desktop:build": "pnpm --filter @nixus/desktop build",
