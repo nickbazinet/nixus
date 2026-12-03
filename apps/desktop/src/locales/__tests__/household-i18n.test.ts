@@ -128,8 +128,6 @@ const SHARING_KEYS = [
   "household.canSeeTitle",
   "household.canSeeTitleGeneric",
   "household.canSeeYes",
-  "household.shareHelper",
-  "household.shareHelperGeneric",
   "household.shareWithHousehold",
   "household.sharedChip",
   "household.whatYouShareEmpty",
@@ -678,31 +676,13 @@ describe("household shell i18n", () => {
     expect(fr["settings.aboutLimitSingleUser"]).toMatch(/ménage/i);
   });
 
-  it("says exactly what a shared item discloses, in both locales", () => {
-    // UX-DR7: the helper under the toggle is the whole informed-consent claim of FR-17. "The name
-    // and the balance" is what the projection carries (HD-8), so the copy may not promise less.
-    expect(en["household.shareHelper"]).toMatch(/name and balance/i);
-    expect(en["household.shareHelperGeneric"]).toMatch(/name and balance/i);
-    expect(fr["household.shareHelper"]).toMatch(/nom et le solde/i);
-    expect(fr["household.shareHelperGeneric"]).toMatch(/nom et le solde/i);
-
-    // The named form interpolates the partner; the fallback names nobody and must not leave the
-    // placeholder on screen.
-    for (const locale of [en, fr]) {
-      expect(locale["household.shareHelper"]).toContain("{{partner}}");
-      expect(locale["household.shareHelperGeneric"]).not.toContain("{{");
-    }
-  });
-
   it("keeps the row menu's household copy short enough to stay on one line", () => {
-    // The menu renders the label, the helper and the move item with `whitespace-nowrap` inside a
+    // The menu renders the label and the move item with `whitespace-nowrap` inside a
     // 16rem-minimum, content-sized panel. Copy that grows back into a paragraph would widen the
     // panel instead of wrapping, so the budget for each line is asserted here rather than left to
     // whoever edits the string next.
     for (const locale of [en, fr]) {
       expect(locale["household.shareWithHousehold"].length).toBeLessThanOrEqual(30);
-      expect(locale["household.shareHelper"].length).toBeLessThanOrEqual(50);
-      expect(locale["household.shareHelperGeneric"].length).toBeLessThanOrEqual(50);
       expect(locale["household.moveAction"].length).toBeLessThanOrEqual(30);
       // The move item's helper is a tooltip, never a second line in the menu.
       expect(locale["household.moveActionHelper"].length).toBeLessThanOrEqual(30);

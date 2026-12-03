@@ -21,7 +21,8 @@ import {
 import { Link } from "@tanstack/react-router";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { cn } from "@/lib/utils";
-import { usePremiumEntitlement } from "@/hooks/useAuth";
+import { useBillingEntitlementState } from "@/hooks/useAuth";
+import { holdsPaidPlan } from "@/lib/billing";
 import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 import { SyncStatusIndicator } from "@/components/sync/SyncStatusIndicator";
@@ -59,8 +60,10 @@ function railItemClass(expanded: boolean, active: boolean, size: "module" | "uti
 }
 
 export function AppSidebar() {
-  // Paying cloud subscribers are not shown the donation prompt.
-  const isPremium = usePremiumEntitlement();
+  // Any paid plan hides the donation prompt, not just hosted AI: a Classic subscriber holds sync
+  // and household capabilities but no `hosted_ai`. An unestablished entitlement is not "paid", so
+  // the prompt stays until the server has confirmed a plan.
+  const isPaid = holdsPaidPlan(useBillingEntitlementState());
   const { inHousehold } = useInHouseholdView();
   const [hovered, setHovered] = useState(false);
   const [focusWithin, setFocusWithin] = useState(false);
@@ -228,7 +231,7 @@ export function AppSidebar() {
           <SlidersHorizontal className="size-[18px] shrink-0" strokeWidth={1.75} />
           <span className={railLabelClass(expanded)}>{t("sidebar.settings")}</span>
         </Link>
-        {!isPremium && (
+        {!isPaid && (
           <RailButton
             onClick={() => openUrl(BUY_ME_A_COFFEE_URL)}
             icon={BuyMeACoffeeIcon}

@@ -197,7 +197,7 @@ function toggle(): HTMLElement | null {
 }
 
 describe("Share with household", () => {
-  it("shows the control with the partner's name for a member in personal view", async () => {
+  it("shows the control, with no disclosure line under it, for a member in personal view", async () => {
     await mount(
       <ShareAccountToggle account={account()} testId="account-share-toggle" />
     );
@@ -205,10 +205,10 @@ describe("Share with household", () => {
     const control = toggle();
     expect(control).not.toBeNull();
     expect(control?.textContent).toContain(EN["household.shareWithHousehold"]);
-    expect(control?.textContent).toContain("Visible to Émilie: name and balance");
+    expect(control?.textContent).toBe(EN["household.shareWithHousehold"]);
   });
 
-  it("keeps the label and the switch on one row, with the helper under them", async () => {
+  it("keeps the label and the switch on one row", async () => {
     // The menu is anchored to an icon button, so a column layout broke every label into one word
     // per line and left the switch beside "Share". The row IS the fix, so its shape is asserted.
     await mount(
@@ -225,31 +225,8 @@ describe("Share with household", () => {
     expect(label?.className).toContain("whitespace-nowrap");
     expect(label?.textContent).toBe(EN["household.shareWithHousehold"]);
 
-    const helper = control?.lastElementChild as HTMLElement | null;
-    expect(helper?.tagName).toBe("P");
-    expect(helper?.className).toContain("text-caption");
-    expect(helper?.className).toContain("whitespace-nowrap");
     // A minimum width on the control is what widens the content-sized menu around it.
     expect(control?.className).toContain("min-w-64");
-  });
-
-  it("falls back to wording that names nobody when the roster has not arrived", async () => {
-    invokeMock.mockImplementation((command: string) => {
-      if (command === "household_status") return Promise.resolve(member());
-      if (command === "get_active_dataset_id")
-        return Promise.resolve(PERSONAL_DATASET);
-      // The roster is the one household read that needs the network (NFR-8).
-      return Promise.reject(new Error("offline"));
-    });
-
-    await mount(
-      <ShareAccountToggle account={account()} testId="account-share-toggle" />
-    );
-
-    expect(toggle()?.textContent).toContain(
-      EN["household.shareHelperGeneric"]
-    );
-    expect(toggle()?.textContent).not.toContain("{{");
   });
 
   it("shows nothing at all to a non-member", async () => {

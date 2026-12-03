@@ -2408,8 +2408,6 @@
   "household.errorSignInAgain": "Sign in again to use Household — your current sign-in was issued before Household existed.",
   "household.errorUnavailable": "The household couldn't be reached. Nothing changed — try again.",
   "household.shareWithHousehold": "Share with household",
-  "household.shareHelper": "Visible to {{partner}}: name and balance",
-  "household.shareHelperGeneric": "Visible to your partner: name and balance",
   "household.sharedChip": "Shared with household",
   "household.moveAction": "Move to household…",
   "household.moveActionHelper": "Keeps its history.",

@@ -1,10 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ShareWithHouseholdToggle } from "@/components/household/ShareWithHouseholdToggle";
-import {
-  useCanShareWithHousehold,
-  useHouseholdPartnerName,
-} from "@/hooks/useShareWithHousehold";
+import { useCanShareWithHousehold } from "@/hooks/useShareWithHousehold";
 import { useSetAccountShared } from "@/hooks/useAccounts";
 import { useSetAssetShared } from "@/hooks/useAssets";
 import type { Account, PassiveAsset } from "@/lib/types";
@@ -26,7 +23,6 @@ export function ShareAccountToggle({
 }) {
   const { t } = useTranslation();
   const canShare = useCanShareWithHousehold();
-  const partnerName = useHouseholdPartnerName();
   const setShared = useSetAccountShared();
 
   if (!canShare) return null;
@@ -34,7 +30,6 @@ export function ShareAccountToggle({
   return (
     <ShareWithHouseholdToggle
       shared={account.share_with_household}
-      partnerName={partnerName}
       disabled={setShared.isPending}
       testId={testId}
       onChange={(next) =>
@@ -57,7 +52,6 @@ export function ShareAssetToggle({
 }) {
   const { t } = useTranslation();
   const canShare = useCanShareWithHousehold();
-  const partnerName = useHouseholdPartnerName();
   const setShared = useSetAssetShared();
 
   if (!canShare) return null;
@@ -65,7 +59,6 @@ export function ShareAssetToggle({
   return (
     <ShareWithHouseholdToggle
       shared={asset.share_with_household}
-      partnerName={partnerName}
       disabled={setShared.isPending}
       testId={testId}
       onChange={(next) =>

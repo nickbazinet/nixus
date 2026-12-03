@@ -1540,7 +1540,10 @@ mod tests {
         });
 
         let created = created.expect("the create answer parses");
-        assert_eq!(created.member_sub, accepted.expect("the accept answer parses").member_sub);
+        assert_eq!(
+            created.member_sub,
+            accepted.expect("the accept answer parses").member_sub
+        );
         assert!(!created.members.is_empty());
     }
 

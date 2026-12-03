@@ -2408,8 +2408,6 @@
   "household.errorSignInAgain": "Reconnectez-vous pour utiliser Ménage — votre connexion actuelle date d'avant l'arrivée de cette fonction.",
   "household.errorUnavailable": "Le ménage n'a pas pu être joint. Rien n'a changé — réessayez.",
   "household.shareWithHousehold": "Partager avec le ménage",
-  "household.shareHelper": "Visible par {{partner}} : le nom et le solde",
-  "household.shareHelperGeneric": "Visible par votre partenaire : le nom et le solde",
   "household.sharedChip": "Partagé avec le ménage",
   "household.moveAction": "Déplacer vers le ménage…",
   "household.moveActionHelper": "Garde son historique.",
