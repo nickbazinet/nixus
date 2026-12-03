@@ -2578,5 +2578,7 @@
   "insights.locked.ctaSignIn": "Sign in to Nixus Cloud",
   "insights.locked.unverifiedTitle": "We couldn’t confirm your plan",
   "insights.locked.unverifiedBody": "Connect to the internet to keep using Insights. Your plan is checked at least once a day.",
-  "insights.locked.retry": "Try again"
+  "insights.locked.retry": "Try again",
+  "insights.locked.movedNotice": "Insights is now part of Nixus Cloud Classic. Your retirement settings are saved and come back when you upgrade.",
+  "insights.locked.movedDismiss": "Got it"
 }

@@ -6,11 +6,13 @@ import { queryKeys } from "@/lib/constants";
 export const IMPORT_DRAFT_STORAGE_KEY = "nixus:import-draft.v1";
 export const FINANCE_ONBOARDING_DISMISSED_KEY = "finance.onboarding.dismissed";
 export const CAR_ONBOARDING_DISMISSED_KEY = "car.onboarding.dismissed";
+export const INSIGHTS_MOVED_NOTICE_DISMISSED_KEY = "insights.movedNotice.dismissed";
 
 export const PROFILE_SCOPED_STORAGE_KEYS = [
   IMPORT_DRAFT_STORAGE_KEY,
   FINANCE_ONBOARDING_DISMISSED_KEY,
   CAR_ONBOARDING_DISMISSED_KEY,
+  INSIGHTS_MOVED_NOTICE_DISMISSED_KEY,
 ] as const;
 
 /**

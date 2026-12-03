@@ -34,11 +34,13 @@ function seedStorage() {
 }
 
 describe("PROFILE_SCOPED_STORAGE_KEYS", () => {
-  it("covers exactly the three per-profile keys", () => {
+  // Four since the Insights "moved" notice: its dismissal is the profile's, so it is swept too.
+  it("covers exactly the four per-profile keys", () => {
     expect([...PROFILE_SCOPED_STORAGE_KEYS]).toEqual([
       "nixus:import-draft.v1",
       "finance.onboarding.dismissed",
       "car.onboarding.dismissed",
+      "insights.movedNotice.dismissed",
     ]);
   });
 });
