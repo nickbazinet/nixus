@@ -473,6 +473,12 @@ Resources:
                   - lambda:GetFunctionConcurrency
                   - lambda:PutFunctionConcurrency
                   - lambda:DeleteFunctionConcurrency
+                  # The lifecycle function's retry/age ceiling is an EventInvokeConfig,
+                  # a separate API from the function configuration.
+                  - lambda:GetFunctionEventInvokeConfig
+                  - lambda:PutFunctionEventInvokeConfig
+                  - lambda:UpdateFunctionEventInvokeConfig
+                  - lambda:DeleteFunctionEventInvokeConfig
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ApplicationStackName}-*'
 
