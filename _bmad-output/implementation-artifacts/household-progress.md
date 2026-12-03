@@ -30,7 +30,7 @@ Orchestrator: lead engineer. Builders append ONLY to "Decisions & conflicts" (`p
 | 36.8 | Create, join and discover a household on the desktop | done | 6b45feb, (see below) |
 | 36.9 | Switch between Me and the household | done | e32ebfc |
 | 36.10 | Household settings — eligibility, create, invite, join | done | 60df51f |
-| 36.11 | Existing money pages work as the joint ledger | done | |
+| 36.11 | Existing money pages work as the joint ledger | done | 86df265 |
 | 37.1 | Leave or remove a member (service) | done | |
 | 37.2 | Keep a private copy when I leave or am removed | done | |
 | 37.3 | Leave and remove from Settings | done | 68e5097 |
@@ -338,3 +338,4 @@ Orchestrator: lead engineer. Builders append ONLY to "Decisions & conflicts" (`p
 - [story 36.11] OPEN (cheap, deliberately skipped per the time-box): no vitest renders the Accounts or Budget ROUTE component — nothing in `apps/desktop/src` does, and the TanStack-router mocking it would need is not worth inventing for one story. The page-level household variants are asserted end to end in `household-ledger.spec.ts` instead (stat-card labels, primary action, absent import, menu contents, and the personal counterpart of each), and the unit level covers the cue itself.
 - [story 36.11] OPEN (correct but worth knowing): the attribution map is refreshed only by a SYNC POLL. A member who opens the household ledger offline sees the map their last poll wrote, so a computer their partner added since then is unattributed (the cue is absent, never wrong) until the next cycle. The key is kept across a context switch because `queryKeys.household.rowAttribution` lives under the `household` prefix `clearProfileScopedStateInPlace` keeps and invalidates (36.9), and the query is `enabled` only in household view, so personal view neither reads nor renders it.
 - [story 36.11] OPEN (pre-existing, unchanged): `cargo fmt --check` reports `src/commands/sync.rs:713` at HEAD (37.7's `other => panic!(...)` arm wants wrapping). One line, belongs to whoever next touches that file; not formatted here because reformatting another story's committed hunk would muddy this diff.
+- [story 36.11] Commit: 86df265 (36 files). Epic 36 is complete: `sprint-status.yaml` `epic-36` is now `done`.
