@@ -3,13 +3,15 @@
 Owner: Nixus operator (single-operator service)
 Stack: `nixus-household` · region `us-east-1` · one production stack, no staging
 
-**Status: SKELETON (Story 36.1), §2/§3/§6/§7 written in Story 36.3.** This file was
-created with the Phase 0 prerequisites, before the stack existed. §1 is the
-owner's pre-flight — the Cognito scope, the invite-email HMAC key, the OIDC deploy
-role and the Stripe check. §2, §3, §6 and §7 cover the `nixus-household`
-application stack as Story 36.3 deploys it. Sections still marked **TO BE
-WRITTEN** name the story that writes them, so a half-built runbook is never
-mistaken for a complete one.
+**Status: COMPLETE (§8 written in Story 40.4).** This file started as the Phase 0
+prerequisites, before the stack existed, and was filled in by the story that
+built each part: §1 is the owner's pre-flight — the Cognito scope, the
+invite-email HMAC key, the OIDC deploy role and the Stripe check; §2/§3/§6/§7 are
+Story 36.3's application stack; §4 is Story 36.5's release-gating isolation
+matrix; §5 is Story 37.5's lapse lifecycle; §8 is Story 40.4's by-hand support
+procedures (manual removal, archived households, erasure on request, reading the
+`EVENT#` trail). No section is marked TO BE WRITTEN any more. §8.5 is the index
+of which section answers which need.
 
 The household service brokers *membership*, never data: the device talks to S3
 directly with short-lived credentials this service mints (HD-3). That is why the
@@ -686,9 +688,222 @@ reconstructs it: a lost table silently un-households every member and orphans
 their household objects — which this service is not in the data path of and cannot
 rebuild. Recovery is PITR, not re-creation.
 
+## 8. Operating a household by hand (Story 40.4)
+
+Everything in this section is a **support** procedure, not a routine one. The
+service has exactly one writer (§0), so nothing here edits the table except
+where it says so explicitly — and where it does, the `EVENT#` trail is read
+first.
+
+### 8.1 Removing a member on request
+
+There is no admin route. A removal is performed **by a member**, from the app:
+either member can remove the other, and either can leave (FR-38). So the
+procedure is to tell the requester which action is theirs:
+
+| What the person asks | What they do | What happens |
+|---|---|---|
+| "take me out of this household" | **Leave**, from household settings | They keep a private local copy; their published items and inbox are deleted; the other member keeps the live household (FR-39) |
+| "take the other person out" | **Remove the other member**, from household settings | Same, applied to the other member. A `grace` actor is refused `household_read_only` — they can still leave |
+| "we both want out" | Each leaves in turn | Last member out ⇒ `META.status = archived` (§8.2) |
+| "their plan lapsed, do nothing" | nothing | The lifecycle removes them after the 7-day grace window on its own (§5). Do not pre-empt it |
+
+A member who **cannot** reach the app (lost computer, no session) is the only
+case that needs you, and the answer is still not a hand edit: the other member
+removes them from their own app, which is a legitimate action for that member to
+take and produces the same server-side transaction and audit entry. If neither
+member can act, PITR and a hand repair are the only remaining option — in which
+case treat it as the `dangling_membership` procedure in §7, and never delete a
+`MEMBER#` row (it is the tombstone the departure is audited by).
+
+Verify a removal landed, from the household's own partition:
+
+```bash
+set -euo pipefail
+: "${HOUSEHOLD_TABLE:?set to the household table name (nixus-household stack output)}"
+: "${HID:?set to the household id}"
+
+# The roster as the service sees it: the removed member is a `removed` tombstone,
+# never an absent row.
+aws dynamodb query \
+  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
+  --key-condition-expression 'PK = :pk AND begins_with(SK, :sk)' \
+  --expression-attribute-values '{":pk":{"S":"HOUSEHOLD#'"${HID}"'"},":sk":{"S":"MEMBER#"}}' \
+  --expression-attribute-names '{"#s":"status"}' \
+  --projection-expression 'SK, #s, lifecycle_status, removal_reason, removed_at, objects_cleaned' \
+  --output table
+```
+
+If a tombstone shows no `objects_cleaned`, the member's own
+`members/<sub>/*` / `inbox/<sub>/*` objects may still be in the bucket —
+that is `member_objects_not_deleted` (§6), it is re-driven by the daily sweep,
+and the household's shared data is not involved.
+
+### 8.2 Archived households
+
+A household whose last member left carries `META.status = archived`. What that
+state means, exactly:
+
+- **No credentials are ever minted for it again.** `/credentials` answers
+  `not_member`, not `household_read_only` — deliberately, because the device must
+  make its local copy rather than keep syncing a dead prefix (36.5's decision).
+- **Writes and accepts are refused**, revoke and decline still work.
+- **Its objects are retained.** `hh/<hid>/` keeps the log, snapshots, blobs,
+  head, roster, acks and owner pin. **No billing event deletes them** (FR-40),
+  and no lifecycle path reaches them.
+- **It is not reopened.** There is no un-archive route. A couple that wants to
+  share again forms a new household.
+
+So an archived household costs storage and nothing else. Find them, and how old
+they are, before deciding anything:
+
+```bash
+set -euo pipefail
+: "${HOUSEHOLD_TABLE:?set to the household table name}"
+
+# Archived households only. A Scan is granted to no Lambda; this is an operator
+# query, run deliberately and rarely.
+aws dynamodb scan \
+  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
+  --filter-expression 'SK = :meta AND #s = :archived' \
+  --expression-attribute-names '{"#s":"status"}' \
+  --expression-attribute-values '{":meta":{"S":"META"},":archived":{"S":"archived"}}' \
+  --projection-expression 'PK, created_at, version' \
+  --output table
+```
+
+### 8.3 Erasure on request
+
+Two different things can be asked for, and they are deleted by different means.
+Confirm **which** before doing anything, in writing, from the address on the
+account.
+
+| Asked for | What it is | How |
+|---|---|---|
+| "delete my household's data" | the objects under `hh/<hid>/` | §8.3.1 — only for an **archived** household |
+| "delete my account's data" | the personal prefix, profile, billing record | the account runbook (`docs/runbooks/account-rollout.md`) and `billing-operations.md`; a household is separate from all of it |
+
+**Never erase a household that still has a live member.** Its remaining member's
+app is still syncing against that prefix; deleting objects under it corrupts the
+ledger they are actively using, and the engine has no way to tell erasure from
+loss. Only an archived household (§8.2) is erasable, and only after the
+requester is confirmed to have been one of its members (the `EVENT#` trail in
+§8.4 is the evidence; a `MEMBER#` tombstone is the other half).
+
+#### 8.3.1 The procedure
+
+1. **Confirm** the household is `archived` (§8.2) and that the requester appears
+   in its `MEMBER#` rows.
+2. **Record** the request: who asked, when, for which `hid`, and what you
+   confirmed. There is no ticketing system; the record is the audit.
+3. **Delete the objects**, prefix by prefix, nothing outside `hh/<hid>/`:
+
+```bash
+set -euo pipefail
+: "${SYNC_BUCKET:?set to the nixus-sync object bucket name}"
+: "${HID:?set to the ARCHIVED household id}"
+
+# Read what is there FIRST, and keep the listing with the request record.
+aws s3 ls --recursive "s3://${SYNC_BUCKET}/hh/${HID}/" --region us-east-1
+```
+
+```bash
+set -euo pipefail
+: "${SYNC_BUCKET:?}" ; : "${HID:?}"
+
+# Then, and only for an archived household:
+aws s3 rm --recursive "s3://${SYNC_BUCKET}/hh/${HID}/" --region us-east-1
+```
+
+4. **Leave the membership records in place**, unless erasure of the membership
+   metadata was also requested. They hold no email address, no financial value
+   and no display name beyond the one the member chose for the household (HD-5,
+   NFR-5) — and they are the only proof that the deletion was authorised. If the
+   requester does ask for them too, delete the household's whole partition
+   (`PK = HOUSEHOLD#<hid>`) **and** each member's `USER#<sub>/MEMBERSHIP`
+   pointer if any still exists, in that order; a pointer surviving its household
+   is the `dangling_membership` fault in §7.
+5. **Confirm back to the requester**, and note the completion on the record.
+
+Neither CI nor any Lambda can perform step 3: the deploy role is explicitly
+denied every S3 object action outside its own artifact bucket (§1.3), and the
+API role's `s3:DeleteObject` reaches only `members/*` and `inbox/*`. That is
+deliberate — household erasure is a human decision with a human record.
+
+### 8.4 Reading a household's `EVENT#` history
+
+`EVENT#` rows are the audit trail of **membership**, and the vocabulary is
+closed (`HOUSEHOLD_EVENT_ACTIONS`): `household_created`, `household_renamed`,
+`invite_created`, `invite_revoked`, `invite_declined`, `member_joined`,
+`member_removed`, `member_grace_started`, `member_grace_ended`. The attribute is
+`action`. Leaving, being removed by the other member and being removed for a
+lapse are **one** action, `member_removed`, distinguished by `reason`
+(`left`, `removed_by_member`, `lapsed`) — the same value as the tombstone's
+`removal_reason`, so the two cannot disagree. Grace events name the member as
+`subject_sub` with the lifecycle's own actor and no reason. None of these rows
+carries a financial value. They are what you read to answer "what happened to
+this household", and they are the evidence for §8.3.
+
+Keys sort lexically, so `EVENT#` rows come back oldest-first and a time window
+is a `begins_with` on the timestamp prefix.
+
+```bash
+set -euo pipefail
+: "${HOUSEHOLD_TABLE:?}" ; : "${HID:?}"
+
+# The whole history of one household, oldest first.
+aws dynamodb query \
+  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
+  --key-condition-expression 'PK = :pk AND begins_with(SK, :sk)' \
+  --expression-attribute-values '{":pk":{"S":"HOUSEHOLD#'"${HID}"'"},":sk":{"S":"EVENT#"}}' \
+  --query 'Items[].{Event: SK.S, Action: action.S, Actor: actor_sub.S, Subject: subject_sub.S, Reason: reason.S}' \
+  --output table
+```
+
+```bash
+set -euo pipefail
+: "${HOUSEHOLD_TABLE:?}" ; : "${HID:?}"
+
+# Newest first, last 20 - which is usually the question ("what just happened").
+aws dynamodb query \
+  --table-name "${HOUSEHOLD_TABLE}" --region us-east-1 \
+  --key-condition-expression 'PK = :pk AND begins_with(SK, :sk)' \
+  --expression-attribute-values '{":pk":{"S":"HOUSEHOLD#'"${HID}"'"},":sk":{"S":"EVENT#"}}' \
+  --no-scan-index-forward --max-items 20 \
+  --query 'Items[].{Event: SK.S, Action: action.S}' --output table
+```
+
+Three things this trail proves that nothing else does:
+
+1. **Who removed whom.** A removal names both the actor and the subject, so
+   "my partner removed me" and "I left" are distinguishable months later.
+2. **Whether a removal was a lapse.** The lifecycle writes `reason: lapsed`;
+   a member-initiated removal does not. A member who paid is never removed for
+   the date alone (§5), so a `lapsed` reason with a paid entitlement is a defect
+   worth escalating, not a support answer.
+3. **That a transition really applied.** Every transition is one conditional
+   transaction that also bumps `META.version` and writes its `EVENT#`. An
+   expected event with no row means the transaction never committed — look for
+   `household_anomaly` and the DLQ (§6), not for a second attempt.
+
+A hand-edited row has **no** `EVENT#`, which is the other reason §5's "what you
+never do by hand" exists: it makes this trail lie.
+
+### 8.5 Where the rest of it already is
+
+| Need | Section |
+|---|---|
+| The four owner prerequisites (Cognito scope, HMAC key, OIDC role, Stripe metadata) | §1 |
+| Wiring the `production` environment | §2 |
+| Deploying, and what the pipeline proves | §3 |
+| Running the isolation matrix, and reading a failure | §4 |
+| Lapse, grace, automatic removal, the daily sweep, the DLQ | §5 |
+| Alarms, including the two lifecycle/DLQ alarms, and the log event vocabulary | §6 |
+| Incidents (404s, 403s, `dangling_membership`, stuck deploys) | §7 |
+
 ---
 
-## 8. Closing table
+## 9. Closing table
 
 | Thing | Where |
 |---|---|

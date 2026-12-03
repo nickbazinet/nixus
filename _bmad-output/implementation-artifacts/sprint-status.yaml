@@ -347,10 +347,10 @@ development_status:
   epic-39-retrospective: optional
 
   # Epic 40: Household Today, shared projects, AI, and launch
-  epic-40: backlog
+  epic-40: in-progress
   40-1-household-today: backlog
   40-2-shared-savings-projects: backlog
   40-3-ai-that-understands-the-household: backlog
-  40-4-disclosure-documentation-and-copy: backlog
+  40-4-disclosure-documentation-and-copy: done
   40-5-release-gates-and-beta-rollout: backlog
   epic-40-retrospective: optional

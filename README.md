@@ -49,11 +49,12 @@ It's built as a set of modules in one shared app. **Finance** and **Car** are av
 
 ### Everywhere
 
-- Multiple local profiles, each with its own separate data
+- Multiple local profiles, each with its own separate data — one person's finances per profile
+- Households: share a ledger with one other person — a shared net worth, shared accounts and a shared budget — while each of you keeps your own profile private; either of you can leave at any time with a copy (needs a [Nixus Cloud](https://nixusapp.com/pricing) plan that includes it)
 - English and French
 - Light, dark, and system themes
 - Backup and restore, and automatic updates
-- Optional [Nixus Cloud](https://nixusapp.com/pricing) account for multi-device sync and hosted AI
+- Optional [Nixus Cloud](https://nixusapp.com/pricing) account for multi-device sync, household sharing, and hosted AI
 
 <table>
   <tr>
@@ -77,6 +78,8 @@ To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Privacy
 
 Your records stay on your machine. AI features and Nixus Cloud are optional and off until you use them, and the app works fully without either. Details are in the [privacy policy](https://nixusapp.com/privacy) and [terms](https://nixusapp.com/terms).
+
+A household is the one place data is shared with another person, and only when you form one: its shared ledger is stored in Nixus Cloud and readable by that household's two members, while each member's own profile stays private and is never readable by the other. Leaving or being removed from a household leaves you with a private local copy, and deletes what you had shared from the cloud.
 
 Nixus Cloud is a paid subscription sold through Stripe, which is the seller of record. Nixus stores no card data; checkout and subscription management happen on Stripe-hosted pages.
 
