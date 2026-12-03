@@ -74,3 +74,15 @@ Known issues that predate this feature are in the ledger (`insights-gate-progres
 ## Update 2: OPS complete
 
 Classic metadata fixed in Stripe. Catalog check `OK insights` x5. Reconverge applied: updated 2, admin_updated 6, skipped_version 0, failed 0; the follow-up dry run reports 0 to update (already_granted 8). Remaining owner steps: QA matrix, v0.6.0 + desktop release, then `git apply` of the web patch.
+
+## Update 3: everything deployed, every pipeline green (2026-12-03)
+
+Authorised by the owner: deploy all, bump the version, get the production pipelines green.
+
+- Deployed and green: Billing CI (ba493dc), Account CI, API Bedrock CI, Household CI (22fb4f7), Web CI and Sync Infra (6b728ec), Desktop CI (macOS, Windows, Frontend, Playwright).
+- Live: `GET /plans` lists `insights` on all five Prices; nixusapp.com EN and FR pricing carry the Insights copy; account site deployed with the `insights` label.
+- Version bumped to 0.6.0 (`package.json`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`), committed and pushed. **No tag was pushed**, so no desktop release build exists yet: `git tag v0.6.0 && git push --tags` starts `release.yml`, which makes a DRAFT you publish.
+- Red pipelines repaired (none were caused by Insights):
+  - Desktop: `householdIdOfDataset` crashed on a profile answer with no `kind` (took out income and recurring specs, 7 of them); avatar hint lost its Nixus Cloud disclosure (restored next to the new size guidance); picker specs and the header search spec updated to the current design (raster mark, flex header); the Windows-only CRLF failure in my source guard fixed.
+  - Web: the announcement-bar spec asserted "French home only", but the bar is in the root layout on every page (owner commit 1d93aa9). The spec now pins "every French page".
+  - Sync Infra: the attestation pinned `nixus-bedrock-api` LastUpdatedTime to an exact 2026-09-16 value, which any bedrock deploy breaks. It is now a floor (status still exact). The email-subscription failure was a race right after deploy and passed on re-run.
