@@ -2,7 +2,8 @@
 name = "nixus"
 version = "0.6.0"
 description = "Nixus"
-authors = ["you"]
+license = "AGPL-3.0-only"
+authors = ["Nicolas Bazinet"]
 edition = "2021"
 # Floor, not a pin, and the gate every machine and CI runner honours because cargo
 # refuses an older rustc: the AWS SDK crates the sync module introduces have this MSRV.

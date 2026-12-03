@@ -1,6 +1,6 @@
 //! The local-write latency gate (AD-19, CAP-3): capture must not make writing feel slower.
 //!
-//! RECORDED BASELINE (ARCHITECTURE-SPINE): about **+18 µs** of overhead on a single insert and
+//! RECORDED BASELINE: about **+18 µs** of overhead on a single insert and
 //! **2.2 to 6.8 ms** on a 1,000-row import.
 //!
 //! MEASURED on the machine this story was built on, as `fastest of N (median of N)`, the release

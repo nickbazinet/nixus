@@ -53,18 +53,16 @@ const DEPLOY_SCRIPTS = [
 const OPERATOR_AUTHORITIES = [
   "docs/project-context.md",
   "docs/runbooks/hosted-ai-rollout.md",
-  "_bmad-output/planning-artifacts/architecture-cloud-bedrock.md",
-  "_bmad-output/planning-artifacts/architecture/architecture-nixus-2026-08-25/ARCHITECTURE-SPINE.md",
 ] as const;
 
 describe("every live authority names the one approved US Sonnet 4.6 profile", () => {
-  it("pins the profile id in all nine identity authorities", () => {
+  it("pins the profile id in all seven identity authorities", () => {
     for (const path of [...MACHINE_AUTHORITIES, ...OPERATOR_AUTHORITIES]) {
       expect(read(path), `${path} must name ${APPROVED_MODEL_ID}`).toContain(
         APPROVED_MODEL_ID
       );
     }
-    expect(MACHINE_AUTHORITIES.length + OPERATOR_AUTHORITIES.length).toBe(9);
+    expect(MACHINE_AUTHORITIES.length + OPERATOR_AUTHORITIES.length).toBe(7);
   });
 
   /* The hosted stack's three model-bearing parameters: the id the code invokes, and the
@@ -105,9 +103,9 @@ describe("every live authority names the one approved US Sonnet 4.6 profile", ()
     );
   });
 
-  /* Both architecture authorities are current-state documents an agent reads before
-   * changing anything; one left on the old identity is a future regression's source. */
-  it("pins both architecture authorities and project context to 4.6", () => {
+  /* The operator documents are current-state references read before changing anything;
+   * one left on the old identity is a future regression's source. */
+  it("pins the project context and hosted-AI runbook to 4.6", () => {
     for (const path of OPERATOR_AUTHORITIES) {
       const text = read(path);
       expect(text, `${path}`).toContain(APPROVED_MODEL_ID);

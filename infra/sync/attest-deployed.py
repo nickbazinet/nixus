@@ -51,8 +51,7 @@ APP_CLIENT_ID = "6525109r95las7odvuesf13joj"
 
 # The nixus-bedrock-api baseline, captured BEFORE the first nixus-sync deploy in
 # PR run https://github.com/nickbazinet/nixus/actions/runs/38462713334 and
-# recorded in the `[story 2]` lines of
-# _bmad-output/implementation-artifacts/sync-m1-progress.md. The sync stack must
+# recorded in the sync project's M1 progress notes. The sync stack must
 # never touch that stack. The status has to stay exactly this one. The timestamp is a
 # FLOOR, not an equality: nixus-bedrock-api is deployed by its own pipeline
 # (api-bedrock-ci.yml), so a later update is expected and says nothing about

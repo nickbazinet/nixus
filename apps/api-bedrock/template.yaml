@@ -11,7 +11,7 @@ Parameters:
   CognitoUserPoolArn:
     Type: String
     Description: >-
-      ARN of the EXISTING Cognito user pool from architecture-login.md. This
+      ARN of the EXISTING Cognito user pool from the login architecture. This
       stack never creates, imports, or owns the pool.
     AllowedPattern: '^arn:aws[a-zA-Z-]*:cognito-idp:[a-z0-9-]+:\d{12}:userpool/.+$'
   CognitoUserPoolId:

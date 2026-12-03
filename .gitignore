@@ -2,6 +2,8 @@
 node_modules/
 
 # Build output
+output/
+*.tsbuildinfo
 apps/desktop/dist/
 apps/web/.output/
 apps/web/.nitro/
@@ -40,11 +42,7 @@ apps/desktop/playwright-report/
 
 # Logs
 *.log
-_bmad-output/*
-!_bmad-output/planning-artifacts/
-!_bmad-output/planning-artifacts/**
-!_bmad-output/implementation-artifacts/
-!_bmad-output/implementation-artifacts/**
+_bmad-output/
 .worktrees/
 
 # Local tooling state
@@ -53,7 +51,13 @@ _bmad-output/*
 .superpowers/
 .omo/
 
-.claude/worktrees
+.claude/
+.cursor/
+.opencode/
+
+# Personal BMAD config
+_bmad/config.user.toml
+_bmad/custom/config.user.toml
 
 .DS_Store
 

@@ -1127,5 +1127,4 @@ in the release ticket. Until that is recorded, treat lifecycle as unproven.
 | Cognito scope | `nixus-api/household`, on the `nixus-api` resource server (§1.1) |
 | Invite-email HMAC key | `/nixus-household/invite-email-hmac-key`, `SecureString` (§1.2) |
 | Object bucket | owned by `nixus-sync`; household objects live under `hh/<household-id>/` |
-| Requirements | `_bmad-output/planning-artifacts/prds/prd-household-2026-12-02/prd.md` |
-| Architecture | `_bmad-output/planning-artifacts/architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md` |
+| Project rules | `docs/project-context.md` §13 |

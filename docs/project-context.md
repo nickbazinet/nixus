@@ -195,7 +195,7 @@ The pattern established by `project_images` (`db/projects.rs`, `projects/image.r
 
 ### 13. Household — A Second Dataset Kind, Not A Second App
 
-Household sharing (Epics 36–40; `_bmad-output/planning-artifacts/architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md`) is two people sharing one ledger. It reuses the sync engine, the dataset registry and every money page rather than adding parallel ones. The rules below are what keep it that way.
+Household sharing (Epics 36–40) is two people sharing one ledger. It reuses the sync engine, the dataset registry and every money page rather than adding parallel ones. The rules below are what keep it that way.
 
 - **A household is a `DatasetKind`, not a flag on a profile (HD-1).** `DatasetKind::Household { household_id }` sits next to `Local` and `CloudLinked`; its database is an ordinary dataset directory with the ordinary schema. There is exactly one active dataset, so "personal or household" is answered by which dataset is open — never by a mode bit read from somewhere else. `household-state.json` lives at the **global** root (not in a dataset) and is the offline answer to "is there a household, may this dataset open, is it read-only" (NFR-8)
 - **Only `sync/scope.rs` may name a `SyncScope` variant (HD-2).** `sync/tests_scope_guard.rs` fails the build on any other file under `sync/**` that writes `SyncScope::` (qualified, braced or glob-imported). Resolve a scope difference **inside `scope.rs` into a value** — a prefix root, a credential source, a registry overlay, a roster entry, an owner claim — and let the engine consume the value. A new `if household` branch in the engine is the regression this guard exists to prevent
@@ -210,7 +210,7 @@ Household sharing (Epics 36–40; `_bmad-output/planning-artifacts/architecture/
 
 ### 14. Insights Is A Capability-Gated Destination
 
-Insights (Spending trends, Year summary, Projection, Retirement) requires the billing capability `insights` (Classic and Advance). Spine: `_bmad-output/planning-artifacts/architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`.
+Insights (Spending trends, Year summary, Projection, Retirement) requires the billing capability `insights` (Classic and Advance).
 
 - **The Insights gate reads `insights` only through `useInsightsAccess`** (backed by the pure `insightsAccessOf`). Never compare `tier`, never reuse `holdsPaidPlan`, and only the `upgrade` state may render a Checkout control.
 - **Playwright specs that open `/insights/*` must call `grantInsights()`** (`apps/desktop/tests/support/insights.ts`); otherwise they land on the locked page.

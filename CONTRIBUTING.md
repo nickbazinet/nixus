@@ -387,9 +387,7 @@ pulls in `buildtime_bindgen`, so bindgen and libclang *are* a build dependency �
 - Windows: `%APPDATA%/org.nixusapp.nixus/nixus.db`
 
 Only the Default profile's database sits at the root; every other profile owns
-`datasets/<id>/nixus.db`. On first launch after upgrading from a pre-Nixus build,
-`app_migration` moves the whole app-data root off the old bundle identifier and renames
-each database — see [Legacy data migration](#legacy-data-migration).
+`datasets/<id>/nixus.db`. On first launch after upgrading from a pre-Nixus build
 
 **Configuration**: WAL journal mode and foreign keys enabled on every connection.
 
@@ -432,7 +430,7 @@ The user pool, its hosted domain (`auth.nixusapp.com`), and the public app clien
 
 **Contributors need no AWS credentials** to build or run the desktop app. Sign-in opens the Cognito hosted page in your system browser; tokens are stored in the OS keyring, never in the webview.
 
-See `_bmad-output/planning-artifacts/architecture-login.md` for the full design — it is the **sole** authority on login. The Cognito + DynamoDB + Stripe design in `_bmad-output/planning-artifacts/architecture.md` (April 2026) is **superseded and must not be used as a reference**.
+The Cognito user pool is the sole identity authority for login. Hosted services (`api-account`, `api-bedrock`, `api-billing`, `api-household`) import it by ARN and never create or own it.
 
 ---
 
@@ -448,54 +446,11 @@ nixus/
 │   └── web/                      # @nixus/web — marketing site
 ├── packages/
 │   └── shared/                   # @nixus/shared — shared UI + tokens
-├── docs/                         # Guidelines, project context, roadmap
+├── docs/                         # Guidelines, project context, runbooks
 ├── pnpm-workspace.yaml
 ├── package.json
 └── pnpm-lock.yaml
 ```
-
----
-
-## Legacy data migration
-
-Builds before the Nixus rename shipped under the bundle identifier
-`com.nbazinet.nkbaz-finance` and stored `nkbaz-finance.db` / `nkbaz-finance.log`, with AI
-provider credentials under the `nkbaz-finance` keyring service. `src/app_migration/`
-converts an existing install on first launch, from `lib.rs`'s `.setup()`:
-
-1. **App-data root** — an atomic same-volume rename of the old identifier's directory onto
-   the new one. It runs *before* the new root is created, because a directory already at the
-   new name makes the rename impossible. There is deliberately no recursive-copy fallback: a
-   copy is not atomic, so a partial failure would leave two roots and no way to tell which
-   holds the user's data.
-2. **Databases** — each dataset directory's `nkbaz-finance.db` is renamed to `nixus.db`
-   after `PRAGMA wal_checkpoint(TRUNCATE)` and a clean close. The checkpoint is what makes
-   the rename lossless: committed transactions can live only in the `-wal` sidecar, which is
-   named after the file it belongs to. The walk covers the root (Default) plus each
-   `datasets/<id>/` whose name passes `datasets::is_valid_dataset_id` — a directory the app
-   could never resolve is left untouched rather than migrated.
-3. **Credentials** — `credentials::migrate_legacy_ai_credentials` moves each AI secret to
-   the `nixus` keyring service. Per-entry and convergent in both directions: an absent
-   destination is filled and the legacy entry deleted only after the copy reads back
-   identically, and an already-populated destination wins outright — never overwritten, with
-   the redundant legacy copy discarded so the pair converges and the next launch has nothing
-   to do. A keyring fault never blocks launch; whatever it prevented is retried next time.
-
-Every step is idempotent, so an interrupted run finishes on the next launch and a converged
-install is a true no-op. Collisions are never resolved automatically, and are reported
-distinctly from a no-op so they cannot be mistaken for "nothing to migrate":
-
-- **Root collision** (both app-data roots exist) — neither is merged, copied, deleted or
-  overwritten. The existing root stays live and a warning names the stranded legacy one on
-  every launch until a human resolves it.
-- **Database collision** (both filenames in one dataset directory) — the Nixus database
-  stays live, the legacy file is preserved untouched, and a warning names the directory.
-
-Two Rust tests guard the rename itself:
-`no_source_file_outside_the_allowlist_mentions_the_legacy_identity` fails if a legacy literal
-reappears in any file that is not an allowlisted compatibility constant, and
-`every_constant_carrying_a_legacy_literal_is_declared_as_legacy` fails if one is
-reintroduced as a live constant inside an allowlisted file.
 
 ---
 
@@ -513,6 +468,29 @@ Before opening a PR or committing:
 2. Resolve all TypeScript and Rust **compilation warnings** — see [`docs/guidelines/warnings.md`](docs/guidelines/warnings.md).
 3. Run relevant tests for the area you changed.
 
+### Sign your commits (DCO)
+
+Nixus uses the [Developer Certificate of Origin](https://developercertificate.org) (DCO). By adding a sign-off to a commit you certify that you wrote the change or have the right to submit it, and that you submit it under this project's license ([AGPL-3.0](LICENSE)). You keep the copyright on your contribution.
+
+Add the sign-off with `-s`:
+
+```bash
+git commit -s -m "Fix budget rollover"
+```
+
+This appends a line using your `user.name` and `user.email`:
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+A CI check (`.github/workflows/dco.yml`) fails a pull request if any commit is missing the line. To fix commits you already made:
+
+```bash
+git rebase --signoff origin/master
+git push --force-with-lease
+```
+
 ### Version bumps
 
 When releasing, update these three files together:
@@ -527,4 +505,4 @@ CI reads the version from `tauri.conf.json`.
 
 ## Feedback and beta testing
 
-Product feedback is welcome even if you're not contributing code. See the [README](README.md#help-shape-nixus) for beta testing details, or email [nixuspp@gmail.com](mailto:nixusapp@gmail.com).
+Product feedback is welcome even if you're not contributing code. See the [README](README.md#help-shape-nixus) for beta testing details, or email [nixusapp@gmail.com](mailto:nixusapp@gmail.com).

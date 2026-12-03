@@ -213,7 +213,7 @@ These are **not** created by `nixus-bedrock-api` and must exist before the first
 
 ### 1.1 Cognito resource-server scope (AD-3)
 
-The existing user pool from `architecture-login.md` is the sole identity authority.
+The existing user pool (see "Account sign-in (Cognito)" in CONTRIBUTING.md) is the sole identity authority.
 This stack never imports or owns it.
 
 1. Cognito → your user pool → **App integration → Resource servers**.

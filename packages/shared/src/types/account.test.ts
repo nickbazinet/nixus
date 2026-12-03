@@ -237,7 +237,6 @@ const SKIPPED_DIRS = new Set([
   ".nitro",
   ".tanstack",
   ".vinxi",
-  "_bmad-output",
   "test-results",
   "playwright-report",
 ]);

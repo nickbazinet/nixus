@@ -1,0 +1,52 @@
+# Developer Certificate of Origin check (see CONTRIBUTING.md, "Sign your commits").
+#
+# Every non-merge commit in a pull request must carry a `Signed-off-by:` line,
+# which `git commit -s` adds. No secrets, no `pull_request_target`: it only reads
+# commit messages, so it is safe to run on code from a fork.
+
+name: DCO
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dco-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    name: Signed-off-by on every commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check sign-off
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for sha in $(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}"); do
+            author="$(git log -1 --format='%an' "$sha")"
+            # Bot commits (for example dependency updates) cannot sign off.
+            case "$author" in
+              *"[bot]") continue ;;
+            esac
+            if ! git log -1 --format='%B' "$sha" \
+              | grep -Eq '^Signed-off-by: .+ <[^<>]+@[^<>]+>[[:space:]]*$'; then
+              echo "::error::Commit ${sha:0:12} is missing a Signed-off-by line"
+              missing=$((missing + 1))
+            fi
+          done
+          if [ "$missing" -gt 0 ]; then
+            echo "$missing commit(s) are not signed off." >&2
+            echo "Fix with: git rebase --signoff origin/master && git push --force-with-lease" >&2
+            exit 1
+          fi
+          echo "All commits are signed off."

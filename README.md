@@ -96,7 +96,13 @@ Nixus doesn't connect to your bank, and it's a tracking tool, not tax, legal, or
 
 ## Contributing
 
-Contributions and bug reports are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, tests, and architecture; implementation rules live in [docs/project-context.md](docs/project-context.md).
+Contributions and bug reports are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, tests, and architecture; implementation rules live in [docs/project-context.md](docs/project-context.md). Commits must be signed off under the [DCO](CONTRIBUTING.md#sign-your-commits-dco) (`git commit -s`).
+
+## License
+
+Nixus is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). If you run a modified version of Nixus as a network service, the AGPL requires you to offer its users the corresponding source code.
+
+The Nixus name and logo are not covered by this license. Forks must use a different name and branding and must not present themselves as the official Nixus app.
 
 ## Feedback
 
