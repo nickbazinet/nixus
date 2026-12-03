@@ -504,6 +504,15 @@ listens on it**: the matrix reads the authorization code out of the 302's
 exists — it would mean this gate's tokens were shaped by a Lambda rather than by
 the pool every real user signs in through.
 
+The matrix's **personal** half — "the identity-pool role cannot touch `hh/`" —
+signs in through a *second* client, the one `nixus-sync`'s identity pool names in
+its `CognitoIdentityProviders` (the desktop's), read from that stack's
+`AppClientId` parameter. The identity pool refuses an ID token from any client it
+does not name, so this is not a choice: it is also the stronger form of the
+claim, because the credential it denies is the one every signed-in user already
+holds. Nothing has to be added to the identity pool, and `nixus-sync` is
+untouched.
+
 ### The `production` environment secrets
 
 Set as **secrets**, never variables — they are real credentials in the

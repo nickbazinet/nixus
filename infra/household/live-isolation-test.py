@@ -95,6 +95,19 @@ MATRIX_REDIRECT_URI = "http://localhost:52848/matrix-callback"
 # the matrix needs: `openid` is what makes Cognito mint an ID token at all.
 MATRIX_SCOPES = "openid email nixus-api/household"
 
+# The PERSONAL side of the matrix signs in through a DIFFERENT app client, and
+# it has to: `nixus-sync`'s identity pool names exactly one client in its
+# `CognitoIdentityProviders`, so an ID token from any other client is refused
+# before any role is assumed. That client is the desktop's, read from the sync
+# stack's `AppClientId` parameter rather than named here, and its loopback
+# redirect URI is apps/desktop's own `LOOPBACK_REDIRECT_URI` constant.
+#
+# This is not a workaround - it is the stronger form of the claim. "A personal
+# credential cannot reach hh/" is about the credential every signed-in user
+# ALREADY HOLDS, and that is the one vended from this client's ID token.
+PERSONAL_REDIRECT_URI = "http://127.0.0.1:52847/callback"
+PERSONAL_SCOPES = "openid email"
+
 # Every label this matrix signs in. A label with no household is still required:
 # "a non-member is denied" is the claim that cannot be proven by any member. `E`
 # is a REMOVED member of H1 (Story 37.1): without it, "a removed member is
@@ -191,7 +204,13 @@ class Tokens:
     id: str
 
 
-def sign_in(client_id: str, username: str, password: str) -> Tokens:
+def sign_in(
+    client_id: str,
+    username: str,
+    password: str,
+    redirect_uri: str = MATRIX_REDIRECT_URI,
+    scopes: str = MATRIX_SCOPES,
+) -> Tokens:
     """A real sign-in through the hosted UI, for a real SCOPED access token.
 
     See the module docstring for why this cannot be `InitiateAuth`. The three
@@ -208,8 +227,8 @@ def sign_in(client_id: str, username: str, password: str) -> Tokens:
         {
             "response_type": "code",
             "client_id": client_id,
-            "redirect_uri": MATRIX_REDIRECT_URI,
-            "scope": MATRIX_SCOPES,
+            "redirect_uri": redirect_uri,
+            "scope": scopes,
             "state": "isolation-matrix",
         }
     )
@@ -257,7 +276,7 @@ def sign_in(client_id: str, username: str, password: str) -> Tokens:
             "grant_type": "authorization_code",
             "client_id": client_id,
             "code": code[0],
-            "redirect_uri": MATRIX_REDIRECT_URI,
+            "redirect_uri": redirect_uri,
         },
     )
     if status != 200:
@@ -300,8 +319,6 @@ class Principal:
     token: str
     status: int
     body: dict
-    """The ID token of the SAME sign-in, held for the identity-pool claim."""
-    id_token: str = ""
 
     @property
     def refused_code(self) -> str | None:
@@ -383,6 +400,11 @@ def main() -> int:
         for p in sync_stack.get("Parameters", [])
     }
     user_pool_id = sync_parameters.get("UserPoolId", "")
+    # The ONE app client that identity pool trusts, from the same stack that
+    # wired it. An ID token from any other client is refused before any role is
+    # assumed, which is how "no ID token could be vended" used to be the whole
+    # of this claim's result.
+    personal_client_id = sync_parameters.get("AppClientId", "")
     household_outputs = {
         o["OutputKey"]: o["OutputValue"]
         for o in cfn.describe_stacks(StackName=HOUSEHOLD_STACK)["Stacks"][0].get(
@@ -405,9 +427,7 @@ def main() -> int:
             os.environ[f"NIXUS_HOUSEHOLD_TEST_USER_{label}_PASSWORD"],
         )
         status, payload = call_api("/credentials", tokens.access)
-        principals[label] = Principal(
-            label, tokens.access, status, payload, tokens.id
-        )
+        principals[label] = Principal(label, tokens.access, status, payload)
         print(
             f"  {label}: credentials -> {status} "
             f"access={payload.get('access')} prefix={payload.get('prefix')}"
@@ -572,12 +592,15 @@ def main() -> int:
     # identity-pool role, which is what every signed-in user already holds - must
     # not reach household objects at all. The role is `nixus-sync`'s and this
     # story does not touch it; the claim has to hold anyway.
-    identity_s3 = personal_session(identity_pool, user_pool_id, a)
+    identity_s3 = personal_session(
+        identity_pool, user_pool_id, personal_client_id, a
+    )
     if identity_s3 is None:
         record(
             False,
             "the identity-pool role is reachable for the hh/ denial test",
-            "no ID token could be vended (an app client without openid?)",
+            "no credential could be vended (is the sync stack's AppClientId still "
+            "the one the identity pool names?)",
         )
     else:
         for claim, call in (
@@ -625,24 +648,33 @@ def own_sub(principal: Principal) -> str:
     return str(sub)
 
 
-def personal_session(identity_pool: str, user_pool_id: str, principal: Principal):
+def personal_session(
+    identity_pool: str, user_pool_id: str, app_client_id: str, principal: Principal
+):
     """The identity-pool credentials a signed-in user already holds (sync AD-7).
 
-    Returns None when no ID token can be obtained, which is reported as a failed
+    Returns None when no credential can be vended, which is reported as a failed
     claim rather than silently skipped: "the personal role cannot reach hh/" is
     one of the matrix's required proofs.
 
-    The ID token is the one the principal's OWN sign-in already produced, rather
-    than a second sign-in: two sign-ins would be two chances for the hosted-UI
-    flow to be the thing that failed, in a claim that is about IAM.
+    `app_client_id` is the one `nixus-sync`'s identity pool names in its
+    `CognitoIdentityProviders` - the desktop's - read from that stack's own
+    parameters. It is deliberately NOT the matrix's client: the identity pool
+    refuses an ID token from any client it does not name, and the credential
+    this claim is about is the one a REAL signed-in user holds.
     """
-    if not user_pool_id or not principal.id_token:
+    if not user_pool_id or not app_client_id:
         return None
     try:
+        tokens = sign_in(
+            app_client_id,
+            os.environ[f"NIXUS_HOUSEHOLD_TEST_USER_{principal.label}_USERNAME"],
+            os.environ[f"NIXUS_HOUSEHOLD_TEST_USER_{principal.label}_PASSWORD"],
+            PERSONAL_REDIRECT_URI,
+            PERSONAL_SCOPES,
+        )
         cognito = boto3.client("cognito-identity", region_name=REGION)
-        logins = {
-            f"cognito-idp.{REGION}.amazonaws.com/{user_pool_id}": principal.id_token
-        }
+        logins = {f"cognito-idp.{REGION}.amazonaws.com/{user_pool_id}": tokens.id}
         identity_id = cognito.get_id(IdentityPoolId=identity_pool, Logins=logins)[
             "IdentityId"
         ]
@@ -655,7 +687,7 @@ def personal_session(identity_pool: str, user_pool_id: str, principal: Principal
             aws_session_token=vended["SessionToken"],
             region_name=REGION,
         ).client("s3")
-    except (ClientError, KeyError):
+    except (ClientError, KeyError, SystemExit):
         return None
 
 
