@@ -292,6 +292,22 @@ export async function reconverge(args: {
     );
   }
 
+  if (apply) {
+    // A reconverge adds a capability. A catalog that would also TAKE ONE AWAY (a Product edited
+    // wrongly in Stripe) is a different decision, and one a live subscriber pays for.
+    for await (const item of table.scanEntitlements()) {
+      const verdict = classify(item, catalog);
+      if (verdict.kind !== "update") continue;
+      const current = capabilitiesOf(item[ENTITLEMENT_ATTRIBUTE_NAMES.capabilities]);
+      const removed = current.filter((name) => !verdict.update.capabilities.includes(name));
+      if (removed.length > 0) {
+        throw new Error(
+          `refusing to --apply: the published catalog would remove ${removed.join(",")} from ${verdict.update.sub}. Fix the Stripe Product metadata first`,
+        );
+      }
+    }
+  }
+
   for await (const item of table.scanEntitlements()) {
     summary.scanned += 1;
     const verdict = classify(item, catalog);

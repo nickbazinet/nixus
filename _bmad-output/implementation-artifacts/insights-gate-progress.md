@@ -61,3 +61,10 @@ AWS profile `temp`: account 760573627796 (sts OK). gh auth OK. Working tree clea
 - 42.4: datasetSwitch.test.ts pin changed from three to four profile-scoped keys on purpose (the notice key).
 - 42.5/journey: one stateful mock (tests/support/insightsMock.ts) persists plan state and call log in sessionStorage so `page.reload()` models "back from sign-in" and "restart offline".
 - Stripe untouched. AWS: read-only calls plus a dry-run of the reconverge script, profile temp. No deploys from this machine.
+
+## Follow-up run (after the owner's Stripe edit), 2026-12-03 ~11:55
+- Approved the four pending `production` deployments on the owner's instruction (Billing CI 47149537876, Account CI 47144989365, API Bedrock CI 47144989253, Household CI 47144989295): all deployed green; nixus-billing UPDATE_COMPLETE.
+- Catalog check: Advance (monthly, yearly, trial) now OK. **Classic lists only `household_net_worth`** on both Prices: the Classic Product's `nixus_capabilities` in Stripe is wrong (the server drops unknown names, and neither `insights` nor `multi_device_sync` survived, so the value is mistyped or incomplete). Live impact: any new Classic subscription or webhook is granted household only, with no sync.
+- Reconverge dry run: would_update 2, admin_would_update 6; the Classic stripe record would have been recomputed to `household_net_worth` only (sync removed). `--apply` NOT run. The script refused to apply (catalog lacks insights on Classic).
+- Hardened the script: `--apply` also refuses when the catalog would remove a capability the record holds (test added).
+- OWNER ACTION NOW: in Stripe fix the Classic Product `nixus_capabilities` to exactly `household_net_worth,insights,multi_device_sync` (no spaces, underscores as written), wait 5 min for the catalog cache, then run the catalog check and the three reconverge commands in the checklist.

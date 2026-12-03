@@ -256,6 +256,18 @@ describe("--apply", () => {
     expect(dry.would_update + dry.admin_would_update).toBe(0);
   });
 
+  it("refuses to run when the catalog would remove a capability a subscriber holds", async () => {
+    const wrongClassic: CatalogPlanView[] = [
+      { tier: "classic", capabilities: ["household_net_worth", "insights"] },
+      ...PLANS.filter((plan) => plan.tier === "advance"),
+    ];
+    const table = seed();
+    await expect(
+      reconverge({ table, plans: wrongClassic, apply: true, now: NOW }),
+    ).rejects.toThrow(/would remove multi_device_sync/);
+    expect(table.writes).toBe(0);
+  });
+
   it("refuses to run while the published catalog lacks the capability", async () => {
     const stale: CatalogPlanView[] = [
       { tier: "classic", capabilities: ["household_net_worth", "multi_device_sync"] },

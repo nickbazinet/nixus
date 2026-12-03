@@ -279,8 +279,9 @@ name the deployed authority cannot parse.
    `ApiEndpoint`. It must print `OK insights` for all five lookup keys.
 4. **Reconverge existing records** with `apps/api-billing/scripts/reconverge-entitlements.ts`
    (AWS profile `temp`). Dry run first, then `--apply`. `--apply` refuses to run unless the
-   published catalog lists the capability on every plan, so a stripe-sourced record can never
-   be recomputed without it:
+   published catalog lists the capability on every plan, and refuses when the catalog would
+   REMOVE a capability a subscriber holds (a wrongly edited Product), so a stripe-sourced record
+   can never be recomputed without it or lose another:
 
    ```bash
    set -euo pipefail
@@ -310,6 +311,7 @@ name the deployed authority cannot parse.
 | Date | Step | scanned | paid | already_granted | would_update | admin_would_update | updated | admin_updated | skipped_version | skipped_unusable_key |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-03 | dry run, catalog check MISSING (Stripe not yet edited, `--apply` withheld) | 13 | 8 | 2 | 0 | 6 | 0 | 0 | 0 | 0 |
+| 2026-12-03 | dry run after the contract deploy and the Stripe edit: Advance lists `insights`, Classic lists only `household_net_worth` (Classic Product metadata wrong), `--apply` withheld | 13 | 8 | 0 | 2 | 6 | 0 | 0 | 0 | 0 |
 
 ---
 
