@@ -41,8 +41,17 @@ export interface InvokeCall {
 export async function installInsightsMock(page: Page, initial: InsightsMockState): Promise<void> {
   await page.addInitScript((state: InsightsMockState) => {
     const w = window as unknown as Record<string, unknown>;
-    const calls: { cmd: string; args: Record<string, unknown> }[] = [];
-    const store = { state, calls, retirementAge: 50 as number | null };
+    // The plan and the call log survive a reload, so a spec can walk "come back to the app after
+    // signing in" or "restart offline" with `page.reload()` and still read one continuous log.
+    const savedState = sessionStorage.getItem("__NX_STATE__");
+    const savedCalls = sessionStorage.getItem("__NX_CALLS__");
+    const calls: { cmd: string; args: Record<string, unknown> }[] =
+      savedCalls === null ? [] : JSON.parse(savedCalls);
+    const store = {
+      state: savedState === null ? state : (JSON.parse(savedState) as InsightsMockState),
+      calls,
+      retirementAge: 50 as number | null,
+    };
     w.__NX__ = store;
 
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
@@ -53,6 +62,7 @@ export async function installInsightsMock(page: Page, initial: InsightsMockState
       invoke: (cmd: string, args: Record<string, unknown> = {}) => {
         if (cmd.startsWith("plugin:")) return Promise.resolve(null);
         calls.push({ cmd, args });
+        sessionStorage.setItem("__NX_CALLS__", JSON.stringify(calls));
         const current = store.state;
 
         switch (cmd) {
@@ -225,6 +235,7 @@ export async function setInsightsState(
   await page.evaluate((next) => {
     const store = (window as unknown as { __NX__: { state: Record<string, unknown> } }).__NX__;
     store.state = { ...store.state, ...next };
+    sessionStorage.setItem("__NX_STATE__", JSON.stringify(store.state));
   }, patch);
 }
 
