@@ -1,5 +1,5 @@
 import { Car, Cloud, Wallet } from "lucide-react";
-import { NixusLogo } from "@nixus/shared";
+import { BrandMark } from "@/components/shared/BrandMark";
 
 /**
  * The launch screen's decorative second column: one Nixus hub, the two modules that ship today
@@ -55,7 +55,7 @@ export function PickerBrandVisual() {
           </span>
           <span className="col-start-2 h-px w-full bg-line-strong" />
           <span className="col-start-3 flex size-24 items-center justify-center rounded-2xl border border-line-strong bg-card">
-            <NixusLogo className="size-12" />
+            <BrandMark className="size-12" />
           </span>
           <span className="col-start-4 h-px w-full bg-line-strong" />
           <span className="col-start-5 flex size-16 items-center justify-center rounded-2xl border border-line-strong bg-card">
