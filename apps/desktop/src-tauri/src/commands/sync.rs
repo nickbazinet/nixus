@@ -715,7 +715,9 @@ mod tests {
                     // that `recoverable` is the contract's and not a decision at the call site).
                     assert!(!recoverable);
                 }
-                other => panic!("a {status} member must not be able to disable sync, got {other:?}"),
+                other => {
+                    panic!("a {status} member must not be able to disable sync, got {other:?}")
+                }
             }
         }
     }

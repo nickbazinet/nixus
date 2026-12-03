@@ -422,12 +422,8 @@ pub async fn household_recheck_access(app: AppHandle) -> Result<HouseholdStatus,
         return household_status(app).await;
     }
 
-    match crate::sync::household_host::recheck_brokered_access(
-        &app,
-        &known.household_id,
-        &subject,
-    )
-    .await
+    match crate::sync::household_host::recheck_brokered_access(&app, &known.household_id, &subject)
+        .await
     {
         Ok(access) => record_brokered_access(&app, &subject, &known.household_id, access)?,
         Err(label) => info!("the household access level could not be re-checked ({label})"),
