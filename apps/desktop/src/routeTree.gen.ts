@@ -14,6 +14,7 @@ import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as PickerRouteImport } from './routes/picker'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as MaintenanceRouteImport } from './routes/maintenance'
+import { Route as InsightsRouteImport } from './routes/insights'
 import { Route as ImportRouteImport } from './routes/import'
 import { Route as HomeRouteImport } from './routes/home'
 import { Route as ChatRouteImport } from './routes/chat'
@@ -69,6 +70,11 @@ const MaintenanceRoute = MaintenanceRouteImport.update({
   path: '/maintenance',
   getParentRoute: () => rootRouteImport,
 } as any)
+const InsightsRoute = InsightsRouteImport.update({
+  id: '/insights',
+  path: '/insights',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ImportRoute = ImportRouteImport.update({
   id: '/import',
   path: '/import',
@@ -115,9 +121,9 @@ const SettingsIndexRoute = SettingsIndexRouteImport.update({
   getParentRoute: () => SettingsRoute,
 } as any)
 const InsightsIndexRoute = InsightsIndexRouteImport.update({
-  id: '/insights/',
-  path: '/insights/',
-  getParentRoute: () => rootRouteImport,
+  id: '/',
+  path: '/',
+  getParentRoute: () => InsightsRoute,
 } as any)
 const CarIndexRoute = CarIndexRouteImport.update({
   id: '/',
@@ -186,24 +192,24 @@ const SettingsAiProviderRoute = SettingsAiProviderRouteImport.update({
   getParentRoute: () => SettingsRoute,
 } as any)
 const InsightsYearSummaryRoute = InsightsYearSummaryRouteImport.update({
-  id: '/insights/year-summary',
-  path: '/insights/year-summary',
-  getParentRoute: () => rootRouteImport,
+  id: '/year-summary',
+  path: '/year-summary',
+  getParentRoute: () => InsightsRoute,
 } as any)
 const InsightsTrendsRoute = InsightsTrendsRouteImport.update({
-  id: '/insights/trends',
-  path: '/insights/trends',
-  getParentRoute: () => rootRouteImport,
+  id: '/trends',
+  path: '/trends',
+  getParentRoute: () => InsightsRoute,
 } as any)
 const InsightsRetirementRoute = InsightsRetirementRouteImport.update({
-  id: '/insights/retirement',
-  path: '/insights/retirement',
-  getParentRoute: () => rootRouteImport,
+  id: '/retirement',
+  path: '/retirement',
+  getParentRoute: () => InsightsRoute,
 } as any)
 const InsightsProjectionRoute = InsightsProjectionRouteImport.update({
-  id: '/insights/projection',
-  path: '/insights/projection',
-  getParentRoute: () => rootRouteImport,
+  id: '/projection',
+  path: '/projection',
+  getParentRoute: () => InsightsRoute,
 } as any)
 const CarGarageRoute = CarGarageRouteImport.update({
   id: '/garage',
@@ -223,6 +229,7 @@ export interface FileRoutesByFullPath {
   '/chat': typeof ChatRoute
   '/home': typeof HomeRoute
   '/import': typeof ImportRoute
+  '/insights': typeof InsightsRouteWithChildren
   '/maintenance': typeof MaintenanceRoute
   '/onboarding': typeof OnboardingRoute
   '/picker': typeof PickerRoute
@@ -293,6 +300,7 @@ export interface FileRoutesById {
   '/chat': typeof ChatRoute
   '/home': typeof HomeRoute
   '/import': typeof ImportRoute
+  '/insights': typeof InsightsRouteWithChildren
   '/maintenance': typeof MaintenanceRoute
   '/onboarding': typeof OnboardingRoute
   '/picker': typeof PickerRoute
@@ -331,6 +339,7 @@ export interface FileRouteTypes {
     | '/chat'
     | '/home'
     | '/import'
+    | '/insights'
     | '/maintenance'
     | '/onboarding'
     | '/picker'
@@ -400,6 +409,7 @@ export interface FileRouteTypes {
     | '/chat'
     | '/home'
     | '/import'
+    | '/insights'
     | '/maintenance'
     | '/onboarding'
     | '/picker'
@@ -437,15 +447,12 @@ export interface RootRouteChildren {
   ChatRoute: typeof ChatRoute
   HomeRoute: typeof HomeRoute
   ImportRoute: typeof ImportRoute
+  InsightsRoute: typeof InsightsRouteWithChildren
   MaintenanceRoute: typeof MaintenanceRoute
   OnboardingRoute: typeof OnboardingRoute
   PickerRoute: typeof PickerRoute
   ProfileRoute: typeof ProfileRoute
   SettingsRoute: typeof SettingsRouteWithChildren
-  InsightsProjectionRoute: typeof InsightsProjectionRoute
-  InsightsRetirementRoute: typeof InsightsRetirementRoute
-  InsightsTrendsRoute: typeof InsightsTrendsRoute
-  InsightsYearSummaryRoute: typeof InsightsYearSummaryRoute
   SpendingBudgetRoute: typeof SpendingBudgetRoute
   SpendingIncomeRoute: typeof SpendingIncomeRoute
   SpendingRecurringRoute: typeof SpendingRecurringRoute
@@ -455,7 +462,6 @@ export interface RootRouteChildren {
   WealthNetWorthRoute: typeof WealthNetWorthRoute
   WealthProjectsRoute: typeof WealthProjectsRoute
   WealthWhereToPutYourMoneyRoute: typeof WealthWhereToPutYourMoneyRoute
-  InsightsIndexRoute: typeof InsightsIndexRoute
   SpendingIndexRoute: typeof SpendingIndexRoute
   WealthIndexRoute: typeof WealthIndexRoute
 }
@@ -495,6 +501,13 @@ declare module '@tanstack/react-router' {
       path: '/maintenance'
       fullPath: '/maintenance'
       preLoaderRoute: typeof MaintenanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/insights': {
+      id: '/insights'
+      path: '/insights'
+      fullPath: '/insights'
+      preLoaderRoute: typeof InsightsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/import': {
@@ -562,10 +575,10 @@ declare module '@tanstack/react-router' {
     }
     '/insights/': {
       id: '/insights/'
-      path: '/insights'
+      path: '/'
       fullPath: '/insights/'
       preLoaderRoute: typeof InsightsIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof InsightsRoute
     }
     '/car/': {
       id: '/car/'
@@ -660,31 +673,31 @@ declare module '@tanstack/react-router' {
     }
     '/insights/year-summary': {
       id: '/insights/year-summary'
-      path: '/insights/year-summary'
+      path: '/year-summary'
       fullPath: '/insights/year-summary'
       preLoaderRoute: typeof InsightsYearSummaryRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof InsightsRoute
     }
     '/insights/trends': {
       id: '/insights/trends'
-      path: '/insights/trends'
+      path: '/trends'
       fullPath: '/insights/trends'
       preLoaderRoute: typeof InsightsTrendsRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof InsightsRoute
     }
     '/insights/retirement': {
       id: '/insights/retirement'
-      path: '/insights/retirement'
+      path: '/retirement'
       fullPath: '/insights/retirement'
       preLoaderRoute: typeof InsightsRetirementRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof InsightsRoute
     }
     '/insights/projection': {
       id: '/insights/projection'
-      path: '/insights/projection'
+      path: '/projection'
       fullPath: '/insights/projection'
       preLoaderRoute: typeof InsightsProjectionRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof InsightsRoute
     }
     '/car/garage': {
       id: '/car/garage'
@@ -727,6 +740,26 @@ const CarRouteChildren: CarRouteChildren = {
 
 const CarRouteWithChildren = CarRoute._addFileChildren(CarRouteChildren)
 
+interface InsightsRouteChildren {
+  InsightsProjectionRoute: typeof InsightsProjectionRoute
+  InsightsRetirementRoute: typeof InsightsRetirementRoute
+  InsightsTrendsRoute: typeof InsightsTrendsRoute
+  InsightsYearSummaryRoute: typeof InsightsYearSummaryRoute
+  InsightsIndexRoute: typeof InsightsIndexRoute
+}
+
+const InsightsRouteChildren: InsightsRouteChildren = {
+  InsightsProjectionRoute: InsightsProjectionRoute,
+  InsightsRetirementRoute: InsightsRetirementRoute,
+  InsightsTrendsRoute: InsightsTrendsRoute,
+  InsightsYearSummaryRoute: InsightsYearSummaryRoute,
+  InsightsIndexRoute: InsightsIndexRoute,
+}
+
+const InsightsRouteWithChildren = InsightsRoute._addFileChildren(
+  InsightsRouteChildren,
+)
+
 interface SettingsRouteChildren {
   SettingsAiProviderRoute: typeof SettingsAiProviderRoute
   SettingsHouseholdRoute: typeof SettingsHouseholdRoute
@@ -750,15 +783,12 @@ const rootRouteChildren: RootRouteChildren = {
   ChatRoute: ChatRoute,
   HomeRoute: HomeRoute,
   ImportRoute: ImportRoute,
+  InsightsRoute: InsightsRouteWithChildren,
   MaintenanceRoute: MaintenanceRoute,
   OnboardingRoute: OnboardingRoute,
   PickerRoute: PickerRoute,
   ProfileRoute: ProfileRoute,
   SettingsRoute: SettingsRouteWithChildren,
-  InsightsProjectionRoute: InsightsProjectionRoute,
-  InsightsRetirementRoute: InsightsRetirementRoute,
-  InsightsTrendsRoute: InsightsTrendsRoute,
-  InsightsYearSummaryRoute: InsightsYearSummaryRoute,
   SpendingBudgetRoute: SpendingBudgetRoute,
   SpendingIncomeRoute: SpendingIncomeRoute,
   SpendingRecurringRoute: SpendingRecurringRoute,
@@ -768,7 +798,6 @@ const rootRouteChildren: RootRouteChildren = {
   WealthNetWorthRoute: WealthNetWorthRoute,
   WealthProjectsRoute: WealthProjectsRoute,
   WealthWhereToPutYourMoneyRoute: WealthWhereToPutYourMoneyRoute,
-  InsightsIndexRoute: InsightsIndexRoute,
   SpendingIndexRoute: SpendingIndexRoute,
   WealthIndexRoute: WealthIndexRoute,
 }

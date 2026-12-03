@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 type MockWindow = Record<string, unknown>;
 
@@ -325,6 +326,7 @@ test.describe("household switcher", () => {
 
   test("leaves the personal view's own surfaces alone", async ({ page }) => {
     await setupHouseholdMock(page);
+    await grantInsights(page);
     await page.goto("/");
 
     const financeNav = page.getByRole("navigation", { name: "Finance navigation" });

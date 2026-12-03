@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 interface MockOptions {
   aiConfigured?: boolean;
@@ -21,6 +22,7 @@ async function setupSpendingTrendsMock(
   page: Page,
   options: MockOptions = {},
 ) {
+  await grantInsights(page);
   const {
     aiConfigured = true,
     premium = false,

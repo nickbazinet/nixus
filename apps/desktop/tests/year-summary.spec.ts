@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 function makeYearlySummary(overrides: Record<string, unknown> = {}) {
   return {
@@ -35,6 +36,7 @@ function makeYearlySummary(overrides: Record<string, unknown> = {}) {
 }
 
 async function setupYearSummaryMock(page: Page, yearlyOverrides: Record<string, unknown> = {}) {
+  await grantInsights(page);
   const summary2026 = makeYearlySummary(yearlyOverrides);
   const summary2025 = makeYearlySummary({
     year: 2025,

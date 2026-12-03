@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 interface RetirementMockOptions {
   /** `null` leaves age unresolved so the age-required prompt is the expected surface. */
@@ -20,6 +21,7 @@ interface RetirementMockOptions {
  * the same query invalidation the app uses.
  */
 async function setupRetirementMock(page: Page, opts: RetirementMockOptions = {}) {
+  await grantInsights(page);
   await page.addInitScript((options: RetirementMockOptions) => {
     let governmentPensionCents: number | null = null;
     let employerPensionCents: number | null = null;
@@ -252,10 +254,13 @@ test.describe("Retirement projection", () => {
 
     // Government pension arrives prefilled at the CA default, so saving it is the only step needed
     // to move from "suggested" to "applied" — the age 55 column must not budge, the age 80 one must.
+    const pensionInput = page.locator("#retirement-government-pension");
+    // The Insights gate resolves the plan before the page mounts, so the prefill lands later than
+    // it used to: read the "before" figures only once it has.
+    await expect(pensionInput).not.toHaveValue("");
     const beforeAge55 = await nestEggHeaderCells(page).nth(1).innerText();
     const beforeAge80 = await nestEggHeaderCells(page).nth(6).innerText();
 
-    const pensionInput = page.locator("#retirement-government-pension");
     // Click first, then fill: `MoneyInput` rewrites its display on focus (stripping the thousands
     // separators so the number is editable), which would clobber text set in the same tick.
     await pensionInput.click();
@@ -684,6 +689,7 @@ test.describe("Retirement figures in today's dollars", () => {
   }) => {
     await setupRetirementMock(page, { ageOverride: 40 });
     await page.goto("/insights/retirement");
+    await expect(nestEggFigures(page)).toHaveCount(6);
 
     const headerDigits = await nestEggFigures(page).evaluateAll((nodes) =>
       nodes.map((node) => Number((node.textContent ?? "").replace(/\D/g, ""))),
@@ -717,6 +723,7 @@ test.describe("Retirement figures in today's dollars", () => {
   test("keeps a status colour on every cell", async ({ page }) => {
     await setupRetirementMock(page, { ageOverride: 40 });
     await page.goto("/insights/retirement");
+    await expect(page.locator("tbody td:not(:first-child)")).toHaveCount(36);
 
     const classNames = await page
       .locator("tbody td:not(:first-child)")

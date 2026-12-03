@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 const CATEGORIES = [
   { id: 1, name: "Groceries", group_name: "Everyday", target_cents: 55000, spent_cents: 51240, percentage: 93.2 },
@@ -17,6 +18,7 @@ const EXPENSES = Array.from({ length: 9 }, (_v, i) => ({
 }));
 
 async function mock(page: Page) {
+  await grantInsights(page);
   await page.addInitScript((data) => {
     // The event plugin keeps its own internals object; unlisten() reaches into it on cleanup.
     (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {

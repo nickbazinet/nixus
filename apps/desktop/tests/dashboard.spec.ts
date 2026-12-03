@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 // Hero-row position is not a contract; card identity is. Scoping by the card's own label is what
 // keeps these tests honest about which figure they are reading after the row order changed.
@@ -770,6 +771,7 @@ test.describe("Dashboard — Year to Date Card", () => {
 
   test("clicking YTD card navigates to year summary page", async ({ page }) => {
     await setupSeededDashboardMock(page);
+    await grantInsights(page);
     await page.goto("/");
 
     await page.getByTestId("ytd-card").click();

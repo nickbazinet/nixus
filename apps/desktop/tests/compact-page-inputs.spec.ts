@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 type Surface = "budget" | "retirement";
 
 async function setupPage(page: Page, surface: Surface) {
+  await grantInsights(page);
   await page.addInitScript((selectedSurface: Surface) => {
     (
       window as unknown as Record<string, unknown>

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantInsights } from "./support/insights";
 
 /**
  * The retirement heatmap's two ephemeral "what if" controls, on `/insights/retirement`.
@@ -30,6 +31,7 @@ interface MockOptions {
 }
 
 async function setupRetirement(page: Page, options: MockOptions = {}) {
+  await grantInsights(page);
   await page.addInitScript((opts: MockOptions) => {
     if (opts.language !== undefined) {
       window.localStorage.setItem("i18nextLng", opts.language);

@@ -8,9 +8,15 @@ AWS profile `temp`: account 760573627796 (sts OK). gh auth OK. Working tree clea
    - Classic = `household_net_worth,insights,multi_device_sync`
    - Advance = `hosted_ai,household_net_worth,insights,multi_device_sync`
 
+2. (during the run) GitHub `production` environment has required reviewer `nickbazinet`: the billing / account / bedrock / household DEPLOY jobs sit in `waiting` for approval. The agent does NOT approve its own deployments with the owner's credentials. Approve the pending deployments in GitHub (Actions -> run -> Review deployments), newest run per workflow.
+
 ## Stories
 41.1 done ~12 min (see sha in git log: docs(insights): story 41.1)
 41.2 done ~25 min. Also fixed pre-existing D11 failure: household-share-toggle.spec.ts lacked get_billing_entitlement mock (billing.test.ts guard).
 41.3 done ~6 min; 41.4 done ~15 min. Decision: reconverge script reads the CURRENT catalog from public GET /plans (the authority's own deriveProductGrant output; no Stripe key, no re-implemented derivation) and groups by tier; --table and --plans-endpoint explicit; --apply refuses unless every plan lists insights. Extra counters: skipped_other_source, failed.
 42.1 done ~8 min
 42.2 done ~15 min. Decision: Tauri State<DbState> unbuildable in unit tests, so commands are pinned by a source-order guard (each async + first statement is require_insights) plus helper refuse/pass tests via StatedEntitlement; shared helper in commands/insights_gate.rs.
+
+- [41.2] web-ci.yml failed on `tests/e2e/bilingual.spec.ts:134` (announcement bar on FR pricing); the run before my work ("various improvement") failed the same way. Pre-existing, unrelated; web is not deployed by this feature.
+42.3 done ~25 min. Decisions: grantInsights() wraps the spec's own invoke via a __TAURI_INTERNALS__ setter (order-independent) and only overrides entitlement/session/profile; tests/support/ created. 3 retirement.spec tests got explicit readiness waits (gate resolves before the page mounts). Pre-existing failure noted: cloud-profile-disclosure-i18n (profile.avatar.hint) from owner commit 1d93aa9.
+- [42.3] PRE-EXISTING: desktop vitest src/locales/__tests__/cloud-profile-disclosure-i18n.test.ts 'profile.avatar.hint names the Nixus Cloud account in both locales' fails on HEAD (owner commit 1d93aa9 reworded the hint). Not caused by this feature.

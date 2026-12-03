@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { grantInsights } from "./support/insights";
 
 /**
  * The ten-item Finance tab strip collapsed into FOUR destinations, each owning a segmented sub-nav.
@@ -32,6 +33,12 @@ const subNavs = [
     items: ['Spending trends', 'Year summary', 'Projection', 'Retirement'],
   },
 ] as const;
+
+// The Insights destination is gated on the `insights` capability; its sub-nav and headings are
+// only reachable with a plan that grants it.
+test.beforeEach(async ({ page }) => {
+  await grantInsights(page, { standalone: true });
+});
 
 const financeNav = (page: Page) =>
   page.locator('nav[aria-label="Finance navigation"]');
