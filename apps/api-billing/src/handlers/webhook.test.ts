@@ -64,7 +64,7 @@ const ADVANCE = stripeProduct({
   id: "prod_advance",
   metadata: {
     nixus_tier: "advance",
-    nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth",
+    nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth,insights",
     nixus_monthly_request_limit: "1000",
   },
 });
@@ -73,7 +73,7 @@ const CLASSIC = stripeProduct({
   id: "prod_classic",
   metadata: {
     nixus_tier: "classic",
-    nixus_capabilities: "multi_device_sync,household_net_worth",
+    nixus_capabilities: "multi_device_sync,household_net_worth,insights",
   },
 });
 
@@ -495,9 +495,9 @@ describe("convergence re-fetches from Stripe and never trusts the payload", () =
 
 describe("AD-16: the terminal entitlement of each lifecycle event", () => {
   it.each([
-    ["customer.subscription.created", "active", ["hosted_ai", "household_net_worth", "multi_device_sync"]],
-    ["invoice.paid", "active", ["hosted_ai", "household_net_worth", "multi_device_sync"]],
-    ["invoice.payment_failed", "past_due", ["hosted_ai", "household_net_worth", "multi_device_sync"]],
+    ["customer.subscription.created", "active", ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"]],
+    ["invoice.paid", "active", ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"]],
+    ["invoice.payment_failed", "past_due", ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"]],
     ["customer.subscription.updated", "unpaid", []],
     ["customer.subscription.deleted", "canceled", []],
   ])("%s with Stripe reporting %s", async (type, status, capabilities) => {
@@ -518,7 +518,7 @@ describe("AD-16: the terminal entitlement of each lifecycle event", () => {
     seedEvent({ type: "invoice.payment_failed", status: "past_due" });
     await call();
     expect(entitlementOf(SUB_A)).toMatchObject({
-      capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     });
 
     seedEvent({
@@ -763,7 +763,7 @@ describe("AD-2: an admin override out-ranks a converging webhook", () => {
       pk: partitionKey(SUB_A),
       sk: "ENTITLEMENT",
       tier: "advance",
-      capabilities: ["hosted_ai", "multi_device_sync", "household_net_worth"],
+      capabilities: ["hosted_ai", "multi_device_sync", "household_net_worth", "insights"],
       status: "none",
       current_period_end: null,
       monthly_request_limit: 1000,
@@ -791,7 +791,7 @@ describe("AD-2: an admin override out-ranks a converging webhook", () => {
     expect(stored).toMatchObject({
       source: "admin",
       tier: "advance",
-      capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
       status: "none",
       admin_reason: "support_grant_ticket_4821",
       admin_actor: SUB_B,
@@ -828,7 +828,7 @@ describe("AD-2: an admin override out-ranks a converging webhook", () => {
       source: "stripe",
       tier: "classic",
       status: "active",
-      capabilities: ["household_net_worth", "multi_device_sync"],
+      capabilities: ["household_net_worth", "insights", "multi_device_sync"],
       admin_expires_at: null,
       admin_reason: null,
       admin_actor: null,
@@ -881,7 +881,7 @@ describe("HD-9: a committed entitlement change is announced", () => {
         source: "nixus.billing",
         detail_type: "entitlement.changed",
         sub: SUB_A,
-        capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+        capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
         version: 1,
       },
     ]);

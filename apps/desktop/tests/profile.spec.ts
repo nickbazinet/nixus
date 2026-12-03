@@ -868,7 +868,7 @@ test.describe("account menu plan tier", () => {
   const ADVANCE_PLAN = {
     established: true,
     tier: "advance",
-    capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+    capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
   };
 
   async function openAccountMenu(page: Page) {
@@ -911,7 +911,7 @@ test.describe("account menu plan tier", () => {
   // product, and a plan demands nothing of the user.
   for (const [tier, name, variant, capabilities] of [
     ["free", "Free", "neutral", []],
-    ["classic", "Classic", "brand", ["household_net_worth", "multi_device_sync"]],
+    ["classic", "Classic", "brand", ["household_net_worth", "insights", "multi_device_sync"]],
     ["advance", "Advance", "advance", ADVANCE_PLAN.capabilities],
   ] as const) {
     test(`a ${tier} account is named ${name} and coloured ${variant}`, async ({ page }) => {
@@ -1278,7 +1278,7 @@ test.describe("account menu plan management", () => {
       billingEntitlement: {
         established: true,
         tier: "classic",
-        capabilities: ["household_net_worth", "multi_device_sync"],
+        capabilities: ["household_net_worth", "insights", "multi_device_sync"],
       },
     });
     await openAccountMenu(page);
@@ -1295,7 +1295,7 @@ test.describe("account menu plan management", () => {
       billingEntitlement: {
         established: true,
         tier: "advance",
-        capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+        capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
       },
     });
     await openAccountMenu(page);

@@ -203,6 +203,7 @@ describe("validateAdminOverrideRequest", () => {
           "hosted_ai",
           "multi_device_sync",
           "household_net_worth",
+          "insights",
         ],
       }).capabilities,
     ).toEqual([...BILLING_CAPABILITIES]);

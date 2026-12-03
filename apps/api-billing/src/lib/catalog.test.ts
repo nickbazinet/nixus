@@ -269,13 +269,13 @@ describe("the metadata contract (AD-6)", () => {
 describe("the public catalog", () => {
   const CLASSIC = classicProduct({
     nixus_tier: "classic",
-    nixus_capabilities: "multi_device_sync,household_net_worth",
+    nixus_capabilities: "multi_device_sync,household_net_worth,insights",
   });
   const ADVANCE = stripeProduct({
     id: "prod_advance",
     metadata: {
       nixus_tier: "advance",
-      nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth",
+      nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth,insights",
       nixus_monthly_request_limit: "1000",
     },
   });
@@ -422,7 +422,7 @@ describe("a Price sold with a free trial", () => {
     id: "prod_advance",
     metadata: {
       nixus_tier: "advance",
-      nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth",
+      nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth,insights",
       nixus_monthly_request_limit: "1000",
     },
   });
@@ -469,6 +469,7 @@ describe("a Price sold with a free trial", () => {
     expect(trial.entry.capabilities).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
     expect(metrics.names).toEqual([]);

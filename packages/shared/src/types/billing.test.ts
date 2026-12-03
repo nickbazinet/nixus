@@ -669,6 +669,7 @@ describe("billing contract: closed unions", () => {
     expect(capabilities).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
   });
@@ -774,8 +775,8 @@ const CAPABILITY_CASES: readonly {
   { name: "an empty array", input: [], expected: [] },
   {
     name: "every known name in reverse order",
-    input: ["multi_device_sync", "household_net_worth", "hosted_ai"],
-    expected: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+    input: ["multi_device_sync", "insights", "household_net_worth", "hosted_ai"],
+    expected: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
   },
   {
     name: "non-string entries",
@@ -916,6 +917,7 @@ describe("billing contract: shape checks", () => {
 describe("billing contract: capability gating", () => {
   const classic: readonly BillingCapability[] = [
     "household_net_worth",
+    "insights",
     "multi_device_sync",
   ];
 
@@ -932,7 +934,7 @@ describe("billing contract: capability gating", () => {
   });
 
   it("gates on capabilities alone, never on tier or status", () => {
-    // The admin override fixture grants three capabilities while `status` is `none`, and the free
+    // The admin override fixture grants four capabilities while `status` is `none`, and the free
     // fixture grants none while being a perfectly ordinary signed-in account: a gate that read
     // either `status` or the opaque `tier` would answer wrongly on both.
     const override = FIXTURES.admin_override_response;
@@ -1034,15 +1036,17 @@ describe("billing contract: plan catalog fixture", () => {
     expect(advance.trial_period_days).toBeNull();
   });
 
-  it("grants Classic its two capabilities and Advance all three", () => {
+  it("grants Classic its three capabilities and Advance all four", () => {
     const [classic, advance] = catalog.plans;
     expect(classic.capabilities).toEqual([
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
     expect(advance.capabilities).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
     // Only the hosted-AI plan carries a request quota.
@@ -1067,6 +1071,7 @@ describe("billing contract: entitlement fixtures", () => {
     expect(paid.capabilities).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
     expect(paid.monthly_request_limit).toBe(1000);

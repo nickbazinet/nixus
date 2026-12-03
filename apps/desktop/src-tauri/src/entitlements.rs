@@ -66,24 +66,32 @@ impl Serialize for Capability {
 
 /// Hosted AI through Nixus infrastructure.
 pub const HOSTED_AI: Capability = Capability("hosted_ai");
-/// Household net worth. Granted today with no consumer yet, which the contract permits.
+/// Household net worth: sharing a household ledger (Epics 36-40).
 pub const HOUSEHOLD_NET_WORTH: Capability = Capability("household_net_worth");
+/// The Insights destination: Spending trends, Year summary, Projection and Retirement. Granted
+/// by Classic and every higher tier.
+pub const INSIGHTS: Capability = Capability("insights");
 /// Multi-device sync (SPEC CAP-1, sync AD-14).
 pub const MULTI_DEVICE_SYNC: Capability = Capability("multi_device_sync");
 
-pub const CAPABILITY_COUNT: usize = 3;
+pub const CAPABILITY_COUNT: usize = 4;
 
 /// The closed union, mirroring `BILLING_CAPABILITIES`. Sorted, and pinned sorted by a test so
 /// two representations of the same grant cannot differ by ordering.
 pub const CAPABILITIES: [Capability; CAPABILITY_COUNT] =
-    [HOSTED_AI, HOUSEHOLD_NET_WORTH, MULTI_DEVICE_SYNC];
+    [HOSTED_AI, HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC];
 
 /// The statement's format marker. Not a JWT on purpose: there is no negotiable algorithm, so
 /// there is no algorithm-confusion surface and no JOSE stack to carry (AD-9).
 pub const ENTITLEMENT_STATEMENT_PREFIX: &str = "NXS1";
 
-/// The offline window. 24 hours, because every paid capability needs the network anyway, so a
+/// The offline window. 24 hours, because most paid capabilities need the network anyway, so a
 /// cancellation cannot be outlived by more than one window.
+///
+/// `insights` is the first capability that runs entirely on the device, and it deliberately
+/// shares this single window rather than getting its own (Insights IG-9, decision D-2): a paying
+/// user whose statement is older than 24 hours with no network is `unverified` (retry, never an
+/// upsell), not locked out for good.
 ///
 /// Not read by the desktop: `exp` is set by the authority and the statement carries it, so a
 /// second derivation here could only disagree with the one that was signed. It exists to be
@@ -638,7 +646,7 @@ mod tests {
         EntitlementStatementClaims {
             sub: SUBJECT.to_string(),
             tier: "advance".to_string(),
-            capabilities: vec![HOSTED_AI, HOUSEHOLD_NET_WORTH, MULTI_DEVICE_SYNC],
+            capabilities: vec![HOSTED_AI, HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC],
             monthly_request_limit: Some(500),
             iat: NOW - 60,
             exp: NOW - 60 + ENTITLEMENT_STATEMENT_TTL_SECONDS,
@@ -985,6 +993,7 @@ mod tests {
     fn the_capability_names_are_the_ones_the_spec_pins() {
         assert_eq!(HOSTED_AI.name(), "hosted_ai");
         assert_eq!(HOUSEHOLD_NET_WORTH.name(), "household_net_worth");
+        assert_eq!(INSIGHTS.name(), "insights");
         assert_eq!(MULTI_DEVICE_SYNC.name(), "multi_device_sync");
     }
 
@@ -1376,8 +1385,10 @@ mod tests {
     /// path the rest of the suite relies on is exercised too.
     #[tokio::test]
     async fn the_surface_read_carries_the_tier_the_gate_drops() {
-        let stated =
-            StatedEntitlement::verified(&[MULTI_DEVICE_SYNC, HOUSEHOLD_NET_WORTH], Some("classic"));
+        let stated = StatedEntitlement::verified(
+            &[MULTI_DEVICE_SYNC, HOUSEHOLD_NET_WORTH, INSIGHTS],
+            Some("classic"),
+        );
 
         let surface = surface_entitlement().await;
 
@@ -1385,12 +1396,16 @@ mod tests {
         assert_eq!(surface.tier.as_deref(), Some("classic"));
         assert_eq!(
             surface.capability_names(),
-            vec!["household_net_worth", "multi_device_sync"],
+            vec!["household_net_worth", "insights", "multi_device_sync"],
             "declared-union order, which is sorted"
         );
         assert_eq!(
             account_capabilities().await,
-            AccountCapabilities::from_capabilities(&[MULTI_DEVICE_SYNC, HOUSEHOLD_NET_WORTH]),
+            AccountCapabilities::from_capabilities(&[
+                MULTI_DEVICE_SYNC,
+                HOUSEHOLD_NET_WORTH,
+                INSIGHTS
+            ]),
             "the gate reads the same grant from the same source"
         );
 

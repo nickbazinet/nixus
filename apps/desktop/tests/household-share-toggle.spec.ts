@@ -65,6 +65,8 @@ async function setup(page: Page) {
             return Promise.resolve(roster);
           case "household_sent_invites":
             return Promise.resolve([]);
+          case "get_billing_entitlement":
+            return Promise.resolve({ established: false, tier: null, capabilities: [] });
           case "check_picker_gate":
             return Promise.resolve({ needs_picker: false });
           case "check_onboarding_status":

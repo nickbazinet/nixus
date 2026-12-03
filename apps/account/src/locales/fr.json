@@ -90,6 +90,7 @@
   "billing.tier.unknown": "Forfait Nixus Cloud",
   "billing.capability.hosted_ai": "Fonctions d'IA exécutées par Nixus",
   "billing.capability.household_net_worth": "Valeur nette du ménage",
+  "billing.capability.insights": "Tendances de dépenses, projections et planification de la retraite",
   "billing.capability.multi_device_sync": "Synchronisation entre vos ordinateurs",
   "billing.status.none": "Aucun forfait payant",
   "billing.status.active": "Actif",

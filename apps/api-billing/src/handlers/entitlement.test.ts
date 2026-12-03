@@ -49,7 +49,7 @@ function seedEntitlement(overrides: Record<string, unknown> = {}): void {
     pk: partitionKey(SUB_A),
     sk: "ENTITLEMENT",
     tier: "advance",
-    capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+    capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     status: "active",
     current_period_end: NOW_SECONDS + 30 * 86_400,
     monthly_request_limit: 1000,
@@ -272,7 +272,7 @@ describe("a stored statement is returned verbatim", () => {
 
     expect(response).toMatchObject({
       tier: "advance",
-      capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
       status: "active",
       monthly_request_limit: 1000,
       source: "stripe",
@@ -355,6 +355,7 @@ describe("the refresh threshold", () => {
     expect(stored.capabilities).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
     // Not a state advance, so the version is NOT bumped: bumping it would

@@ -220,6 +220,7 @@ describe("the derived ENTITLEMENT item", () => {
     expect(item[ENTITLEMENT_ATTRIBUTES.capabilities]).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
     expect(ADVANCE_CAPABILITIES).toContain("hosted_ai");
@@ -281,6 +282,7 @@ describe("the derived ENTITLEMENT item", () => {
     expect(record.capabilities).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
     expect(record.source).toBe("admin");

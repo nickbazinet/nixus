@@ -36,7 +36,7 @@ beforeEach(() => {
         id: "prod_classic",
         metadata: {
           nixus_tier: "classic",
-          nixus_capabilities: "multi_device_sync,household_net_worth",
+          nixus_capabilities: "multi_device_sync,household_net_worth,insights",
         },
       }),
     }),
@@ -48,7 +48,7 @@ beforeEach(() => {
         id: "prod_advance",
         metadata: {
           nixus_tier: "advance",
-          nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth",
+          nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth,insights",
           nixus_monthly_request_limit: "1000",
         },
       }),
@@ -74,7 +74,7 @@ describe("the public catalog response", () => {
           currency: "CAD",
           interval: "month",
           display_order: 1,
-          capabilities: ["household_net_worth", "multi_device_sync"],
+          capabilities: ["household_net_worth", "insights", "multi_device_sync"],
           monthly_request_limit: null,
           trial_period_days: null,
         },
@@ -88,6 +88,7 @@ describe("the public catalog response", () => {
           capabilities: [
             "hosted_ai",
             "household_net_worth",
+            "insights",
             "multi_device_sync",
           ],
           monthly_request_limit: 1000,

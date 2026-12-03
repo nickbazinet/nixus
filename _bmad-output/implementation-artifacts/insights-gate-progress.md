@@ -10,3 +10,4 @@ AWS profile `temp`: account 760573627796 (sts OK). gh auth OK. Working tree clea
 
 ## Stories
 41.1 done ~12 min (see sha in git log: docs(insights): story 41.1)
+41.2 done ~25 min. Also fixed pre-existing D11 failure: household-share-toggle.spec.ts lacked get_billing_entitlement mock (billing.test.ts guard).

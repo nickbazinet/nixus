@@ -192,6 +192,7 @@ test.describe("the billing page", () => {
     await expect(page.getByTestId("billing-period-end")).toHaveText("December 1, 2026");
     await expect(page.getByTestId("billing-capability-hosted_ai")).toBeVisible();
     await expect(page.getByTestId("billing-capability-multi_device_sync")).toBeVisible();
+    await expect(page.getByTestId("billing-capability-insights")).toBeVisible();
     await expect(page.getByTestId("billing-request-limit")).toContainText("1000");
     await expect(page.getByTestId("billing-portal")).toBeVisible();
   });
@@ -820,6 +821,7 @@ test.describe("one account cannot reach another", () => {
     // Classic does not grant hosted AI, and this session must not see it.
     await expect(second.getByTestId("billing-capability-hosted_ai")).toHaveCount(0);
     await expect(second.getByTestId("billing-capability-multi_device_sync")).toBeVisible();
+    await expect(second.getByTestId("billing-capability-insights")).toBeVisible();
 
     // The first session's page is unchanged by the second's existence.
     await first.reload();

@@ -179,6 +179,7 @@ describe("the statement format is exactly what the contract declares", () => {
         "hosted_ai",
         "multi_device_sync",
         "household_net_worth",
+        "insights",
       ],
       monthlyRequestLimit: null,
       currentPeriodEnd: null,
@@ -188,6 +189,7 @@ describe("the statement format is exactly what the contract declares", () => {
     expect(claims.capabilities).toEqual([
       "hosted_ai",
       "household_net_worth",
+      "insights",
       "multi_device_sync",
     ]);
   });

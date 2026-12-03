@@ -483,13 +483,21 @@ mod tests {
     fn advance_statement() -> String {
         statement_for(
             SUBJECT_A,
-            &["hosted_ai", "household_net_worth", "multi_device_sync"],
+            &[
+                "hosted_ai",
+                "household_net_worth",
+                "insights",
+                "multi_device_sync",
+            ],
         )
     }
 
-    /// Classic: sync and household net worth, and deliberately NOT hosted AI.
+    /// Classic: sync, household net worth and Insights, and deliberately NOT hosted AI.
     fn classic_statement() -> String {
-        statement_for(SUBJECT_A, &["household_net_worth", "multi_device_sync"])
+        statement_for(
+            SUBJECT_A,
+            &["household_net_worth", "insights", "multi_device_sync"],
+        )
     }
 
     fn store_trusted(dir: &Path, sub: &str, statement: &str) -> CachedEntitlement {

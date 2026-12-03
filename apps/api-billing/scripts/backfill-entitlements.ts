@@ -134,7 +134,7 @@ export const UUID_PATTERN =
  * of the closed compile-time union (AD-1, AD-6).
  */
 export const ADVANCE_CAPABILITIES: readonly BillingCapability[] =
-  toBillingCapabilities(["hosted_ai", "household_net_worth", "multi_device_sync"]);
+  toBillingCapabilities(["hosted_ai", "household_net_worth", "insights", "multi_device_sync"]);
 
 /** Opaque display label. Never compared in a gate anywhere (AD-1). */
 export const ADVANCE_TIER = "advance";

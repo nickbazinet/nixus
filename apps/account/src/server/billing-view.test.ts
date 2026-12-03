@@ -57,7 +57,7 @@ describe("toEntitlementView", () => {
       tier: "advance",
       status: "active",
       currentPeriodEnd: 1796083200,
-      capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
       monthlyRequestLimit: 1000,
       source: "stripe",
       stripeState: {

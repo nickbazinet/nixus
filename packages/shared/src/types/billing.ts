@@ -23,12 +23,14 @@
  * tests a member of this union is exhaustive, where a lookup against a runtime list could silently
  * miss. Adding a member is a deliberate release on both the TS and the Rust side (billing AD-1).
  *
- * A capability may be granted before any code consumes it — `household_net_worth` is granted by
- * Classic today and has no consumer yet, which this contract explicitly permits.
+ * A capability may be granted before any code consumes it, which this contract explicitly
+ * permits. Every member has a consumer today: `insights` gates the Insights destination on the
+ * desktop (Classic and above).
  */
 export const BILLING_CAPABILITIES = [
   "hosted_ai",
   "household_net_worth",
+  "insights",
   "multi_device_sync",
 ] as const;
 export type BillingCapability = (typeof BILLING_CAPABILITIES)[number];

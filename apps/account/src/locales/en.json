@@ -90,6 +90,7 @@
   "billing.tier.unknown": "Nixus Cloud plan",
   "billing.capability.hosted_ai": "AI features run by Nixus",
   "billing.capability.household_net_worth": "Household net worth",
+  "billing.capability.insights": "Spending trends, forecasts and retirement planning",
   "billing.capability.multi_device_sync": "Sync across your computers",
   "billing.status.none": "No paid plan",
   "billing.status.active": "Active",

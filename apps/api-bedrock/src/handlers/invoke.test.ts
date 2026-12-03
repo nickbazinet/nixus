@@ -139,7 +139,7 @@ function advanceEntitlement(
     pk: `USER#${SUB}`,
     sk: "ENTITLEMENT",
     tier: "advance",
-    capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+    capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     status: "none",
     monthly_request_limit: 100,
     source: "admin",
@@ -360,7 +360,7 @@ describe("the entitlement authority is what grants hosted AI", () => {
       globalCharged: 0,
       entitlement: advanceEntitlement({
         tier: "classic",
-        capabilities: ["household_net_worth", "multi_device_sync"],
+        capabilities: ["household_net_worth", "insights", "multi_device_sync"],
       }),
     });
 
@@ -381,7 +381,7 @@ describe("the entitlement authority is what grants hosted AI", () => {
   it("says nothing a paying subscriber would read as 'you are not premium'", async () => {
     queueEligible({
       entitlement: advanceEntitlement({
-        capabilities: ["household_net_worth", "multi_device_sync"],
+        capabilities: ["household_net_worth", "insights", "multi_device_sync"],
       }),
     });
 

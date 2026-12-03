@@ -645,7 +645,7 @@ mod tests {
 
     use crate::entitlements::{
         AccountCapabilities, EntitlementAnswer, StatedEntitlement, HOSTED_AI, HOUSEHOLD_NET_WORTH,
-        MULTI_DEVICE_SYNC,
+        INSIGHTS, MULTI_DEVICE_SYNC,
     };
 
     fn verified(
@@ -736,7 +736,7 @@ mod tests {
     #[test]
     fn a_verified_grant_is_established_and_carries_its_sorted_names_and_tier() {
         let view = BillingEntitlementView::of(&verified(
-            &[MULTI_DEVICE_SYNC, HOSTED_AI, HOUSEHOLD_NET_WORTH],
+            &[MULTI_DEVICE_SYNC, HOSTED_AI, HOUSEHOLD_NET_WORTH, INSIGHTS],
             "advance",
         ));
 
@@ -744,7 +744,12 @@ mod tests {
         assert_eq!(view.tier.as_deref(), Some("advance"));
         assert_eq!(
             view.capabilities,
-            vec!["hosted_ai", "household_net_worth", "multi_device_sync"]
+            vec![
+                "hosted_ai",
+                "household_net_worth",
+                "insights",
+                "multi_device_sync"
+            ]
         );
 
         let mut sorted = view.capabilities.clone();
@@ -758,14 +763,14 @@ mod tests {
     #[test]
     fn a_classic_shaped_grant_yields_a_non_empty_capability_list_without_hosted_ai() {
         let view = BillingEntitlementView::of(&verified(
-            &[HOUSEHOLD_NET_WORTH, MULTI_DEVICE_SYNC],
+            &[HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC],
             "classic",
         ));
 
         assert!(view.established);
         assert_eq!(
             view.capabilities,
-            vec!["household_net_worth", "multi_device_sync"]
+            vec!["household_net_worth", "insights", "multi_device_sync"]
         );
         assert!(!view.capabilities.is_empty(), "this account has a plan");
         assert!(!view.capabilities.contains(&"hosted_ai".to_string()));

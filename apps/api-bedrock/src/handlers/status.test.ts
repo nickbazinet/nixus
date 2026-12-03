@@ -39,7 +39,7 @@ function advanceEntitlement(
     pk: `USER#${SUB}`,
     sk: "ENTITLEMENT",
     tier: "advance",
-    capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+    capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     status: "none",
     monthly_request_limit: 1000,
     source: "admin",
@@ -112,7 +112,7 @@ describe("a status read never becomes an enforcement gate", () => {
       { enabled: true, monthly_request_limit: 1000 },
       advanceEntitlement({
         tier: "classic",
-        capabilities: ["household_net_worth", "multi_device_sync"],
+        capabilities: ["household_net_worth", "insights", "multi_device_sync"],
       })
     );
 

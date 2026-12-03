@@ -638,7 +638,7 @@ mod tests {
     fn entitlement_body(statement: &str) -> String {
         serde_json::json!({
             "tier": "advance",
-            "capabilities": ["hosted_ai", "household_net_worth", "multi_device_sync"],
+            "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
             "status": "active",
             "current_period_end": 1_800_086_400_i64,
             "monthly_request_limit": 500,

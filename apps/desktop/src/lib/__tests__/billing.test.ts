@@ -167,7 +167,7 @@ describe("the capability gates", () => {
    * Classic grants `multi_device_sync` and `household_net_worth` and no hosted AI. */
   it("treats any single capability as a paid plan", () => {
     expect(holdsPaidPlan(verified(["multi_device_sync"]))).toBe(true);
-    expect(holdsPaidPlan(verified(["household_net_worth", "multi_device_sync"]))).toBe(true);
+    expect(holdsPaidPlan(verified(["household_net_worth", "insights", "multi_device_sync"]))).toBe(true);
     expect(holdsPaidPlan(verified(["hosted_ai"]))).toBe(true);
   });
 
