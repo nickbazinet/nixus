@@ -20,6 +20,8 @@ import { ProjectContributionForm } from "@/components/projects/ProjectContributi
 import { ProjectDetail } from "@/components/projects/ProjectDetail";
 import { ProjectRowMenu } from "@/components/projects/ProjectRowMenu";
 import { ProjectRowThumbnail } from "@/components/projects/ProjectRowThumbnail";
+import { HouseholdProjectRows } from "@/components/household/HouseholdProjectRows";
+import { useInHouseholdView } from "@/hooks/useHousehold";
 import { useProjectPace } from "@/hooks/useProjects";
 import { useFormatCurrency } from "@/hooks/useFormatCurrency";
 import {
@@ -131,6 +133,7 @@ export function ProjectRow({
 }: ProjectRowProps) {
   const { t, i18n } = useTranslation();
   const formatCurrency = useFormatCurrency();
+  const { inHousehold } = useInHouseholdView();
   const maskProps = useMaskProps();
   const { hidden } = useValuesHidden();
   const [expanded, setExpanded] = useState(false);
@@ -294,6 +297,10 @@ export function ProjectRow({
             </dd>
           </div>
         )}
+        {/* Household view only (FR-11): the shared card says which joint account holds the money
+            and which member added to it last. Mounted conditionally so a personal ledger starts
+            none of the queries behind it. */}
+        {inHousehold && <HouseholdProjectRows projectId={project.id} />}
       </dl>
 
       <div className="mt-2 flex items-center justify-between gap-2 px-card-pad">

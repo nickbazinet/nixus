@@ -37,6 +37,11 @@ const ATTRIBUTED_TABLES: &[&str] = &[
     "recurring_expense_templates",
     "recurring_income_templates",
     "recurring_transfer_templates",
+    // Story 40.2 / FR-11: the "Last added <Name> · $X · <date>" row of a shared savings project.
+    // The CONTRIBUTION is the row a member writes — a project card's own fields say what the goal
+    // is, not who put money toward it — so the cue is drawn from this table and never from
+    // `projects`.
+    "project_contributions",
 ];
 
 /// Every row of `table` the open dataset can attribute to a member, newest field state first.
@@ -243,6 +248,37 @@ mod tests {
             assert!(
                 !ATTRIBUTED_TABLES.contains(&private),
                 "{private} must not be reachable through a display cue"
+            );
+        }
+    }
+
+    /// Story 40.2 (FR-11), third acceptance criterion: both members reorder the shared projects at
+    /// the same time and the later change wins with NO dialog.
+    ///
+    /// There is nothing to implement for it and that is the claim being pinned: `priority` is an
+    /// `Lww` column of a `Synced` table in household scope, so two concurrent reorders merge field
+    /// by field on `(hlc, install)` like any other edit — the engine has no path that parks a
+    /// message about them (`sync_pending`/`sync_quarantine` are for rows it cannot apply, and a
+    /// `Lww` integer is always applicable). A `Manual`/`Immutable` classification, or the table
+    /// turning `LocalOnly` in the household overlay, is what WOULD require asking the member.
+    #[test]
+    fn a_concurrent_priority_reorder_merges_field_level_lww_with_nothing_to_ask() {
+        use crate::sync::registry::{MergeKind, TableClass};
+        use crate::sync::scope::ScopedRegistry;
+
+        for scope in [ScopedRegistry::PERSONAL, ScopedRegistry::HOUSEHOLD] {
+            let projects = scope
+                .table("projects")
+                .expect("projects is a classified table in every scope");
+            assert_eq!(
+                projects.class,
+                TableClass::Synced,
+                "a shared savings project has to reach the other member"
+            );
+            assert_eq!(
+                scope.merge_kind("projects", "priority"),
+                Some(MergeKind::Lww),
+                "priority ordering merges last-write-wins per field, so a concurrent reorder needs no dialog"
             );
         }
     }

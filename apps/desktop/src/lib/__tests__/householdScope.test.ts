@@ -51,7 +51,15 @@ describe("household route scope (FR-12)", () => {
     expect(isHouseholdHiddenRoute(pathname)).toBe(true);
   });
 
-  it.each(["/", "/spending/budget", "/wealth/accounts", "/wealth/net-worth", "/settings"])(
+  it.each([
+    "/",
+    "/spending/budget",
+    "/wealth/accounts",
+    // FR-11: shared savings projects are a household surface, so the scope may not hide them.
+    "/wealth/projects",
+    "/wealth/net-worth",
+    "/settings",
+  ])(
     "leaves %s reachable",
     (pathname) => {
       expect(isHouseholdHiddenRoute(pathname)).toBe(false);

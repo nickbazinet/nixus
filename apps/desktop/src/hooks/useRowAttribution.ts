@@ -18,6 +18,8 @@ export const ATTRIBUTED_TABLES = {
   recurringExpenses: "recurring_expense_templates",
   recurringIncome: "recurring_income_templates",
   recurringTransfers: "recurring_transfer_templates",
+  /** Story 40.2: a shared savings project's "Last added <Name> · $X · <date>" row (FR-11). */
+  projectContributions: "project_contributions",
 } as const;
 
 export type AttributedTable =
