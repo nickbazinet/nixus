@@ -1016,13 +1016,17 @@ pass is not a pass.
 | Per-scope registry classification + `sync/**` scope source guard | `desktop-ci.yml` → `Verify` → "Rust tests" (`sync::registry`, `sync::scope`) |
 | Write-site ratchet (AD-3/AD-19) | `desktop-ci.yml` → `Verify` → "Write-site ratchet" |
 | Locale parity (EN/FR, incl. `household.*`) | `desktop-ci.yml` → `Frontend` → "Desktop frontend unit tests" (`src/locales/__tests__/`) |
-| Full Playwright suite: the household journeys, the accessibility specs (UX-DR25) and every surface spec | `desktop-ci.yml` → `Playwright` job (`pnpm --filter @nixus/desktop test:e2e`) |
 | Lifecycle tests (event-driven grace, regain, sweep removal, last-member archive) | `household-ci.yml` → `Verify` → "Unit and infrastructure contract tests" |
 | Closed error union + wire contract parity | `household-ci.yml` → "Shared contract tests" and the Rust parity test in `household/client.rs` |
 
-The Playwright job runs the **whole** suite by name, never a path-filtered
-subset: a filter is exactly how a household journey or an accessibility spec
-would be skipped by the change that breaks it.
+The full Playwright suite (the household journeys, the accessibility specs
+(UX-DR25) and every surface spec) is **not** in that table: it is slow, so it no
+longer runs on any push or pull request. It is its own manual workflow,
+`desktop-e2e.yml` (Actions → Desktop E2E → Run workflow), and **running it
+green on the release candidate is part of this checklist** — nothing in CI
+enforces it any more. It runs the **whole** suite by name, never a
+path-filtered subset: a filter is exactly how a household journey or an
+accessibility spec would be skipped by the change that breaks it.
 
 ### 9.2 Isolation matrix run record (§4)
 

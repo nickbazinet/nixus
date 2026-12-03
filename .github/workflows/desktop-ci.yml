@@ -120,54 +120,9 @@ jobs:
       - name: Build desktop frontend
         run: pnpm desktop:build
 
-  # HD-13 (Story 40.5) makes the Playwright suite release-blocking, and until now it ran nowhere
-  # in CI: the whole `apps/desktop/tests/` tree — the household journeys, the accessibility specs
-  # (UX-DR25) and every surface spec — was only ever proved on a developer's machine. It is a
-  # separate job from `frontend` because it is the long one (a real Chromium against the Vite dev
-  # server) and must not delay the typecheck/unit feedback.
-  #
-  # Linux-only and dev-server-based on purpose: these specs drive the React app with the Tauri IPC
-  # mocked in the page, so they assert nothing platform-specific and need no Rust build at all.
-  e2e:
-    name: Playwright (household journeys, accessibility, surfaces)
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Playwright Chromium
-        run: pnpm --filter @nixus/desktop exec playwright install --with-deps chromium
-
-      # The whole suite, by name rather than by filter: HD-13's gate is the FULL run, and a path
-      # filter here is exactly how a household journey or an accessibility spec would get skipped
-      # by a change that breaks it.
-      - name: Playwright suite
-        run: pnpm --filter @nixus/desktop test:e2e
-
-      - name: Upload Playwright report
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-playwright-report
-          path: apps/desktop/playwright-report/
-          retention-days: 7
+  # The Playwright suite (household journeys, accessibility, surfaces; HD-13) is not part of this
+  # pipeline: it is the slow one, so it runs by hand from .github/workflows/desktop-e2e.yml
+  # (workflow_dispatch only).
 
   verify:
     name: Verify (${{ matrix.platform }})

@@ -1,0 +1,84 @@
+name: Account E2E
+
+# Manual-only: the account app's Playwright suite, split out of account-ci.yml.
+#
+# The suite builds and packages the account app, installs Chromium and drives the
+# packaged bundle through a fake edge, so it is the slowest part of account-ci.yml
+# by a wide margin. Keeping it in the commit/PR pipeline made every pull request
+# wait on it, so it now runs only when someone asks for it: run it before merging
+# a change to apps/account/**, to the srvx entry wrapper, or to the packaging
+# script - the only gate that proves the AWS_LAMBDA_HTTP_ENDPOINT contract works.
+#
+# The security-gate specs (login CSRF, session fixation, replay, open redirect,
+# Origin verification, no-personal-data-in-logs) are vitest specs and still run on
+# every pull request in account-ci.yml. This workflow never deploys and touches
+# no AWS resource.
+
+on:
+  workflow_dispatch:
+
+# Serialized per ref, never cancelled: a second dispatch queues behind the first
+# instead of killing a long run that someone is waiting on, and the group is this
+# workflow's own, so it never interferes with account-ci.yml or any other run.
+concurrency:
+  group: account-e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Account app E2E (Playwright)
+    # Pinned, not `ubuntu-latest`: that label moved to Ubuntu 26.04, where
+    # `playwright install --with-deps chromium` refuses with "Playwright does not
+    # support chromium on ubuntu26.04-x64". The pin comes off when Playwright
+    # ships 26.04 support.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The route tree is generated output and not committed; the build needs it.
+      - name: Generate account app route tree
+        run: pnpm --filter @nixus/account generate
+
+      - name: Build account app
+        run: pnpm --filter @nixus/account build
+
+      # The suite drives the packaged bundle, so packaging has to happen first.
+      - name: Package account app for Lambda
+        run: pnpm --filter @nixus/account package
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter @nixus/account exec playwright install --with-deps chromium
+
+      # Drives the packaged bundle through the same srvx entry wrapper and the same
+      # AWS_LAMBDA_HTTP_ENDPOINT contract Lambda uses, behind a fake edge, a stub
+      # IdP that signs real RS256 id_tokens, and stub profile and DynamoDB APIs.
+      - name: Account app E2E (Playwright)
+        run: pnpm --filter @nixus/account test:e2e
+
+      - name: Upload account app Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: account-playwright-report
+          path: apps/account/playwright-report/
+          retention-days: 7

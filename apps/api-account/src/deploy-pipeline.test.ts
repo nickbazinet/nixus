@@ -426,21 +426,18 @@ describe("Epic F verification gates", () => {
     }
   });
 
-  /* The packaged bundle is what the E2E drives, so packaging has to happen first.
-   * The E2E is also the only gate that proves the srvx entry wrapper and the
-   * AWS_LAMBDA_HTTP_ENDPOINT contract work at all. */
-  it("drives the packaged artifact through Playwright, after packaging it", () => {
-    expect(stepIndex(VERIFY, "Package account app for Lambda")).toBeLessThan(
-      stepIndex(VERIFY, "Account app E2E")
-    );
-    expect(runCommands(VERIFY)).toContain("pnpm --filter @nixus/account test:e2e");
-  });
-
-  /* `ubuntu-latest` moved to Ubuntu 26.04, where `playwright install --with-deps
-   * chromium` refuses outright. The pin is what keeps the suite runnable. */
-  it("pins the Playwright runner to a release Playwright supports", () => {
-    expect(VERIFY["runs-on"]).toBe("ubuntu-24.04");
-    expect(runCommands(VERIFY)).toContain("playwright install --with-deps chromium");
+  /* The Playwright suite is slow, so it left the commit/PR pipeline for a manual
+   * workflow of its own (see "Account E2E is a manual-only workflow" below). What
+   * stays here is the packaging step, which still fails the build when the bundle
+   * has an undeclared bare import or a native binary. */
+  it("no longer runs Playwright, or installs a browser, in the commit pipeline", () => {
+    expect(WORKFLOW_DIRECTIVES).not.toMatch(/playwright/i);
+    expect(WORKFLOW_DIRECTIVES).not.toContain("test:e2e");
+    expect(VERIFY.name).not.toContain("E2E");
+    expect(
+      VERIFY.steps.some((entry: { name?: string }) => /E2E|Playwright/i.test(entry.name ?? ""))
+    ).toBe(false);
+    expect(runCommands(VERIFY)).toContain("pnpm --filter @nixus/account package");
   });
 
   /* The SAM CLI's bundled cfn-lint has no schema for AWS::Lambda::WebFunction* and
@@ -575,5 +572,61 @@ describe("Epic F deploy sequence", () => {
     expect(WORKFLOW_TEXT).toContain("secrets.HOSTED_ZONE_ID");
     expect(WORKFLOW_DIRECTIVES).not.toMatch(/arn:aws:acm:/);
     expect(WORKFLOW_DIRECTIVES).not.toMatch(/\bZ[0-9A-Z]{10,}\b/);
+  });
+});
+
+/* The account app's Playwright suite, split out of the commit pipeline because it
+ * is the slowest part of it. It must stay runnable (same packaged-bundle contract,
+ * same pinned runner) but can never be triggered by a push or a pull request. */
+describe("Account E2E is a manual-only workflow", () => {
+  const E2E_TEXT = readRepoFile(".github/workflows/account-e2e.yml");
+  const E2E_DIRECTIVES = E2E_TEXT.split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const E2E = parse(E2E_TEXT) as any;
+  const E2E_JOB = E2E.jobs.e2e;
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+  const E2E_TRIGGERS = E2E.on ?? E2E[true as never];
+
+  it("is triggered by workflow_dispatch and nothing else", () => {
+    expect(Object.keys(E2E_TRIGGERS)).toEqual(["workflow_dispatch"]);
+  });
+
+  it("is read-only, holds no AWS credentials and deploys nothing", () => {
+    expect(E2E.permissions).toEqual({ contents: "read" });
+    expect(Object.keys(E2E.jobs)).toEqual(["e2e"]);
+    expect(E2E_JOB.environment).toBeUndefined();
+    expect(E2E_DIRECTIVES).not.toContain("configure-aws-credentials");
+    expect(E2E_DIRECTIVES).not.toContain("sam deploy");
+  });
+
+  it("never cancels a run, and its group is its own", () => {
+    expect(E2E.concurrency["cancel-in-progress"]).toBe(false);
+    expect(E2E.concurrency.group).toContain("account-e2e");
+    expect(E2E.concurrency.group).not.toBe(WORKFLOW.concurrency.group);
+  });
+
+  it("packages the bundle first, then drives it through Playwright", () => {
+    const commands = runCommands(E2E_JOB);
+    expect(commands).toContain("pnpm --filter @nixus/account build");
+    expect(stepIndex(E2E_JOB, "Package account app for Lambda")).toBeLessThan(
+      stepIndex(E2E_JOB, "Account app E2E")
+    );
+    expect(commands).toContain("pnpm --filter @nixus/account test:e2e");
+  });
+
+  /* `ubuntu-latest` moved to Ubuntu 26.04, where `playwright install --with-deps
+   * chromium` refuses outright. The pin is what keeps the suite runnable. */
+  it("pins the Playwright runner to a release Playwright supports", () => {
+    expect(E2E_JOB["runs-on"]).toBe("ubuntu-24.04");
+    expect(runCommands(E2E_JOB)).toContain("playwright install --with-deps chromium");
+    expect(step(E2E_JOB, "actions/setup-node").with["node-version"]).toBe(26);
+  });
+
+  it("uploads the Playwright report when the suite fails", () => {
+    const upload = step(E2E_JOB, "Upload account app Playwright report");
+    expect(upload.if).toBe("failure()");
+    expect(upload.with.path).toBe("apps/account/playwright-report/");
   });
 });

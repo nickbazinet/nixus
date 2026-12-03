@@ -197,6 +197,12 @@ pnpm --filter @nixus/desktop exec playwright test --headed
 pnpm --filter @nixus/desktop exec playwright test tests/budget.spec.ts
 ```
 
+CI does not run this suite on pull requests or pushes: it is slow, so it is the manual
+**Desktop E2E** workflow (`.github/workflows/desktop-e2e.yml`, Actions → Run workflow). Run it
+before a release and before merging a change to the household or accessibility surfaces. The
+account app's Playwright suite is likewise the manual **Account E2E** workflow
+(`.github/workflows/account-e2e.yml`); the web responsive suite still runs in Web CI.
+
 Test files live in `apps/desktop/tests/` and cover: accessibility, accounts, assets, budget, chat, dashboard, design system, expenses, import, navigation, net worth, onboarding, and AI navigation.
 
 ### Type checking

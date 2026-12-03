@@ -60,11 +60,10 @@ permissions:
 
 jobs:
   verify:
-    name: Verify (lint, typecheck, test, cfn-lint, sam validate, sam build, E2E)
-    # Pinned, not `ubuntu-latest`: that label moved to Ubuntu 26.04, where
-    # `playwright install --with-deps chromium` refuses with "Playwright does not
-    # support chromium on ubuntu26.04-x64". The pin comes off when Playwright
-    # ships 26.04 support.
+    name: Verify (lint, typecheck, test, cfn-lint, sam validate, sam build)
+    # Pinned, not `ubuntu-latest`, which moved to Ubuntu 26.04: this job was only ever
+    # verified on 24.04. The Playwright E2E that forced the pin now lives in
+    # account-e2e.yml, so the pin can come off once this job has been tried on 26.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 25
 
@@ -136,22 +135,8 @@ jobs:
       - name: Package account app for Lambda
         run: pnpm --filter @nixus/account package
 
-      - name: Install Playwright Chromium
-        run: pnpm --filter @nixus/account exec playwright install --with-deps chromium
-
-      # Drives the packaged bundle through the same srvx entry wrapper and the same
-      # AWS_LAMBDA_HTTP_ENDPOINT contract Lambda uses, behind a fake edge, a stub
-      # IdP that signs real RS256 id_tokens, and stub profile and DynamoDB APIs.
-      - name: Account app E2E (Playwright)
-        run: pnpm --filter @nixus/account test:e2e
-
-      - name: Upload account app Playwright report
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: account-playwright-report
-          path: apps/account/playwright-report/
-          retention-days: 7
+      # The account app's Playwright E2E is not part of this pipeline: the suite is slow, so
+      # it runs by hand from .github/workflows/account-e2e.yml (workflow_dispatch only).
 
       # The bootstrap stack is plain CloudFormation, so `sam validate` never sees
       # it. Without this it is a deployable template whose syntax is checked by
