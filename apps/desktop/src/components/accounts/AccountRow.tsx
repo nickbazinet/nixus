@@ -306,7 +306,13 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
           >
             <MoreHorizontal aria-hidden="true" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          {/* `w-max`: `DropdownMenuContent` is `w-(--anchor-width)`, and this
+           * trigger is an icon button — anchored to it, "Share with household",
+           * its helper and "Move to household…" each wrapped one word per line.
+           * Sized to content, the household rows set the width (the share row
+           * carries the 16rem minimum) and an ordinary Edit/Delete menu stays
+           * compact. */}
+          <DropdownMenuContent align="end" className="w-max min-w-48">
             <DropdownMenuItem
               onClick={() => onEdit(account)}
               data-testid="edit-account-button"

@@ -22,15 +22,17 @@ async function setupTauriMock(
     completed?: boolean;
     starterUnavailable?: boolean;
     applyFails?: boolean;
+    existingGroups?: string[];
   }
 ) {
   const hasData = options?.hasData ?? false;
   const completed = options?.completed ?? false;
   const starterUnavailable = options?.starterUnavailable ?? false;
   const applyFails = options?.applyFails ?? false;
+  const existingGroups = options?.existingGroups ?? [];
 
   await page.addInitScript(
-    ({ hasData, completed, starterUnavailable, applyFails }) => {
+    ({ hasData, completed, starterUnavailable, applyFails, existingGroups }) => {
       interface MockGroup {
         id: number;
         name: string;
@@ -66,11 +68,16 @@ async function setupTauriMock(
 
       const groups: MockGroup[] = hasData
         ? [{ id: 1, name: "Essentials", sort_order: 0, created_at: new Date().toISOString() }]
-        : [];
+        : existingGroups.map((name, index) => ({
+            id: index + 1,
+            name,
+            sort_order: index,
+            created_at: new Date().toISOString(),
+          }));
       const categories: MockCategory[] = [];
       const accounts: MockAccount[] = [];
       const assets: MockAsset[] = [];
-      let nextGroupId = hasData ? 2 : 1;
+      let nextGroupId = groups.length + 1;
       let nextCategoryId = 1;
       let nextAccountId = 1;
       let nextAssetId = 1;
@@ -364,7 +371,7 @@ async function setupTauriMock(
         convertFileSrc: (path: string) => path,
       };
     },
-    { hasData, completed, starterUnavailable, applyFails }
+    { hasData, completed, starterUnavailable, applyFails, existingGroups }
   );
 }
 
@@ -655,18 +662,10 @@ test.describe("Onboarding Wizard", () => {
   });
 
   test("an all-collided apply says nothing was added instead of reading as success", async ({ page }) => {
-    // Creating both of the starter's groups by hand is what makes every group a duplicate,
-    // which is the only way to reach the zero-created branch.
-    await setupTauriMock(page);
+    // Groups that already exist are what makes every starter group a duplicate, which is the only
+    // way to reach the zero-created branch.
+    await setupTauriMock(page, { existingGroups: ["Housing", "Savings"] });
     await page.goto("/onboarding");
-
-    await page.getByTestId("onboarding-start-from-scratch").click();
-    for (const name of ["Housing", "Savings"]) {
-      await page.getByTestId("add-group-button").click();
-      await page.getByLabel("Group Name").fill(name);
-      await page.getByRole("button", { name: "Save Group" }).click();
-      await expect(page.getByText(`"${name}" created`)).toBeVisible();
-    }
 
     await page.getByTestId("onboarding-starter-confirm").click();
 
@@ -680,14 +679,8 @@ test.describe("Onboarding Wizard", () => {
   });
 
   test("a partially collided apply names what it skipped", async ({ page }) => {
-    await setupTauriMock(page);
+    await setupTauriMock(page, { existingGroups: ["Housing"] });
     await page.goto("/onboarding");
-
-    await page.getByTestId("onboarding-start-from-scratch").click();
-    await page.getByTestId("add-group-button").click();
-    await page.getByLabel("Group Name").fill("Housing");
-    await page.getByRole("button", { name: "Save Group" }).click();
-    await expect(page.getByText('"Housing" created')).toBeVisible();
 
     await page.getByTestId("onboarding-starter-confirm").click();
 
@@ -696,6 +689,17 @@ test.describe("Onboarding Wizard", () => {
       page.getByText("Skipped, because you already have them: Housing")
     ).toBeVisible();
     await expect(page).toHaveURL(/\/$/);
+  });
+
+  test("starting from scratch removes the starter template for good", async ({ page }) => {
+    await setupTauriMock(page);
+    await page.goto("/onboarding");
+    await expect(page.getByTestId("onboarding-starter-template")).toBeVisible();
+
+    await page.getByTestId("onboarding-start-from-scratch").click();
+
+    await expect(page.getByTestId("onboarding-starter-template")).toHaveCount(0);
+    await expect(page.getByTestId("add-group-button")).toBeVisible();
   });
 
   test("when the starter template is unavailable the manual path is immediately usable", async ({ page }) => {

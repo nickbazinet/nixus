@@ -14,6 +14,7 @@ import {
   useBudgetCategories,
 } from "@/hooks/useBudget";
 import { useSystemTemplates } from "@/hooks/useBudgetTemplates";
+import { useCompleteOnboarding } from "@/hooks/useOnboardingStatus";
 import type { BudgetGroup } from "@/lib/types";
 
 interface GroupFormData {
@@ -169,6 +170,7 @@ export function OnboardingBudgetStep() {
   const starterTemplates = useSystemTemplates();
   const [showGroupForm, setShowGroupForm] = useState(false);
   const [showManualPath, setShowManualPath] = useState(false);
+  const completeOnboarding = useCompleteOnboarding();
 
   const starterTemplateId = starterTemplates.data?.[0]?.id;
   // Hidden only while the starter choice is still unknown: once there is no template to
@@ -188,6 +190,15 @@ export function OnboardingBudgetStep() {
     defaultValues: { name: "" },
     mode: "onBlur",
   });
+
+  // Persisted like every other onboarding flag (`onboarding_completed`): otherwise a reload, or
+  // the `/` gate, would see an empty budget with no flag and offer the template all over again.
+  const handleStartFromScratch = () => {
+    setShowManualPath(true);
+    completeOnboarding.mutate(undefined, {
+      onError: () => toast.error(t("toast.saveFailed")),
+    });
+  };
 
   const onSubmitGroup = (data: GroupFormData) => {
     createGroup.mutate(data.name, {
@@ -213,7 +224,10 @@ export function OnboardingBudgetStep() {
         </div>
       </div>
 
-      {starterTemplateId !== undefined && (
+      {/* The template is the alternative to the manual path, never an addition to it: once the
+        * user chose to start from scratch it must be gone, not rendered
+        * above the empty form. */}
+      {starterTemplateId !== undefined && !showManualPath && (
         <OnboardingStarterTemplate templateId={starterTemplateId} />
       )}
 
@@ -221,7 +235,7 @@ export function OnboardingBudgetStep() {
         <div data-testid="onboarding-budget-scratch-choice">
           <Button
             variant="outline"
-            onClick={() => setShowManualPath(true)}
+            onClick={handleStartFromScratch}
             data-testid="onboarding-start-from-scratch"
           >
             {t("onboarding.starterTemplateScratchAction")}

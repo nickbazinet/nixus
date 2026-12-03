@@ -380,6 +380,7 @@ const TODAY_KEYS = [
 
 const MOVE_KEYS = [
   "household.moveAction",
+  "household.moveActionHelper",
   "household.moveBlockedProjects",
   "household.moveCategories",
   "household.moveCategoriesIn",
@@ -691,6 +692,23 @@ describe("household shell i18n", () => {
       expect(locale["household.shareHelper"]).toContain("{{partner}}");
       expect(locale["household.shareHelperGeneric"]).not.toContain("{{");
     }
+  });
+
+  it("keeps the row menu's household copy short enough to stay on one line", () => {
+    // The menu renders the label, the helper and the move item with `whitespace-nowrap` inside a
+    // 16rem-minimum, content-sized panel. Copy that grows back into a paragraph would widen the
+    // panel instead of wrapping, so the budget for each line is asserted here rather than left to
+    // whoever edits the string next.
+    for (const locale of [en, fr]) {
+      expect(locale["household.shareWithHousehold"].length).toBeLessThanOrEqual(30);
+      expect(locale["household.shareHelper"].length).toBeLessThanOrEqual(50);
+      expect(locale["household.shareHelperGeneric"].length).toBeLessThanOrEqual(50);
+      expect(locale["household.moveAction"].length).toBeLessThanOrEqual(30);
+      // The move item's helper is a tooltip, never a second line in the menu.
+      expect(locale["household.moveActionHelper"].length).toBeLessThanOrEqual(30);
+    }
+    expect(en["household.moveActionHelper"]).toMatch(/history/i);
+    expect(fr["household.moveActionHelper"]).toMatch(/historique/i);
   });
 
   it("labels the chip and the control as sharing, never as a status", () => {

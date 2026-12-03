@@ -55,13 +55,16 @@ export function MoveToHouseholdMenuItem({
       })
     : moving
       ? t("household.movingChipTooltip")
-      : undefined;
+      : // One short line, as a tooltip rather than a second line of copy inside the menu: the
+        // only thing a member wonders before clicking is whether the history follows the item.
+        t("household.moveActionHelper");
 
   return (
     <DropdownMenuItem
       disabled={blocked || moving}
       title={reason}
       onClick={onOpen}
+      className="whitespace-nowrap"
       data-testid={testId ?? "move-to-household-button"}
     >
       <House aria-hidden="true" />

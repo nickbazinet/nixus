@@ -41,26 +41,35 @@ export function ShareWithHouseholdToggle({
     ? t("household.shareHelper", { partner: partnerName })
     : t("household.shareHelperGeneric");
 
+  // Label and switch share ONE row and neither may wrap: the menu is anchored to an icon button,
+  // so a column-shaped panel broke "Share with household" into one word per line and left the
+  // switch floating beside the first of them. The helper sits under the label, indented past the
+  // icon (`size-4` + `gap-2.5`), as a single caption line.
   return (
-    <div className="flex items-start gap-2.5 px-2 py-1.5" data-testid={testId}>
-      <Users aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ink-dim" />
-      <div className="min-w-0 flex-1">
-        <p id={labelId} className="text-label text-ink">
+    <div className="min-w-64 px-1.5 py-1" data-testid={testId}>
+      <div className="flex min-h-target-min items-center gap-2.5">
+        <Users aria-hidden="true" className="size-4 shrink-0 text-ink-dim" />
+        <p
+          id={labelId}
+          className="flex-1 text-label whitespace-nowrap text-ink"
+        >
           {t("household.shareWithHousehold")}
         </p>
-        <p id={helperId} className="text-caption text-ink-dim">
-          {helper}
-        </p>
+        <Switch
+          checked={shared}
+          onCheckedChange={onChange}
+          disabled={disabled}
+          aria-labelledby={labelId}
+          aria-describedby={helperId}
+          data-testid={`${testId}-switch`}
+        />
       </div>
-      <Switch
-        checked={shared}
-        onCheckedChange={onChange}
-        disabled={disabled}
-        aria-labelledby={labelId}
-        aria-describedby={helperId}
-        className="mt-0.5"
-        data-testid={`${testId}-switch`}
-      />
+      <p
+        id={helperId}
+        className="pl-6.5 text-caption whitespace-nowrap text-ink-dim"
+      >
+        {helper}
+      </p>
     </div>
   );
 }

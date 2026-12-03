@@ -205,7 +205,32 @@ describe("Share with household", () => {
     const control = toggle();
     expect(control).not.toBeNull();
     expect(control?.textContent).toContain(EN["household.shareWithHousehold"]);
-    expect(control?.textContent).toContain("Émilie sees the name and balance");
+    expect(control?.textContent).toContain("Visible to Émilie: name and balance");
+  });
+
+  it("keeps the label and the switch on one row, with the helper under them", async () => {
+    // The menu is anchored to an icon button, so a column layout broke every label into one word
+    // per line and left the switch beside "Share". The row IS the fix, so its shape is asserted.
+    await mount(
+      <ShareAccountToggle account={account()} testId="account-share-toggle" />
+    );
+
+    const control = toggle();
+    const row = control?.firstElementChild as HTMLElement | null;
+    expect(row?.className).toContain("items-center");
+    expect(
+      row?.querySelector("[data-testid='account-share-toggle-switch']")
+    ).not.toBeNull();
+    const label = row?.querySelector("p");
+    expect(label?.className).toContain("whitespace-nowrap");
+    expect(label?.textContent).toBe(EN["household.shareWithHousehold"]);
+
+    const helper = control?.lastElementChild as HTMLElement | null;
+    expect(helper?.tagName).toBe("P");
+    expect(helper?.className).toContain("text-caption");
+    expect(helper?.className).toContain("whitespace-nowrap");
+    // A minimum width on the control is what widens the content-sized menu around it.
+    expect(control?.className).toContain("min-w-64");
   });
 
   it("falls back to wording that names nobody when the roster has not arrived", async () => {

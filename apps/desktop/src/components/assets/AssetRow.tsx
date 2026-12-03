@@ -186,7 +186,9 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
       >
         <MoreHorizontal aria-hidden="true" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      {/* `w-max`, like the account row's: anchored to an icon button the household
+       * rows wrapped one word per line. The share row carries the 16rem minimum. */}
+      <DropdownMenuContent align="end" className="w-max min-w-48">
         <DropdownMenuItem
           onClick={() => onEdit(asset)}
           data-testid="edit-asset-button"
