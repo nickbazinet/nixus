@@ -24,6 +24,7 @@ pub mod household_move;
 pub mod household_summary;
 pub mod import;
 pub mod income;
+pub mod insights_gate;
 pub mod maintenance;
 pub mod net_worth;
 pub mod onboarding;

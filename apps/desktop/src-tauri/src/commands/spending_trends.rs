@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use tauri::State;
 
 use crate::ai::{clone_provider, trends_insight, AiState};
+use crate::commands::insights_gate;
 use crate::db::spending_trends as spending_trends_db;
 use crate::db::DbState;
 use crate::error::AppError;
@@ -18,10 +19,11 @@ fn normalize_months(months: i32) -> i32 {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_spending_trends(
-    state: State<DbState>,
+pub async fn get_spending_trends(
+    state: State<'_, DbState>,
     months: i32,
 ) -> Result<SpendingTrendsData, AppError> {
+    insights_gate::require_insights().await?;
     let months = normalize_months(months);
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
@@ -49,6 +51,7 @@ pub async fn generate_trends_insight(
     locale: String,
     categories: Vec<crate::models::CategoryCompareRow>,
 ) -> Result<TrendsInsightResponse, AppError> {
+    insights_gate::require_insights().await?;
     let request = TrendsInsightRequest {
         months,
         window_label,

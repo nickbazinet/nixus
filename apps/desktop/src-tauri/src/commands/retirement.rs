@@ -1,5 +1,6 @@
 use tauri::State;
 
+use crate::commands::insights_gate;
 use crate::db::config;
 use crate::db::retirement as retirement_db;
 use crate::db::DbState;
@@ -14,7 +15,8 @@ const RETIREMENT_PENSION_TAX_RATE_CONFIG_KEY: &str = "retirement_pension_tax_rat
 const RETIREMENT_AGE_OVERRIDE_CONFIG_KEY: &str = "retirement_age_override_years";
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_retirement_input(state: State<DbState>) -> Result<RetirementInput, AppError> {
+pub async fn get_retirement_input(state: State<'_, DbState>) -> Result<RetirementInput, AppError> {
+    insights_gate::require_insights().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -24,7 +26,10 @@ pub fn get_retirement_input(state: State<DbState>) -> Result<RetirementInput, Ap
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_retirement_pension_cents(state: State<DbState>) -> Result<Option<i64>, AppError> {
+pub async fn get_retirement_pension_cents(
+    state: State<'_, DbState>,
+) -> Result<Option<i64>, AppError> {
+    insights_gate::require_insights().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -34,7 +39,11 @@ pub fn get_retirement_pension_cents(state: State<DbState>) -> Result<Option<i64>
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_retirement_pension_cents(state: State<DbState>, cents: i64) -> Result<(), AppError> {
+pub async fn set_retirement_pension_cents(
+    state: State<'_, DbState>,
+    cents: i64,
+) -> Result<(), AppError> {
+    insights_gate::require_insights().await?;
     if cents < 0 {
         return Err(AppError::Validation {
             message: "Pension amount cannot be negative".to_string(),
@@ -49,9 +58,10 @@ pub fn set_retirement_pension_cents(state: State<DbState>, cents: i64) -> Result
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_retirement_employer_pension_cents(
-    state: State<DbState>,
+pub async fn get_retirement_employer_pension_cents(
+    state: State<'_, DbState>,
 ) -> Result<Option<i64>, AppError> {
+    insights_gate::require_insights().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -62,10 +72,11 @@ pub fn get_retirement_employer_pension_cents(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_retirement_employer_pension_cents(
-    state: State<DbState>,
+pub async fn set_retirement_employer_pension_cents(
+    state: State<'_, DbState>,
     cents: i64,
 ) -> Result<(), AppError> {
+    insights_gate::require_insights().await?;
     if cents < 0 {
         return Err(AppError::Validation {
             message: "Pension amount cannot be negative".to_string(),
@@ -111,9 +122,10 @@ fn validate_pension_tax_rate_percent(percent: i64) -> Result<(), AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_retirement_employer_pension_start_age(
-    state: State<DbState>,
+pub async fn get_retirement_employer_pension_start_age(
+    state: State<'_, DbState>,
 ) -> Result<Option<i64>, AppError> {
+    insights_gate::require_insights().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -126,10 +138,11 @@ pub fn get_retirement_employer_pension_start_age(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_retirement_employer_pension_start_age(
-    state: State<DbState>,
+pub async fn set_retirement_employer_pension_start_age(
+    state: State<'_, DbState>,
     years: i64,
 ) -> Result<(), AppError> {
+    insights_gate::require_insights().await?;
     validate_employer_pension_start_age(years)?;
 
     let active = state.0.lock().map_err(|e| AppError::Database {
@@ -145,9 +158,10 @@ pub fn set_retirement_employer_pension_start_age(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_retirement_pension_tax_rate_percent(
-    state: State<DbState>,
+pub async fn get_retirement_pension_tax_rate_percent(
+    state: State<'_, DbState>,
 ) -> Result<Option<i64>, AppError> {
+    insights_gate::require_insights().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -158,10 +172,11 @@ pub fn get_retirement_pension_tax_rate_percent(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_retirement_pension_tax_rate_percent(
-    state: State<DbState>,
+pub async fn set_retirement_pension_tax_rate_percent(
+    state: State<'_, DbState>,
     percent: i64,
 ) -> Result<(), AppError> {
+    insights_gate::require_insights().await?;
     validate_pension_tax_rate_percent(percent)?;
 
     let active = state.0.lock().map_err(|e| AppError::Database {
@@ -177,7 +192,10 @@ pub fn set_retirement_pension_tax_rate_percent(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn clear_retirement_pension_tax_rate_percent(state: State<DbState>) -> Result<(), AppError> {
+pub async fn clear_retirement_pension_tax_rate_percent(
+    state: State<'_, DbState>,
+) -> Result<(), AppError> {
+    insights_gate::require_insights().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -187,7 +205,10 @@ pub fn clear_retirement_pension_tax_rate_percent(state: State<DbState>) -> Resul
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_retirement_age_override(state: State<DbState>) -> Result<Option<i64>, AppError> {
+pub async fn get_retirement_age_override(
+    state: State<'_, DbState>,
+) -> Result<Option<i64>, AppError> {
+    insights_gate::require_insights().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -197,7 +218,11 @@ pub fn get_retirement_age_override(state: State<DbState>) -> Result<Option<i64>,
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_retirement_age_override(state: State<DbState>, years: i64) -> Result<(), AppError> {
+pub async fn set_retirement_age_override(
+    state: State<'_, DbState>,
+    years: i64,
+) -> Result<(), AppError> {
+    insights_gate::require_insights().await?;
     if !(18..=100).contains(&years) {
         return Err(AppError::Validation {
             message: "Age must be between 18 and 100".to_string(),
