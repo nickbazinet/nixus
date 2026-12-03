@@ -555,3 +555,70 @@ fn the_same_snapshot_write_keeps_the_surrogate_identity_on_a_personal_dataset() 
     );
     assert_eq!(alone.count("net_worth_snapshots", ""), 1);
 }
+
+/// Story 38.4's review finding: an incomplete contribution cache records NOTHING.
+///
+/// `total_cents` and `breakdown_json` are `Lww` on an identity both members derive from the date,
+/// and the cache they are computed from is `LocalOnly` — so a computer that has not yet read one
+/// member's projection would overwrite the household's complete row with a figure missing that
+/// member's share, and no later sync could correct it. The snapshot is skipped instead, and the
+/// next complete refresh records the day.
+#[test]
+fn a_household_snapshot_is_not_recorded_until_the_cache_covers_every_member() {
+    let member = Member::in_a_household();
+
+    member.write(|tx| {
+        tx.execute(
+            "INSERT INTO accounts (name, institution, account_type, balance_cents) \
+             VALUES ('Joint chequing', 'Bank', 'chequing', 2_509_217)",
+            [],
+        )?;
+
+        Ok(())
+    });
+
+    // Given a cache that has never been refreshed completely
+    let skipped = crate::commands::net_worth::record_snapshot(&member.dataset)
+        .expect("the skip is not a failure");
+    assert!(skipped.is_none(), "no snapshot is recorded");
+    assert_eq!(member.count("net_worth_snapshots", ""), 0);
+    assert!(
+        member
+            .messages()
+            .iter()
+            .all(|message| message.table_name != "net_worth_snapshots"),
+        "and nothing about a snapshot is shipped, so no replica can be overwritten"
+    );
+
+    // When the refresh reports that it resolved every member of the household
+    member
+        .dataset
+        .write_uncaptured(|conn| {
+            crate::db::household::mark_contributions_complete(
+                conn,
+                &["sub-me".to_string(), "sub-partner".to_string()],
+            )
+        })
+        .expect("the marker writes");
+
+    // Then the day is recorded, with the identity that makes it the household's one row
+    let recorded = crate::commands::net_worth::record_snapshot(&member.dataset)
+        .expect("the record succeeds")
+        .expect("a snapshot was written");
+    assert_eq!(recorded.total_cents, 2_509_217);
+    assert_eq!(member.count("net_worth_snapshots", ""), 1);
+    assert_eq!(
+        member.count(
+            "sync_uuid",
+            &format!(
+                "WHERE table_name = 'net_worth_snapshots' AND uuid = x'{}'",
+                identity::net_worth_snapshot(&recorded.snapshot_date)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            )
+        ),
+        1,
+        "the date's UUIDv5 is bound, so the partner's computer updates this row rather than adding one"
+    );
+}

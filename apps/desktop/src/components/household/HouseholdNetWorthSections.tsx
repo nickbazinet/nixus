@@ -113,16 +113,41 @@ function SectionCard({
   );
 }
 
-/** One member's shared items as lines: the same amounts the Accounts and Assets pages show. */
-function memberLines(group: ContributionGroup | null): SectionLine[] {
+/**
+ * One member's shared items as lines: the same amounts the Accounts and Assets pages show.
+ *
+ * A RESIDUAL line closes the gap between the rows and the subtotal. The subtotal is Rust's own
+ * figure and it counts every shared item, while `ContributionGroup` deliberately drops stock
+ * holdings from its itemisation (UX-DR9: listing them would expose a partner's book line by line)
+ * — so without this line a member who shares a holding would see a card whose rows add up to less
+ * than its own total, which is the one thing a section card may never do.
+ */
+function memberLines(
+  group: ContributionGroup | null,
+  subtotalCents: number,
+  otherLabel: string
+): SectionLine[] {
   if (!group) return [];
 
-  return [...group.accounts, ...group.assets].map((item) => ({
+  const lines = [...group.accounts, ...group.assets].map((item) => ({
     key: item.source_uuid,
     label: item.name,
     caption: item.institution,
     cents: displayAmountCents(item),
   }));
+
+  const residual =
+    subtotalCents - lines.reduce((sum, line) => sum + line.cents, 0);
+  if (residual !== 0) {
+    lines.push({
+      key: "other-shared",
+      label: otherLabel,
+      caption: null,
+      cents: residual,
+    });
+  }
+
+  return lines;
 }
 
 export function HouseholdNetWorthSections({
@@ -160,7 +185,11 @@ export function HouseholdNetWorthSections({
         testId="household-net-worth-mine"
         title={t("household.donutYourShares")}
         subtotalCents={split.mine?.net_cents ?? 0}
-        lines={memberLines(mine)}
+        lines={memberLines(
+          mine,
+          split.mine?.net_cents ?? 0,
+          t("household.netWorthOtherShared")
+        )}
         emptyLabel={t("household.netWorthNothingShared")}
         footer={
           <Link
@@ -206,7 +235,11 @@ export function HouseholdNetWorthSections({
               </span>
             }
             subtotalCents={member.net_cents}
-            lines={memberLines(group)}
+            lines={memberLines(
+              group,
+              member.net_cents,
+              t("household.netWorthOtherShared")
+            )}
             emptyLabel={t("household.netWorthMemberSharesNothing")}
             footer={
               // The partner's figures are as old as the projection they published, and this is the

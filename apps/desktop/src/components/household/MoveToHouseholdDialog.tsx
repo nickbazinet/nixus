@@ -11,6 +11,7 @@ import {
   DialogTitle,
   Money,
 } from "@nixus/shared";
+import { isLiabilityAccountType } from "@/lib/accountUtils";
 import { useHouseholdPartnerName } from "@/hooks/useShareWithHousehold";
 import {
   useMoveReview,
@@ -94,7 +95,7 @@ export function MoveToHouseholdDialog({
                     .join(" · ")}
                 </p>
               </div>
-              <Money cents={review.amount_cents} />
+              <Money cents={Math.abs(review.amount_cents)} />
             </div>
 
             <ul className="grid grid-cols-3 gap-3" data-testid="move-count-tiles">
@@ -180,9 +181,20 @@ export function MoveToHouseholdDialog({
               <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
               <span>
                 <strong>
-                  {t("household.moveCaution", {
-                    amount: formatCents(review.amount_cents, review.currency),
-                  })}
+                  {t(
+                    isLiabilityAccountType(review.item_type)
+                      ? "household.moveCautionDebt"
+                      : "household.moveCaution",
+                    {
+                      // ALWAYS the magnitude: 38.4 records that a card balance may be stored with
+                      // either sign, so the direction is taken from the item's TYPE (a debt that
+                      // leaves raises personal net worth) and never from the number.
+                      amount: formatCents(
+                        Math.abs(review.amount_cents),
+                        review.currency
+                      ),
+                    }
+                  )}
                 </strong>{" "}
                 {t("household.moveCautionHelp")}
               </span>

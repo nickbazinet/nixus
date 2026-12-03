@@ -302,6 +302,34 @@ describe("household net worth sections (Story 38.4)", () => {
     );
   });
 
+  it("closes the gap when a shared holding is counted but not itemised", async () => {
+    // A shared stock holding counts in the member's net figure (it is money no account balance
+    // holds) and is deliberately not listed row by row (UX-DR9), so the card states the remainder
+    // rather than showing rows that add up to less than its own subtotal.
+    await mount(
+      <Surface
+        netWorth={{
+          ...NET_WORTH,
+          members: [
+            { member_sub: ME, net_cents: 13_844_593 },
+            { member_sub: PARTNER, net_cents: 6_802_010 + 1_250_000 },
+          ],
+        }}
+      />
+    );
+
+    const rows = [
+      ...container.querySelectorAll(
+        '[data-testid="household-net-worth-member-line"]'
+      ),
+    ].map((row) => row.textContent ?? "");
+
+    expect(
+      rows.some((row) => row.includes(EN["household.netWorthOtherShared"]))
+    ).toBe(true);
+    expect(rows.some((row) => row.includes("12,500.00"))).toBe(true);
+  });
+
   it("dates the partner's card and never the member's own", async () => {
     await mount(<Surface />);
 

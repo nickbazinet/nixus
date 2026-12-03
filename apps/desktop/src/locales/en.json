@@ -2359,6 +2359,7 @@
   "household.netWorthChooseShares": "Choose what you share",
   "household.netWorthNothingShared": "You're not sharing anything yet.",
   "household.netWorthMemberSharesNothing": "Nothing shared yet.",
+  "household.netWorthOtherShared": "Other shared holdings",
   "household.netWorthPersonalUnchangedTitle": "Your personal net worth doesn't change",
   "household.netWorthPersonalUnchangedBody": "Joint items count here only. Your personal net worth under Me stays exactly as it was. Splitting ownership of joint items is planned for later.",
   "household.statusActive": "Active",

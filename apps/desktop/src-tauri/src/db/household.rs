@@ -16,9 +16,6 @@ use rusqlite::Connection;
 use crate::error::AppError;
 use crate::models::MemberContribution;
 
-/// A stock holding's `asset_type`, the one item type the net-worth fold skips.
-const STOCK_ITEM_TYPE: &str = "stock";
-
 /// One shared account or asset, exactly as the local tables hold it.
 ///
 /// Flat, with both money members optional, because the two kinds are read by one query each and
@@ -264,6 +261,54 @@ pub fn cached_contributions(conn: &Connection) -> Result<Vec<CachedContribution>
     Ok(items)
 }
 
+/// Whether this computer knows what EVERY current member shares (Story 38.4's review finding).
+///
+/// `net_worth_snapshots.total_cents` and `breakdown_json` are `Lww` on an identity BOTH members
+/// derive from the date (HD-7), so the last computer to record a day's snapshot overwrites the
+/// other's — and a computer whose contribution cache is missing a member would overwrite a
+/// complete row with an incomplete figure. The cache is `LocalOnly`, so nothing about it
+/// replicates to correct that.
+///
+/// The marker is therefore the refresh's own verdict: it is written only when every member of the
+/// household's current member list was AUTHORITATIVELY resolved (a projection read, or an absent
+/// object — both say what that member shares) and deleted whenever one was not. It is a key in
+/// `config` rather than a new table because it is one value, replaced whole, and
+/// `LOCAL_ONLY_KEYS` already excludes it from travelling in either scope.
+pub(crate) const CONTRIBUTIONS_COMPLETE_KEY: &str = "household_contributions_complete";
+
+/// Records that the last refresh resolved every one of `member_subs`.
+pub fn mark_contributions_complete(
+    conn: &Connection,
+    member_subs: &[String],
+) -> Result<(), AppError> {
+    crate::db::config::set(conn, CONTRIBUTIONS_COMPLETE_KEY, &member_subs.join(","))
+}
+
+/// Records that it did not: what this computer holds is some members' shares, not the household's.
+pub fn clear_contributions_completeness(conn: &Connection) -> Result<(), AppError> {
+    crate::db::config::delete(conn, CONTRIBUTIONS_COMPLETE_KEY).map_err(AppError::from)
+}
+
+/// Whether the cached contributions cover every member this computer knows of.
+///
+/// Two conditions, and the second is what makes a stale marker harmless: the last refresh must
+/// have been complete, AND the members it covered must include every member named by the roster
+/// this computer last saw (HD-6's map, Story 36.11). A household whose membership changed since
+/// that refresh therefore records nothing until the next one.
+pub fn contributions_cover_every_member(conn: &Connection) -> bool {
+    let Some(covered) = crate::db::config::get(conn, CONTRIBUTIONS_COMPLETE_KEY) else {
+        return false;
+    };
+    let covered: Vec<&str> = covered.split(',').filter(|sub| !sub.is_empty()).collect();
+    if covered.is_empty() {
+        return false;
+    }
+
+    crate::db::sync_roster::roster_members(conn)
+        .values()
+        .all(|member_sub| covered.contains(&member_sub.as_str()))
+}
+
 /// Each member's shared items as ONE net figure, which is what the household's net worth adds
 /// (FR-21, FR-22).
 ///
@@ -271,9 +316,12 @@ pub fn cached_contributions(conn: &Connection) -> Result<Vec<CachedContribution>
 /// - a LIABILITY account SUBTRACTS, whatever sign its owner's ledger happens to store (a card
 ///   balance may be either), so a member who shares a line of credit lowers the household's net
 ///   worth by it;
-/// - a STOCK asset is SKIPPED: the holding sits inside an account whose balance is what its owner
-///   actually shares, so counting it would count the same money twice (the same rule 38.3 applies
-///   to the shared groups on screen);
+/// - a passive asset counts its `value_cents`, INCLUDING a `stock` one: a holding's value is not
+///   part of any account's `balance_cents` (the account and the holding are separate rows and the
+///   balance never absorbs the holding), so skipping it would silently drop that money from the
+///   household's net worth. 38.3's UI rule is a different one and stays where it is — the shared
+///   GROUPS do not itemize a holding, because listing it would expose its owner's book line by
+///   line next to the account it belongs to;
 /// - an item that contradicts its own kind (an account with no balance) contributes nothing rather
 ///   than a guessed zero-for-something.
 ///
@@ -297,7 +345,6 @@ fn net_contributions(items: &[CachedContribution]) -> Vec<MemberContribution> {
                 Some(cents) => cents,
                 None => continue,
             },
-            _ if item.item_type == STOCK_ITEM_TYPE => continue,
             _ => match item.value_cents {
                 Some(cents) => cents,
                 None => continue,
@@ -714,16 +761,57 @@ mod tests {
         assert_eq!(positive[0].net_cents, -41_238_055);
     }
 
-    /// UX-DR9's rule, in the arithmetic rather than only on screen: the holding lives inside an
-    /// account whose balance is what its owner shares, so counting it would count it twice.
+    /// Story 38.4's review finding: an incomplete cache may not be allowed to produce a snapshot.
     #[test]
-    fn a_stock_holding_inside_a_shared_account_is_not_counted_again() {
+    fn the_cache_covers_every_member_only_after_a_complete_refresh() {
+        let db = test_db();
+        let conn = db.conn();
+
+        assert!(
+            !contributions_cover_every_member(conn),
+            "a computer that has never refreshed knows nobody's shares"
+        );
+
+        mark_contributions_complete(conn, &["alice".to_string(), "emilie".to_string()])
+            .expect("the marker writes");
+        assert!(contributions_cover_every_member(conn));
+
+        // A member the roster names but the last complete refresh did not cover: the household
+        // changed since, and this computer's figure would be missing somebody.
+        mark_contributions_complete(conn, &["alice".to_string()]).expect("the marker writes");
+        crate::db::sync_roster::record_roster_members(
+            conn,
+            &std::collections::BTreeMap::from([
+                ("install-a".to_string(), "alice".to_string()),
+                ("install-e".to_string(), "emilie".to_string()),
+            ]),
+        )
+        .expect("the roster map writes");
+        assert!(!contributions_cover_every_member(conn));
+
+        clear_contributions_completeness(conn).expect("the marker clears");
+        assert!(!contributions_cover_every_member(conn));
+    }
+
+    /// A shared stock asset COUNTS, and that is the half a reading of UX-DR9 gets wrong.
+    ///
+    /// The holding and the account it belongs to are two rows, and `accounts.balance_cents` never
+    /// absorbs the holding's value — so the two figures are different money and skipping the
+    /// holding loses it. What UX-DR9 asks for is that the shared GROUPS do not ITEMIZE a holding
+    /// (`groupContributions` drops it from `assets`), which is a display rule about exposing
+    /// somebody's book, not an arithmetic one.
+    #[test]
+    fn a_shared_stock_asset_counts_its_value_because_no_account_balance_holds_it() {
         let items = [
             cached("alice", "account", "non_registered", 9_000_000),
-            cached("alice", "passive_asset", "stock", 9_000_000),
+            cached("alice", "passive_asset", "stock", 1_250_000),
         ];
 
-        assert_eq!(net_contributions(&items)[0].net_cents, 9_000_000);
+        assert_eq!(
+            net_contributions(&items)[0].net_cents,
+            9_000_000 + 1_250_000,
+            "the account's balance does not include the holding, so both are counted once"
+        );
     }
 
     /// An item that contradicts its own kind contributes nothing rather than a guessed zero.

@@ -166,6 +166,39 @@ impl Personal {
             .expect("counts")
     }
 
+    /// Money set aside in the moved account AFTER the bundle was built — 31-5's
+    /// `ON DELETE RESTRICT`, which is what review finding 2 is about.
+    fn earmark(&self, account_id: i64) {
+        self.conn()
+            .execute(
+                "INSERT INTO projects (name, target_cents, target_date, priority) \
+                 VALUES ('Roof', 1_000_000, '2027-06-01', 1)",
+                [],
+            )
+            .expect("the project inserts");
+        self.conn()
+            .execute(
+                "INSERT INTO project_contributions (project_id, account_id, amount_cents, date, \
+                 source) VALUES (1, ?1, 50_000, '2026-11-01', 'manual')",
+                [account_id],
+            )
+            .expect("the contribution inserts");
+    }
+
+    fn drop_the_earmark(&self) {
+        self.conn()
+            .execute("DELETE FROM project_contributions", [])
+            .expect("the contribution goes");
+    }
+
+    fn snapshots(&self) -> i64 {
+        self.conn()
+            .query_row("SELECT COUNT(*) FROM net_worth_snapshots", [], |row| {
+                row.get(0)
+            })
+            .expect("counts")
+    }
+
     fn moving(&self) -> usize {
         crate::db::household_links::links_of_kinds(
             self.conn(),
@@ -555,4 +588,54 @@ async fn the_partners_edit_of_the_moved_account_survives_the_second_phase() {
     );
     assert_eq!(two.accounts(), one.accounts());
     assert_eq!(one.expenses().len(), 2);
+}
+
+/// REVIEW FINDINGS 2 AND 5 — a project earmark added AFTER the bundle was built.
+///
+/// The household has everything, so the move must not be undone; the personal delete cannot run,
+/// so it must not be attempted silently for ever. The move is PARKED in a state the chip can
+/// name (`blocked_moves`), the originals stay intact, and deleting the contribution lets the very
+/// next cycle finish the move — at which point a net-worth snapshot is recorded, because the item
+/// has just left the ledger.
+#[tokio::test]
+async fn an_earmark_added_after_the_bundle_parks_the_move_visibly_and_then_resolves() {
+    let (personal, account_id) = Personal::with_a_joint_account();
+    let household = Household::new();
+    let bucket = Bucket::default();
+
+    personal.start_moving(account_id, at(1_000));
+    personal.cycle(&bucket, at(1_001)).await;
+    ingest::run(&bucket, &household, HID, at(2_000)).await;
+    personal.earmark(account_id);
+
+    let parked = personal.cycle(&bucket, at(2_500)).await;
+
+    assert!(parked.is_empty(), "nothing is reported as completed");
+    assert_eq!(
+        personal.accounts(),
+        vec!["Compte conjoint".to_string()],
+        "the original is intact, so the move can still finish"
+    );
+    assert_eq!(personal.moving(), 1, "the chip stays");
+    assert_eq!(
+        move_item::blocked_moves(personal.conn(), HID, MOVER)
+            .expect("it reads")
+            .into_iter()
+            .map(|blocked| blocked.projects)
+            .collect::<Vec<_>>(),
+        vec![vec!["Roof".to_string()]],
+        "and it can say WHY, rather than spinning"
+    );
+
+    personal.drop_the_earmark();
+    let completed = personal.cycle(&bucket, at(3_000)).await;
+
+    assert_eq!(completed.len(), 1, "unblocking needs no further action");
+    assert!(personal.accounts().is_empty());
+    assert_eq!(personal.moving(), 0);
+    assert!(
+        personal.snapshots() > 0,
+        "the item left the ledger, so today's personal net worth was re-recorded (finding 5)"
+    );
+    assert_eq!(household.accounts().len(), 1, "0 duplicated, 0 lost");
 }

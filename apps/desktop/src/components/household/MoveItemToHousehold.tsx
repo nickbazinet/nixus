@@ -5,7 +5,7 @@ import { Badge, DropdownMenuItem } from "@nixus/shared";
 import { useHouseholdStatus } from "@/hooks/useHousehold";
 import {
   useCanMoveToHousehold,
-  useIsMoving,
+  useMoveState,
   type MovableKind,
 } from "@/hooks/useHouseholdMove";
 import { MoveToHouseholdDialog } from "@/components/household/MoveToHouseholdDialog";
@@ -41,7 +41,7 @@ export function MoveToHouseholdMenuItem({
   const { t } = useTranslation();
   const canMove = useCanMoveToHousehold();
   const householdName = useHouseholdStatus().data?.household_name ?? "";
-  const moving = useIsMoving(kind, itemId);
+  const moving = useMoveState(kind, itemId) !== null;
   const [open, setOpen] = useState(false);
 
   if (!canMove) return null;
@@ -95,18 +95,34 @@ export function MovingToHouseholdChip({
   itemId: number;
 }) {
   const { t } = useTranslation();
-  const moving = useIsMoving(kind, itemId);
+  const moving = useMoveState(kind, itemId);
 
   if (!moving) return null;
 
+  // The household already has it and the removal is the only step left — but a project earmark
+  // added after the bundle was built blocks that removal (31-5). Saying so is the whole point:
+  // the alternative is a `Moving…` chip that never resolves and never explains itself. Deleting
+  // the contributions finishes the move by itself on the next cycle.
+  const blocked = moving.blocked_by_projects.length > 0;
+
   return (
     <Badge
-      variant="brand"
-      title={t("household.movingChipTooltip")}
-      data-testid="moving-to-household-chip"
+      variant={blocked ? "caution" : "brand"}
+      title={
+        blocked
+          ? t("household.moveBlockedChipTooltip", {
+              projects: moving.blocked_by_projects.join(", "),
+            })
+          : t("household.movingChipTooltip")
+      }
+      data-testid={
+        blocked ? "move-blocked-chip" : "moving-to-household-chip"
+      }
     >
       <House aria-hidden="true" />
-      {t("household.movingChip")}
+      {blocked
+        ? t("household.moveBlockedChip")
+        : t("household.movingChip")}
     </Badge>
   );
 }

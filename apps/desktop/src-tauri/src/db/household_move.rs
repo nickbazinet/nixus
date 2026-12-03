@@ -552,9 +552,39 @@ pub fn chunk_acks(
 /// The ORDER is children before the item, so a crash between statements inside one transaction is
 /// impossible and a crash between transactions cannot happen: there is one.
 ///
+/// WHAT "RESTORABLE FOR 30 DAYS" MEANS HERE, exactly (FR-32). Every statement below is a captured
+/// delete, so every row gets its own tombstone and every row is restorable for 30 days — but the
+/// children are NOT GROUPED UNDER THE ITEM in the restore view. `sync::restore::cascaded_children`
+/// groups a parent's children only across `FkPolicy::Cascade` edges, and
+/// `expenses.account_id` / `income_entries.account_id` / `recurring_income_templates.account_id`
+/// are `SetNull` (deleting an account ordinarily KEEPS its transactions, pointing at nothing — a
+/// deliberate behaviour this story must not change). So a member restoring a moved account gets
+/// the account, and each moved transaction is its own restorable entry beside it. Nothing is lost
+/// in either ledger — the household has the whole history, which is the point of the ack-first
+/// ordering — but the copy's restore is per row rather than one click. Recorded as OPEN; the UI
+/// copy promises exactly this and no more.
+///
 /// CAPTURE-SANCTIONED (AD-3): the only caller is `household::move_item::complete_acked_moves`,
 /// which reaches it through `ActiveDataset::write`.
 pub fn delete_moved_item(conn: &Connection, kind: ItemKind, id: i64) -> Result<(), AppError> {
+    // 31-5's invariant, re-stated at the one site that can hit it long after the review passed:
+    // `project_contributions.account_id` is `ON DELETE RESTRICT`, so a contribution added while the
+    // bundle was in flight makes this DELETE fail. The caller checks first and parks the move in a
+    // visible blocked state; this guard is here so a future caller cannot turn that into a raw
+    // "FOREIGN KEY constraint failed" from the global `From<rusqlite::Error>` impl.
+    if kind == ItemKind::Account {
+        let funded = crate::db::projects::get_project_names_funded_by_account(conn, id)?;
+        if !funded.is_empty() {
+            return Err(AppError::Validation {
+                field: Some("item_id".to_string()),
+                message: format!(
+                    "This account still holds money set aside for: {}.",
+                    funded.join(", ")
+                ),
+            });
+        }
+    }
+
     match kind {
         ItemKind::Account => {
             conn.execute("DELETE FROM expenses WHERE account_id = ?1", [id])?;
@@ -589,11 +619,22 @@ pub fn delete_moved_item(conn: &Connection, kind: ItemKind, id: i64) -> Result<(
 ///
 /// CAPTURE-SANCTIONED (AD-3): reached only through `household::ingest`, inside
 /// `ActiveDataset::write`.
+///
+/// LIVE rows only, on both halves. An ARCHIVED category (migration 022's `deleted_at`) is one the
+/// household deliberately retired: reusing it would file a moved history under a category no
+/// surface lists and no budget counts, which reads as lost money. The same for an archived GROUP —
+/// a live category inside a retired group is invisible too. This is the same predicate
+/// `household_links::budget_categories_for_cache` publishes the picker from and
+/// `move_item::match_known` maps against, so the dialog's `Same name` chip, the cache and the
+/// household's own resolution cannot disagree.
 pub fn ensure_category(conn: &Connection, name: &str, now: &str) -> Result<i64, AppError> {
     let existing: Option<i64> = conn
         .query_row(
-            "SELECT id FROM budget_categories WHERE LOWER(TRIM(name)) = LOWER(TRIM(?1)) \
-             ORDER BY id LIMIT 1",
+            "SELECT categories.id FROM budget_categories AS categories \
+             JOIN budget_groups AS groups ON groups.id = categories.group_id \
+             WHERE LOWER(TRIM(categories.name)) = LOWER(TRIM(?1)) \
+               AND categories.deleted_at IS NULL AND groups.deleted_at IS NULL \
+             ORDER BY categories.id LIMIT 1",
             [name],
             |row| row.get(0),
         )
@@ -604,7 +645,7 @@ pub fn ensure_category(conn: &Connection, name: &str, now: &str) -> Result<i64, 
 
     let group: Option<i64> = conn
         .query_row(
-            "SELECT id FROM budget_groups ORDER BY sort_order, id LIMIT 1",
+            "SELECT id FROM budget_groups WHERE deleted_at IS NULL ORDER BY sort_order, id LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -1174,6 +1215,83 @@ mod tests {
         assert_eq!(
             one(&conn, "SELECT COUNT(*) FROM accounts WHERE id > ?1", 0).expect("counts"),
             1
+        );
+    }
+
+    /// REVIEW FINDING 1: an ARCHIVED category is not reused. Filing a moved history under a
+    /// category the household retired would put it where no surface lists it and no budget counts
+    /// it — which reads as lost money — so a live category is created beside it instead.
+    #[test]
+    fn an_archived_category_or_group_is_never_reused() {
+        let (_dir, conn) = dataset();
+        conn.execute(
+            "UPDATE budget_categories SET deleted_at = '2026-11-01T00:00:00Z' WHERE id = 1",
+            [],
+        )
+        .expect("the category is archived");
+
+        let created =
+            ensure_category(&conn, "Groceries", "2026-12-02T00:00:00Z").expect("it creates");
+
+        assert_ne!(created, 1, "the archived category is not reused");
+        let live: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM budget_categories WHERE deleted_at IS NULL \
+                 AND LOWER(name) = 'groceries'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("counts");
+        assert_eq!(live, 1, "exactly one LIVE Groceries, the new one");
+
+        // ... and the GROUP half: a live category inside a retired group is invisible too, so a
+        // retired group must not be the one a new category is filed under.
+        conn.execute(
+            "UPDATE budget_groups SET deleted_at = '2026-11-01T00:00:00Z' WHERE id = 1",
+            [],
+        )
+        .expect("the group is archived");
+        let elsewhere =
+            ensure_category(&conn, "Chien", "2026-12-02T00:00:01Z").expect("it creates");
+        let group_of: i64 = conn
+            .query_row(
+                "SELECT group_id FROM budget_categories WHERE id = ?1",
+                [elsewhere],
+                |row| row.get(0),
+            )
+            .expect("reads");
+        assert_ne!(group_of, 1, "a new category never lands in a retired group");
+    }
+
+    /// REVIEW FINDING 2, at the statement that would otherwise raise a raw FK error: an account
+    /// that funds a project refuses the phase-2 delete with the reason, not a constraint failure.
+    #[test]
+    fn deleting_a_moved_account_that_funds_a_project_is_refused_with_the_reason() {
+        let (_dir, conn) = dataset();
+        let id = account(&conn, "Compte conjoint", 684_217);
+        conn.execute(
+            "INSERT INTO projects (name, target_cents, target_date, priority) \
+             VALUES ('Roof', 1_000_000, '2027-06-01', 1)",
+            [],
+        )
+        .expect("the project inserts");
+        conn.execute(
+            "INSERT INTO project_contributions (project_id, account_id, amount_cents, date, \
+             source) VALUES (1, ?1, 50_000, '2026-11-01', 'manual')",
+            [id],
+        )
+        .expect("the contribution inserts");
+
+        let refused = delete_moved_item(&conn, ItemKind::Account, id);
+
+        assert!(matches!(
+            refused,
+            Err(AppError::Validation { ref message, .. }) if message.contains("Roof")
+        ));
+        assert_eq!(
+            one(&conn, "SELECT COUNT(*) FROM accounts WHERE id = ?1", id).expect("counts"),
+            1,
+            "nothing of the original is gone, so the move can finish later"
         );
     }
 

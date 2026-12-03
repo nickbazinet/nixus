@@ -125,10 +125,19 @@ pub fn household_moving_items(state: State<DbState>) -> Result<Vec<MovingItem>, 
         if let Some(item_id) =
             crate::db::sync_identity::row_id_for(conn, kind.table(), uuid.as_bytes())?
         {
+            // The move is delivered but parked by 31-5's block (a contribution added after the
+            // bundle was built). Published so the chip can say so instead of spinning for ever;
+            // the publisher's next cycle finishes the move by itself once it is unblocked.
+            let blocked_by_projects = if kind == ItemKind::Account {
+                crate::db::projects::get_project_names_funded_by_account(conn, item_id)?
+            } else {
+                Vec::new()
+            };
             moving.push(MovingItem {
                 item_kind: link.source_kind,
                 item_id,
                 name: link.category_name,
+                blocked_by_projects,
             });
         }
     }
@@ -142,6 +151,8 @@ pub struct MovingItem {
     pub item_kind: String,
     pub item_id: i64,
     pub name: String,
+    /// Non-empty => the bundle is delivered but the originals cannot go yet, and this is why.
+    pub blocked_by_projects: Vec<String>,
 }
 
 /// The moves whose originals were deleted since the last call, for the toast (AC 4).

@@ -242,6 +242,7 @@ const NET_WORTH_KEYS = [
   "household.netWorthChooseShares",
   "household.netWorthMemberSharesNothing",
   "household.netWorthNothingShared",
+  "household.netWorthOtherShared",
   "household.netWorthPersonalUnchangedBody",
   "household.netWorthPersonalUnchangedTitle",
   "household.netWorthSnapshotCaption",

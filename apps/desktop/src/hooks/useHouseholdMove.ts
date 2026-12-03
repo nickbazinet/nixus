@@ -51,6 +51,12 @@ export interface MovingItem {
   item_kind: MovableKind;
   item_id: number;
   name: string;
+  /**
+   * Non-empty => the household HAS the item, but the personal copy cannot be removed while it
+   * holds money set aside for these projects (31-5's `ON DELETE RESTRICT`). A visible, resolvable
+   * state: deleting the contributions finishes the move on the publisher's next cycle.
+   */
+  blocked_by_projects: string[];
 }
 
 /** A move whose personal originals have just been deleted. */
@@ -90,13 +96,26 @@ export function useMovingItems() {
   });
 }
 
-/** Whether one row is in flight, for the chip and the disabled menu item. */
-export function useIsMoving(kind: MovableKind, itemId: number): boolean {
+/**
+ * The in-flight state of one row, for the chip and the disabled menu item: `null` when it is not
+ * moving, otherwise the row's own entry (whose `blocked_by_projects` says whether it is parked).
+ */
+export function useMoveState(
+  kind: MovableKind,
+  itemId: number
+): MovingItem | null {
   const moving = useMovingItems().data ?? [];
 
-  return moving.some(
-    (item) => item.item_kind === kind && item.item_id === itemId
+  return (
+    moving.find(
+      (item) => item.item_kind === kind && item.item_id === itemId
+    ) ?? null
   );
+}
+
+/** Whether one row is in flight, for the callers that only need the boolean. */
+export function useIsMoving(kind: MovableKind, itemId: number): boolean {
+  return useMoveState(kind, itemId) !== null;
 }
 
 /**

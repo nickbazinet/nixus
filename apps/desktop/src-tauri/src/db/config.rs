@@ -28,6 +28,11 @@ pub(crate) const LOCAL_ONLY_KEYS: &[&str] = &[
     // since you last looked" feed. One member's glance must never move the other's, so the mark
     // cannot travel in either scope.
     crate::db::household::LAST_VIEWED_KEY,
+    // Story 38.4: whether THIS computer's contribution cache covers every member. A verdict about
+    // one computer's own knowledge, and the thing it guards (recording a household snapshot from
+    // an incomplete cache) is decided per computer, so a replicated copy would let one member's
+    // complete refresh authorize another member's incomplete one.
+    crate::db::household::CONTRIBUTIONS_COMPLETE_KEY,
     crate::db::sync_wipe::WIPE_EPOCH_KEY,
     crate::db::sync_wipe::WIPE_PENDING_KEY,
     crate::db::sync_wipe::IMPORT_PENDING_KEY,

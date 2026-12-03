@@ -430,6 +430,25 @@ pub fn get_project_budget_links(state: State<DbState>) -> Result<Vec<ProjectBudg
     project_budget_links_for(conn, chrono::Local::now().date_naive())
 }
 
+/// Refuses to set money aside in an account that is being moved into the household (39.4).
+fn refuse_while_moving(conn: &rusqlite::Connection, account_id: i64) -> Result<(), AppError> {
+    let moving = crate::household::move_item::is_moving(
+        conn,
+        crate::db::household_move::ItemKind::Account,
+        account_id,
+    )?;
+    if moving {
+        return Err(AppError::Validation {
+            field: Some("account_id".to_string()),
+            message: "That account is being moved to your household. Set the money aside once the \
+                      move has finished."
+                .to_string(),
+        });
+    }
+
+    Ok(())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn create_project_contribution(
     state: State<DbState>,
@@ -450,6 +469,14 @@ pub fn create_project_contribution(
         source: "manual".to_string(),
         date,
     };
+    // Story 39.4: an account whose move is in flight must not acquire a new earmark. The
+    // contribution's `ON DELETE RESTRICT` would block the move's second phase, leaving the row
+    // under `Moving…` with a duplicate in the household until someone deleted it again.
+    refuse_while_moving(
+        active.conn.as_ref().ok_or(AppError::NotConfigured)?,
+        account_id,
+    )?;
+
     let result = active.write(|tx| projects_db::insert_project_contribution(tx, &input))?;
 
     let details = serde_json::to_string(&result).unwrap_or_default();

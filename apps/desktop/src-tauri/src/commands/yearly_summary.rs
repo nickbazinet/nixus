@@ -10,7 +10,8 @@ pub fn get_yearly_summary(state: State<DbState>, year: i32) -> Result<YearlySumm
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
+    let shares = crate::commands::net_worth::contributions(&active)?;
     let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
 
-    yearly_summary_db::get_yearly_summary(conn, year)
+    yearly_summary_db::get_yearly_summary(conn, year, shares.as_deref())
 }

@@ -1165,10 +1165,11 @@ mod tests {
         ));
         assert_eq!(
             crate::db::config::LOCAL_ONLY_KEYS.len(),
-            7,
-            "AD-5's three credential-state keys, story wipe-epoch's three, and Story 36.11's \
-             roster-attribution key; a key added without a reason recorded here is a key that may \
-             be travelling by accident"
+            9,
+            "AD-5's three credential-state keys, story wipe-epoch's three, Story 36.11's \
+             roster-attribution key, Story 40.1's last-viewed mark and Story 38.4's \
+             cache-completeness verdict; a key added without a reason recorded here is a key \
+             that may be travelling by accident"
         );
     }
 

@@ -158,6 +158,12 @@ pub fn review(
 }
 
 /// The case-insensitive, trimmed name match the ingest and the `Same name` chip both use (39.1).
+///
+/// The candidates come from `household_links::budget_categories_for_cache`, which already excludes
+/// an archived category and an archived group — the SAME predicate
+/// `db::household_move::ensure_category` resolves by. So a retired household category reads as
+/// `New in <household>` here and is CREATED there, rather than one of them silently filing the
+/// moved history under a category no surface lists.
 fn match_known<'a>(known: &'a [HouseholdCategory], name: &str) -> Option<&'a HouseholdCategory> {
     let needle = name.trim().to_lowercase();
 
@@ -302,6 +308,85 @@ pub struct CompletedMove {
     pub source_kind: String,
 }
 
+/// Why a fully delivered move cannot finish its second phase, carried to the `Moving…` chip so the
+/// member can act on it (review finding 2).
+///
+/// The ONE case: `project_contributions.account_id` is `ON DELETE RESTRICT` (31-5), and a
+/// contribution added AFTER the bundle was built makes the personal delete fail. Retrying silently
+/// for ever would leave a permanent `Moving…` chip over a permanent duplicate with nothing on
+/// screen saying why, so the reason is published and the loop keeps re-checking: deleting the
+/// contribution unblocks the move on the next cycle with no further action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedMove {
+    pub source_identity: String,
+    pub projects: Vec<String>,
+}
+
+/// Which fully-acked moves are parked, by `source_identity`.
+///
+/// Recomputed from the ledger on every call rather than stored: the block is a fact about the
+/// account's contributions right now, and a stored flag would outlive the contribution that caused
+/// it.
+pub fn blocked_moves(
+    conn: &Connection,
+    household_id: &str,
+    member_sub: &str,
+) -> Result<Vec<BlockedMove>, AppError> {
+    let mut blocked = Vec::new();
+    for (link, kind) in moving_links(conn, household_id, member_sub)? {
+        if kind != ItemKind::Account {
+            continue;
+        }
+        let Some(item_id) = item_row_id(conn, kind, &link.source_identity)? else {
+            continue;
+        };
+        let projects = crate::db::projects::get_project_names_funded_by_account(conn, item_id)?;
+        if !projects.is_empty() {
+            blocked.push(BlockedMove {
+                source_identity: link.source_identity,
+                projects,
+            });
+        }
+    }
+
+    Ok(blocked)
+}
+
+/// This member's in-flight links of either movable kind, with the kind parsed.
+fn moving_links(
+    conn: &Connection,
+    household_id: &str,
+    member_sub: &str,
+) -> Result<Vec<(links_db::KindedLink, ItemKind)>, AppError> {
+    let mut found = Vec::new();
+    for link in links_db::links_of_kinds(conn, &[SOURCE_ACCOUNT, SOURCE_ASSET])? {
+        if link.household_id != household_id || link.member_sub != member_sub {
+            continue;
+        }
+        if let Some(kind) = ItemKind::parse(&link.source_kind) {
+            found.push((link, kind));
+        }
+    }
+
+    Ok(found)
+}
+
+fn item_row_id(
+    conn: &Connection,
+    kind: ItemKind,
+    source_identity: &str,
+) -> Result<Option<i64>, AppError> {
+    crate::db::sync_identity::row_id_for(conn, kind.table(), &parse_uuid(source_identity)?)
+}
+
+/// Whether this personal item has a move in flight, for the guards that must refuse to attach new
+/// money to it (review finding 2).
+pub fn is_moving(conn: &Connection, kind: ItemKind, item_id: i64) -> Result<bool, AppError> {
+    let source = move_db::source_identity(conn, kind, item_id)?;
+
+    Ok(links_db::link_for(conn, source_kind(kind), &source)?.is_some())
+}
+
 /// Phase 2 (AC 4): for every move whose EVERY chunk has been acknowledged, delete the personal
 /// originals and drop the chip — one transaction per move.
 ///
@@ -316,15 +401,7 @@ pub fn complete_acked_moves(
     let conn = dataset.conn.as_ref().ok_or(AppError::NotConfigured)?;
 
     let mut completed = Vec::new();
-    for link in links_db::links_of_kinds(conn, &[SOURCE_ACCOUNT, SOURCE_ASSET])? {
-        if link.household_id != household_id || link.member_sub != member_sub {
-            continue;
-        }
-        let kind = match ItemKind::parse(&link.source_kind) {
-            Some(kind) => kind,
-            None => continue,
-        };
-
+    for (link, kind) in moving_links(conn, household_id, member_sub)? {
         let (chunks, acked) = move_db::chunk_acks(
             conn,
             household_id,
@@ -339,11 +416,21 @@ pub fn complete_acked_moves(
             continue;
         }
 
-        let item_id = crate::db::sync_identity::row_id_for(
-            conn,
-            kind.table(),
-            &parse_uuid(&link.source_identity)?,
-        )?;
+        let item_id = item_row_id(conn, kind, &link.source_identity)?;
+
+        // 31-5's block, RE-CHECKED here and not only in the dialog: a contribution added while the
+        // bundle was in flight makes the delete below fail (`ON DELETE RESTRICT`), and a silent
+        // retry would park the item under `Moving…` for ever with nothing saying why. The link is
+        // kept deliberately — the chip stays, now carrying the reason (`blocked_moves`) — and the
+        // next cycle completes the move by itself once the contribution is gone.
+        if let Some(item_id) = item_id {
+            if kind == ItemKind::Account
+                && !crate::db::projects::get_project_names_funded_by_account(conn, item_id)?
+                    .is_empty()
+            {
+                continue;
+            }
+        }
 
         let name = link.category_name.clone();
         dataset.write(|tx| {
@@ -354,6 +441,13 @@ pub fn complete_acked_moves(
 
             Ok(())
         })?;
+
+        // The item left the ledger, so today's personal net worth is no longer what the last
+        // snapshot says — the same call `commands::account::delete_account` makes after a delete,
+        // and the figure the dialog's caution banner promised would drop.
+        if let Err(error) = crate::commands::net_worth::record_snapshot(dataset) {
+            tracing::error!("failed to record a snapshot after a move: {error}");
+        }
 
         completed.push(CompletedMove {
             name,
@@ -577,6 +671,33 @@ mod tests {
                 .expect("it counts"),
             1,
             "phase 1 deletes NOTHING"
+        );
+    }
+
+    /// REVIEW FINDING 2's guard predicate: the one question
+    /// `commands::projects::refuse_while_moving` asks before letting new money be set aside in an
+    /// account — so an earmark cannot be attached to an item whose move is already in flight.
+    #[test]
+    fn an_item_is_only_moving_once_its_bundle_is_queued() {
+        let ledger = Ledger::new();
+        let id = ledger.account("Compte conjoint", 684_217);
+
+        assert!(!is_moving(&ledger.conn, ItemKind::Account, id).expect("it answers"));
+
+        start(
+            &ledger.conn,
+            &sender(),
+            ItemKind::Account,
+            id,
+            &[],
+            at(1_000),
+        )
+        .expect("it starts");
+
+        assert!(is_moving(&ledger.conn, ItemKind::Account, id).expect("it answers"));
+        assert!(
+            !is_moving(&ledger.conn, ItemKind::Asset, id).expect("it answers"),
+            "the kind is part of the question: an asset with the same row id is not moving"
         );
     }
 

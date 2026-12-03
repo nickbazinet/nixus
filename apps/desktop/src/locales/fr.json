@@ -2359,6 +2359,7 @@
   "household.netWorthChooseShares": "Choisissez ce que vous partagez",
   "household.netWorthNothingShared": "Vous ne partagez rien pour le moment.",
   "household.netWorthMemberSharesNothing": "Rien de partagé pour le moment.",
+  "household.netWorthOtherShared": "Autres avoirs partagés",
   "household.netWorthPersonalUnchangedTitle": "Votre valeur nette personnelle ne change pas",
   "household.netWorthPersonalUnchangedBody": "Les éléments conjoints ne comptent qu'ici. Votre valeur nette personnelle sous Moi reste exactement comme elle était. Le partage de la propriété des éléments conjoints est prévu plus tard.",
   "household.statusActive": "Actif",

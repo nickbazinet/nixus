@@ -115,6 +115,7 @@ fn get_net_worth_gain_for_year(
     conn: &Connection,
     year: i32,
     is_current_year: bool,
+    contributions: net_worth::Contributions<'_>,
 ) -> Result<(Option<i64>, bool), AppError> {
     let table_exists: bool = conn.query_row(
         "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='net_worth_snapshots'",
@@ -159,7 +160,11 @@ fn get_net_worth_gain_for_year(
     };
 
     let end_cents = if is_current_year {
-        net_worth::get_current_net_worth(conn, None)?.total_cents
+        // The SAME argument the snapshots were recorded with: a baseline read out of
+        // `net_worth_snapshots` already includes the members' shares in a shared ledger (38.4), so
+        // measuring this year's gain against a shares-free "today" would report the whole of the
+        // household's shared money as a loss.
+        net_worth::get_current_net_worth(conn, contributions)?.total_cents
     } else {
         let year_str = format!("{:04}", year);
         conn.query_row(
@@ -211,7 +216,11 @@ fn get_available_years(conn: &Connection) -> Result<Vec<i32>, AppError> {
     Ok(years)
 }
 
-pub fn get_yearly_summary(conn: &Connection, year: i32) -> Result<YearlySummaryData, AppError> {
+pub fn get_yearly_summary(
+    conn: &Connection,
+    year: i32,
+    contributions: net_worth::Contributions<'_>,
+) -> Result<YearlySummaryData, AppError> {
     let current_year: i32 = Local::now()
         .format("%Y")
         .to_string()
@@ -225,7 +234,7 @@ pub fn get_yearly_summary(conn: &Connection, year: i32) -> Result<YearlySummaryD
     let cash_flow_net_cents = total_income_cents - total_spent_cents;
 
     let (net_worth_gain_cents, net_worth_gain_available) =
-        get_net_worth_gain_for_year(conn, year, is_current_year)?;
+        get_net_worth_gain_for_year(conn, year, is_current_year, contributions)?;
 
     let top_categories = get_categories_for_year(conn, &start, &end, Some(3))?;
     let all_categories = get_categories_for_year(conn, &start, &end, None)?;
@@ -362,7 +371,7 @@ mod tests {
         )
         .unwrap();
 
-        let summary = get_yearly_summary(&conn, 2025).unwrap();
+        let summary = get_yearly_summary(&conn, 2025, None).unwrap();
         assert_eq!(summary.total_spent_cents, 50000);
     }
 
@@ -386,7 +395,7 @@ mod tests {
         )
         .unwrap();
 
-        let summary = get_yearly_summary(&conn, 2025).unwrap();
+        let summary = get_yearly_summary(&conn, 2025, None).unwrap();
         assert_eq!(summary.top_categories.len(), 3);
         assert_eq!(summary.top_categories[0].category_name, "Housing");
         assert_eq!(summary.top_categories[1].category_name, "Food");
@@ -408,7 +417,7 @@ mod tests {
         )
         .unwrap();
 
-        let summary = get_yearly_summary(&conn, 2025).unwrap();
+        let summary = get_yearly_summary(&conn, 2025, None).unwrap();
         assert_eq!(summary.monthly_totals.len(), 12);
         assert_eq!(summary.monthly_totals[0].total_cents, 10000);
         assert_eq!(summary.monthly_totals[1].total_cents, 0);
@@ -418,7 +427,7 @@ mod tests {
     #[test]
     fn test_net_worth_gain_none_without_snapshots() {
         let conn = setup_test_db();
-        let summary = get_yearly_summary(&conn, 2025).unwrap();
+        let summary = get_yearly_summary(&conn, 2025, None).unwrap();
         assert!(!summary.net_worth_gain_available);
         assert!(summary.net_worth_gain_cents.is_none());
     }
@@ -439,7 +448,7 @@ mod tests {
         .unwrap();
 
         let current_year: i32 = Local::now().format("%Y").to_string().parse().unwrap();
-        let summary = get_yearly_summary(&conn, current_year).unwrap();
+        let summary = get_yearly_summary(&conn, current_year, None).unwrap();
 
         if summary.net_worth_gain_available {
             assert!(summary.net_worth_gain_cents.is_some());
@@ -449,9 +458,51 @@ mod tests {
     #[test]
     fn test_empty_year_returns_zeros() {
         let conn = setup_test_db();
-        let summary = get_yearly_summary(&conn, 2020).unwrap();
+        let summary = get_yearly_summary(&conn, 2020, None).unwrap();
         assert_eq!(summary.total_spent_cents, 0);
         assert_eq!(summary.top_categories.len(), 0);
+    }
+
+    /// Story 38.4's review finding: the baseline comes from `net_worth_snapshots`, whose
+    /// `total_cents` ALREADY includes the members' shares in a shared ledger — so the current-year
+    /// end figure has to be computed with the same contributions, or the whole of the household's
+    /// shared money reads as this year's loss.
+    #[test]
+    fn the_current_year_gain_is_measured_against_a_total_that_includes_the_same_shares() {
+        let conn = setup_test_db();
+        let current_year: i32 = Local::now().format("%Y").to_string().parse().unwrap();
+
+        // A joint account of 10,000.00 and a January baseline that counted it plus a member's
+        // 1,000.00 share.
+        conn.execute(
+            "INSERT INTO accounts (name, institution, account_type, balance_cents) VALUES ('Joint', 'Bank', 'chequing', 1_000_000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO net_worth_snapshots (total_cents, snapshot_date, breakdown_json) VALUES (1_100_000, ?1, '{}')",
+            params![format!("{current_year:04}-01-01")],
+        )
+        .unwrap();
+
+        let shares = [crate::models::MemberContribution {
+            member_sub: "emilie".to_string(),
+            net_cents: 100_000,
+        }];
+
+        let with_shares = get_yearly_summary(&conn, current_year, Some(&shares)).unwrap();
+        assert_eq!(
+            with_shares.net_worth_gain_cents,
+            Some(0),
+            "nothing moved: the same holdings and the same share as the baseline"
+        );
+
+        let without = get_yearly_summary(&conn, current_year, None).unwrap();
+        assert_eq!(
+            without.net_worth_gain_cents,
+            Some(-100_000),
+            "and this is the figure the bug reported — the member's whole share as a loss"
+        );
     }
 
     #[test]
@@ -469,7 +520,7 @@ mod tests {
         )
         .unwrap();
 
-        let summary = get_yearly_summary(&conn, 2025).unwrap();
+        let summary = get_yearly_summary(&conn, 2025, None).unwrap();
         assert_eq!(summary.total_income_cents, 100000);
         assert_eq!(summary.cash_flow_net_cents, 70000);
     }

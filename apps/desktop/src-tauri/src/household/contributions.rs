@@ -185,6 +185,17 @@ pub fn store(
 
     stored.purged = crate::db::household::purge_members_not_in(conn, member_subs)?;
 
+    // The refresh's own verdict on whether this computer now knows what the WHOLE household
+    // shares (38.4's review finding): a snapshot's `total_cents` is last-write-wins on an identity
+    // both members derive from the date, so a computer that is missing one member's projection
+    // must not record a figure that would overwrite a complete one. `Unreadable` is the only
+    // answer that leaves a member unresolved — an absent object is an answer.
+    if stored.unreadable == 0 && !member_subs.is_empty() {
+        crate::db::household::mark_contributions_complete(conn, member_subs)?;
+    } else {
+        crate::db::household::clear_contributions_completeness(conn)?;
+    }
+
     Ok(stored)
 }
 

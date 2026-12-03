@@ -37,10 +37,34 @@ pub(crate) fn contributions(
 /// snapshot carries the members' shares and is keyed by its date, in a personal one it is byte for
 /// byte what shipped. A call site that read the scope itself could get one of the two wrong, and a
 /// snapshot missing a member's share would be a figure in the history that never existed.
-pub(crate) fn record_snapshot(active: &ActiveDataset) -> Result<NetWorthSnapshot, AppError> {
+///
+/// `Ok(None)` means NO ROW WAS WRITTEN, and in a shared ledger that is the safe answer rather
+/// than a failure. The snapshot's `total_cents` and `breakdown_json` are `Lww` on an identity both
+/// members derive from the date (HD-7), while the contributions they are computed from live in a
+/// `LocalOnly` cache — so a computer that is missing a member's projection would overwrite the
+/// household's complete figure with its own incomplete one, and nothing would ever correct it.
+/// A skipped day costs one point of history; a wrong one is a number the household never had.
+pub(crate) fn record_snapshot(
+    active: &ActiveDataset,
+) -> Result<Option<NetWorthSnapshot>, AppError> {
     let shares = contributions(active)?;
 
-    active.write(|tx| net_worth_db::record_net_worth_snapshot(tx, shares.as_deref()))
+    if shares.is_some() {
+        let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+        if !crate::db::household::contributions_cover_every_member(conn) {
+            // Nothing identifying, and nothing a surface acts on: the member sees the history they
+            // have, and the next complete refresh records the day.
+            tracing::debug!(
+                "no household net worth snapshot: this computer's contribution cache does not \
+                 cover every member yet"
+            );
+            return Ok(None);
+        }
+    }
+
+    active
+        .write(|tx| net_worth_db::record_net_worth_snapshot(tx, shares.as_deref()))
+        .map(Some)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -67,8 +91,11 @@ pub fn get_recent_net_worth_snapshots(
     net_worth_db::get_recent_net_worth_snapshots(conn, limit)
 }
 
+/// `None` when a shared ledger's cache does not yet cover every member (see [`record_snapshot`]).
 #[tauri::command(rename_all = "snake_case")]
-pub fn record_net_worth_snapshot(state: State<DbState>) -> Result<NetWorthSnapshot, AppError> {
+pub fn record_net_worth_snapshot(
+    state: State<DbState>,
+) -> Result<Option<NetWorthSnapshot>, AppError> {
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
