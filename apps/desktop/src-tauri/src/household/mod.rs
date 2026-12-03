@@ -17,7 +17,10 @@
 pub mod client;
 pub mod contributions;
 pub mod credentials;
+pub mod inbox;
+pub mod ingest;
 pub mod lifecycle;
+pub mod outbox;
 pub mod projection;
 pub mod publisher;
 pub mod sent_invites;

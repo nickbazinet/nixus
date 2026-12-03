@@ -40,6 +40,13 @@ pub const WIPE_TABLES: &[&str] = &[
     // the next fetch rebuilds it. No child points at it, so its position among the
     // no-foreign-key tables is free.
     "household_contribution_cache",
+    // Story 39.1 / HD-8: the personal queue of messages owed to the household, and the
+    // household-side record of what has been applied. Both go, and both are free of foreign keys
+    // so their position among the no-FK tables is free. A wipe of the personal dataset drops
+    // undelivered messages WITH the actions that produced them, which is the only consistent
+    // answer: the rows they describe are being deleted in the same transaction.
+    "household_outbox",
+    "household_ingest_log",
     "chat_messages",
     "chat_conversations",
     "home_widgets",
@@ -209,6 +216,17 @@ mod tests {
                 VALUES ('fedcba9876543210', 5, 0,
                         '0000000000000004-fedcba9876543210', 'tombstone', 'accounts',
                         x'303132333435363738393a3b3c3d3e3f', 'constraint_violation');
+            INSERT INTO household_outbox
+                (household_id, member_sub, seq, kind, source_identity, object, created_at)
+                VALUES ('7f3c2b10-5d6e-4a21-9c84-1b2d3e4f5a60',
+                        '66666666-7777-8888-9999-000000000000',
+                        '0000000001000-aaaaaaaa-0000', 'assign_upsert',
+                        '11111111-1111-1111-1111-111111111111', x'00', '2026-12-02 00:00:00');
+            INSERT INTO household_ingest_log
+                (member_sub, seq, kind, row_identity, applied_at)
+                VALUES ('66666666-7777-8888-9999-000000000000',
+                        '0000000001000-aaaaaaaa-0000', 'assign_upsert',
+                        '22222222-2222-2222-2222-222222222222', '2026-12-02 00:00:01');
             INSERT INTO household_contribution_cache
                 (member_sub, source_uuid, kind, name, item_type, institution, currency,
                  balance_cents, value_cents, as_of, fetched_at)

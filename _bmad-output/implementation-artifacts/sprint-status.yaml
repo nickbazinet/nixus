@@ -338,8 +338,8 @@ development_status:
   epic-38-retrospective: optional
 
   # Epic 39: Bring spending and accounts into the household
-  epic-39: backlog
-  39-1-deliver-personal-items-into-the-household-reliab: backlog
+  epic-39: in-progress
+  39-1-deliver-personal-items-into-the-household-reliab: done
   39-2-add-a-personal-expense-to-the-household-budget: backlog
   39-3-see-member-added-spending-in-the-household-budge: backlog
   39-4-move-an-account-or-asset-into-the-household-with: backlog

@@ -23,6 +23,7 @@ pub mod expense;
 pub mod financial_health;
 pub mod home_surface;
 pub mod household;
+pub mod household_delivery;
 pub mod household_seed;
 pub mod income;
 pub mod maintenance;
@@ -527,6 +528,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         44,
         include_str!("../../migrations/044_household_contribution_cache.sql"),
+    ),
+    (
+        45,
+        include_str!("../../migrations/045_household_delivery.sql"),
     ),
 ];
 

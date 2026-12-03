@@ -165,6 +165,40 @@ pub fn recurring_transfer(template: &RowUuid, period: &str) -> RowUuid {
     derive("account_transfers", &[template, period.as_bytes()])
 }
 
+/// A row DELIVERED into the household by a member (HD-8, Story 39.1):
+/// `(member_sub, source row uuid, target kind)`.
+///
+/// The `kind` is the kind of the THING delivered — `assigned_expense`, not the message's own kind —
+/// and that distinction is load-bearing: an `assign_remove` has to address exactly the row its
+/// `assign_upsert` created, so deriving from the message kind would give the two messages two
+/// identities and a remove would delete nothing. Each handler in `household::ingest` declares the
+/// target kind it writes, which is what keeps the two in step.
+///
+/// Both members' computers ingest the same message and both derive this identity from the same
+/// three facts, so the household ends up with ONE row rather than one per computer (AD-2).
+pub fn household_delivered_row(member_sub: &str, source_uuid: &str, kind: &str) -> RowUuid {
+    derive(
+        "household_delivered_row",
+        &[
+            member_sub.as_bytes(),
+            source_uuid.as_bytes(),
+            kind.as_bytes(),
+        ],
+    )
+}
+
+/// A `household_ingest_log` row: `(member_sub, seq)`, the message's own name.
+///
+/// `Natural`, so the member's two computers recording "I applied this message" record ONE row —
+/// which is what makes the applied set, and therefore the tombstone history, converge instead of
+/// diverging per computer.
+pub fn household_ingest_log(member_sub: &str, seq: &str) -> RowUuid {
+    derive(
+        "household_ingest_log",
+        &[member_sub.as_bytes(), seq.as_bytes()],
+    )
+}
+
 /// A record that EXISTED BEFORE IT HAD AN IDENTITY: `(table, digest of its creation facts, ordinal)`.
 ///
 /// The one place a surrogate table's identity is a function of the row instead of a coin toss, and
@@ -592,12 +626,22 @@ mod tests {
             let offenders: Vec<String> = columns_of(table)
                 .into_iter()
                 .filter(|column| column.contains("uuid"))
-                // AD-5's ONE sanctioned exception, named rather than allowed for by a count.
+                // AD-5's sanctioned exceptions, each named rather than allowed for by a count.
+                //
                 // `audit_log.entity_uuid` is not this row's identity — that still lives in
                 // `sync_uuid` — it is a REFERENCE to another row, and it has to be a column
                 // because `entity_id` points at eleven different tables and is therefore not a
                 // foreign key AD-2's translation could resolve (migration 034).
-                .filter(|column| !(table == "audit_log" && column == "entity_uuid"))
+                //
+                // `household_contribution_cache.source_uuid` (Story 38.3) is the same shape, one
+                // step further out: it names a row in ANOTHER MEMBER's dataset, read out of their
+                // published projection, so there is no local row for `sync_uuid` to identify. The
+                // table is `LocalOnly` in both scopes, so nothing it holds travels either way.
+                // Named here because 38.3 landed the column without this guard moving with it.
+                .filter(|column| {
+                    !((table == "audit_log" && column == "entity_uuid")
+                        || (table == "household_contribution_cache" && column == "source_uuid"))
+                })
                 .collect();
             assert!(
                 offenders.is_empty(),

@@ -191,6 +191,20 @@ pub const TABLES: &[TableRule] = &[
     // The household overlay states it again (`scope::HOUSEHOLD_TABLE_OVERRIDES`) because that is
     // the list a household snapshot empties.
     rule("household_contribution_cache", LocalOnly, None),
+    // Story 39.1 / HD-8: the household-side record of which delivered messages have been applied.
+    // `Synced` and NOT local, deliberately: it is both the "already applied" set that keeps the
+    // member's two computers from doing one message twice and the TOMBSTONE history that stops a
+    // late-arriving older `assign_upsert` from resurrecting a copy its own `assign_remove` already
+    // deleted. A per-computer copy of that history would make the two computers disagree about
+    // what the household holds. `Natural` over `(member_sub, seq)` — a message's own name
+    // (`identity::household_ingest_log`), which is what makes two computers' records one row.
+    rule("household_ingest_log", Synced, Some(Natural)),
+    // Story 39.1 / HD-8: the PERSONAL dataset's queue of messages owed to the household. Local in
+    // every scope, and that is the privacy claim: the queue holds the framed bytes of what this
+    // member chose to deliver, and what travels is the OBJECT the publisher uploads to
+    // `hh/<hid>/inbox/<sub>/<seq>`, never the queue. It is also why a household dataset's copy of
+    // the table is always empty — nothing in the household context enqueues.
+    rule("household_outbox", LocalOnly, None),
     // AD-5 names the local-only set exactly: `schema_version` and every `sync_*` table. The two
     // SQLite-internal tables are here because the coverage test reads `sqlite_master` and a table
     // nobody classified is what it is designed to fail on.
@@ -290,6 +304,22 @@ pub const COLUMNS: &[ColumnRule] = &[
     column("expenses", "source", Immutable),
     column("expenses", "created_at", Immutable),
     column("expenses", "account_id", LocalId),
+    // Story 39.1 / HD-8: who DELIVERED this row into the household, or NULL for joint spending
+    // the household recorded itself. Immutable, because it is part of the row's derived identity
+    // (`identity::household_delivered_row`): a row whose sender changed would be a different row.
+    column("expenses", "from_member_sub", Immutable),
+    column("household_ingest_log", "id", LocalId),
+    // The two identity columns. Immutable states that a travelled change to either is never
+    // applied, which is what an identity column means (`net_worth_snapshots.snapshot_date` in the
+    // household overlay carries the same rule for the same reason).
+    column("household_ingest_log", "member_sub", Immutable),
+    column("household_ingest_log", "seq", Immutable),
+    column("household_ingest_log", "kind", Immutable),
+    column("household_ingest_log", "row_identity", Immutable),
+    // When THIS computer applied it. Last-write-wins rather than immutable: both computers may
+    // apply one message and each honestly stamps its own instant, and that disagreement is not an
+    // error anyone should hear about.
+    column("household_ingest_log", "applied_at", Lww),
     column("home_widgets", "id", LocalId),
     // The key the Composer and the model name a widget by; minted once and never re-pointed, which
     // is what lets a modify keep the widget's identity.
@@ -820,7 +850,8 @@ mod tests {
                 "maintenance_tasks",
                 "merchant_category_hints",
                 "project_images",
-                "stock_holdings"
+                "stock_holdings",
+                "household_ingest_log"
             ]
         );
 
@@ -1124,7 +1155,11 @@ mod tests {
         // Story 38.3: a cache of objects every member can already read for themselves. Replicating
         // it would make one member's published items travel a second time and be double-counted by
         // a household snapshot.
-        let household_local_only = ["household_contribution_cache"];
+        //
+        // Story 39.1: the queue of what this computer owes the household. Its CONTENT travels, as
+        // an immutable object the publisher uploads; the rows only describe one computer's progress
+        // through that queue, which is not a fact about the ledger.
+        let household_local_only = ["household_contribution_cache", "household_outbox"];
 
         let local_only: Vec<&str> = TABLES
             .iter()

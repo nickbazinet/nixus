@@ -38,11 +38,13 @@ use tracing::{debug, warn};
 
 use crate::datasets;
 use crate::db::household::SharedItemRow;
+use crate::db::household_delivery as delivery_db;
 use crate::db::DbState;
 use crate::error::AppError;
 use crate::household::credentials::{Clock, SystemClock};
 use crate::household::projection::{self, EncodedProjection};
 use crate::household::state::{self as household_state, HouseholdState};
+use crate::household::{ingest, outbox};
 use crate::sync::store::{ETag, StoreError};
 
 /// How long a change waits before it is published, measured from the first unpublished change.
@@ -59,8 +61,14 @@ const CAS_ATTEMPTS: usize = 3;
 
 /// Where the shared rows come from. A trait so the publisher's whole decision table is testable
 /// with no database, and so the production reader is the only thing that knows about `DbState`.
+///
+/// `None` is "not readable right now", and it is NOT the same answer as an empty list — that
+/// distinction is load-bearing. The rows live in the member's own ledger, and this process has at
+/// most one dataset open, so while the HOUSEHOLD view is open nothing can be read. Answering an
+/// empty list there would publish an empty projection and blank the partner's view of items the
+/// member never stopped sharing (Story 39.1 fix to Story 38.2).
 pub trait SharedItems {
-    fn shared_items(&self) -> Result<Vec<SharedItemRow>, AppError>;
+    fn shared_items(&self) -> Result<Option<Vec<SharedItemRow>>, AppError>;
 }
 
 /// The three operations publishing one mutable object needs, and not one more.
@@ -178,7 +186,11 @@ impl<C: Clock> Publisher<C> {
         I: SharedItems,
     {
         let rows = match items.shared_items() {
-            Ok(rows) => rows,
+            Ok(Some(rows)) => rows,
+            // The member's own ledger is not open, so there is nothing to derive a projection
+            // FROM. Publishing anything here (an empty projection above all) would be a statement
+            // this computer cannot currently make.
+            Ok(None) => return Outcome::NotPublishing,
             // A local read that failed says nothing about what should be published, so the
             // previous object stands and the next poll tries again.
             Err(error) => return deferred(&error),
@@ -370,6 +382,46 @@ fn deferred_store(error: &StoreError) -> Outcome {
 // The production wiring
 // ---------------------------------------------------------------------------
 
+/// Which dataset is open, which is the one question all three household jobs on this loop ask.
+///
+/// Publishing a projection and draining the outbox both need the member's OWN ledger (that is
+/// where the shared rows and the queue are); ingesting needs the household dataset. Asked once, as
+/// a value, so the three cannot form different opinions about it — and so "the household view is
+/// open" can never be mistaken for "this member shares nothing".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveRole {
+    /// The member's own cloud-linked profile.
+    MyLedger,
+    /// The household dataset of the household this member belongs to.
+    TheHousehold,
+    /// Another profile, a local one, or none at all.
+    Neither,
+}
+
+fn active_role(app: &AppHandle, member_sub: &str, household_id: &str) -> ActiveRole {
+    let Ok(active_id) = datasets::active_dataset_id(&app.state::<DbState>()) else {
+        return ActiveRole::Neither;
+    };
+    let Ok(registry) = datasets::load_registry(app) else {
+        return ActiveRole::Neither;
+    };
+    let Ok(entry) = crate::commands::datasets::find_registered(registry, &active_id) else {
+        return ActiveRole::Neither;
+    };
+
+    match &entry.kind {
+        crate::models::DatasetKind::CloudLinked
+            if entry.cognito_sub.as_deref() == Some(member_sub) =>
+        {
+            ActiveRole::MyLedger
+        }
+        crate::models::DatasetKind::Household { household_id: open } if open == household_id => {
+            ActiveRole::TheHousehold
+        }
+        _ => ActiveRole::Neither,
+    }
+}
+
 /// The shared rows of whichever personal dataset is open.
 ///
 /// Reads the ACTIVE dataset and only when it is the member's own cloud-linked profile. That is not
@@ -381,19 +433,13 @@ fn deferred_store(error: &StoreError) -> Outcome {
 struct ActivePersonalItems {
     app: AppHandle,
     member_sub: String,
+    household_id: String,
 }
 
 impl SharedItems for ActivePersonalItems {
-    fn shared_items(&self) -> Result<Vec<SharedItemRow>, AppError> {
-        let active_id = datasets::active_dataset_id(&self.app.state::<DbState>())?;
-        let entry = crate::commands::datasets::find_registered(
-            datasets::load_registry(&self.app)?,
-            &active_id,
-        )?;
-        let is_mine = entry.kind == crate::models::DatasetKind::CloudLinked
-            && entry.cognito_sub.as_deref() == Some(self.member_sub.as_str());
-        if !is_mine {
-            return Ok(Vec::new());
+    fn shared_items(&self) -> Result<Option<Vec<SharedItemRow>>, AppError> {
+        if active_role(&self.app, &self.member_sub, &self.household_id) != ActiveRole::MyLedger {
+            return Ok(None);
         }
 
         let state = self.app.state::<DbState>();
@@ -404,7 +450,110 @@ impl SharedItems for ActivePersonalItems {
             message: "no dataset is open".to_string(),
         })?;
 
-        crate::db::household::shared_items(conn)
+        crate::db::household::shared_items(conn).map(Some)
+    }
+}
+
+/// The outbox of whichever dataset is open, locked per operation.
+///
+/// Every method takes `DbState`'s guard, acts and releases it: the drain awaits the store BETWEEN
+/// these calls, and a guard held across an await would both block every command and make the
+/// spawned future non-`Send`.
+struct ActiveOutbox {
+    app: AppHandle,
+    household_id: String,
+    member_sub: String,
+}
+
+impl ActiveOutbox {
+    fn with<T>(
+        &self,
+        operation: impl FnOnce(&crate::db::ActiveDataset) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let state = self.app.state::<DbState>();
+        let active = state.0.lock().map_err(|_| AppError::Database {
+            message: "the dataset was unavailable".to_string(),
+        })?;
+
+        operation(&active)
+    }
+
+    fn read<T>(
+        &self,
+        operation: impl FnOnce(&rusqlite::Connection) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        self.with(|active| {
+            let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+            operation(conn)
+        })
+    }
+}
+
+impl outbox::OutboxQueue for ActiveOutbox {
+    fn unsent(&self) -> Result<Vec<delivery_db::OutboxRow>, AppError> {
+        self.read(|conn| delivery_db::unsent(conn, &self.household_id, &self.member_sub))
+    }
+
+    fn awaiting_ack(&self) -> Result<Vec<delivery_db::SentRow>, AppError> {
+        self.read(|conn| delivery_db::awaiting_ack(conn, &self.household_id, &self.member_sub))
+    }
+
+    fn acked_before(&self, cutoff: &str) -> Result<Vec<delivery_db::SentRow>, AppError> {
+        self.read(|conn| {
+            delivery_db::acked_before(conn, &self.household_id, &self.member_sub, cutoff)
+        })
+    }
+
+    fn mark_sent(&self, id: i64, at: &str) -> Result<(), AppError> {
+        self.with(|active| active.write(|tx| delivery_db::mark_sent(tx, id, at)))
+    }
+
+    fn mark_acked(&self, id: i64, at: &str) -> Result<(), AppError> {
+        self.with(|active| active.write(|tx| delivery_db::mark_acked(tx, id, at)))
+    }
+
+    fn forget(&self, id: i64) -> Result<(), AppError> {
+        self.with(|active| active.write(|tx| delivery_db::forget(tx, id)))
+    }
+}
+
+/// The household ledger of whichever dataset is open, on the same per-operation lock.
+struct ActiveHouseholdLedger {
+    app: AppHandle,
+}
+
+impl ActiveHouseholdLedger {
+    fn with<T>(
+        &self,
+        operation: impl FnOnce(&crate::db::ActiveDataset) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let state = self.app.state::<DbState>();
+        let active = state.0.lock().map_err(|_| AppError::Database {
+            message: "the dataset was unavailable".to_string(),
+        })?;
+
+        operation(&active)
+    }
+}
+
+impl ingest::HouseholdLedger for ActiveHouseholdLedger {
+    fn applied(&self) -> Result<Vec<delivery_db::IngestedRow>, AppError> {
+        self.with(|active| {
+            let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+            delivery_db::applied_messages(conn)
+        })
+    }
+
+    fn apply(
+        &self,
+        message: &crate::household::inbox::InboxMessageV1,
+        now: DateTime<Utc>,
+    ) -> Result<Result<ingest::Applied, ingest::Deferral>, AppError> {
+        // ORDINARY CAPTURED WRITE (HD-8): what this writes replicates to the other member through
+        // the same log, segment and apply path as any household edit.
+        self.with(|active| active.write(|tx| ingest::apply_one(tx, message, now)))
     }
 }
 
@@ -413,6 +562,10 @@ impl SharedItems for ActivePersonalItems {
 /// Spawned from launch and never awaited by it. Every tick is a handful of local reads and, when
 /// there is nothing to say, not one request: the whole loop is invisible unless the member has a
 /// household, is `active`, has their own profile open and has actually changed a shared item.
+///
+/// The same loop carries Story 39.1's delivery (HD-8's outbox and ingest), because it is the same
+/// question on the same clock: which dataset is open, and is there anything owed. A second loop
+/// would broker a second session and answer that question a second way.
 pub fn spawn(app: &AppHandle) {
     let app = app.clone();
 
@@ -432,20 +585,32 @@ pub fn spawn(app: &AppHandle) {
                 }
                 _ => {}
             }
+
+            match deliver(&app).await {
+                Delivery::Sent(outbox::Outcome::Deferred { reason }) => {
+                    debug!("the household outbox will be drained later ({reason})")
+                }
+                Delivery::Sent(outcome) => debug!("the household outbox drained ({outcome:?})"),
+                Delivery::Ingested(ingest::Outcome::Deferred { reason }) => {
+                    debug!("the household inbox will be ingested later ({reason})")
+                }
+                Delivery::Ingested(outcome) => debug!("the household inbox ran ({outcome:?})"),
+                Delivery::Nothing => {}
+            }
         }
     });
 }
 
+/// What one delivery pass did, so the loop's logging distinguishes the two jobs.
+#[derive(Debug)]
+enum Delivery {
+    Sent(outbox::Outcome),
+    Ingested(ingest::Outcome),
+    Nothing,
+}
+
 async fn tick(app: &AppHandle, running: &mut Option<Arc<Publisher<SystemClock>>>) -> Outcome {
-    let Ok(root) = datasets::global_root(app) else {
-        return Outcome::NotPublishing;
-    };
-    let Ok(member_sub) = crate::commands::auth::current_subject().await else {
-        return Outcome::NotPublishing;
-    };
-    let Some(household_id) =
-        household_to_publish_to(household_state::load(&root, &member_sub).as_ref())
-    else {
+    let Some((member_sub, household_id)) = member_and_household(app).await else {
         *running = None;
         return Outcome::NotPublishing;
     };
@@ -479,9 +644,75 @@ async fn tick(app: &AppHandle, running: &mut Option<Arc<Publisher<SystemClock>>>
             &ActivePersonalItems {
                 app: app.clone(),
                 member_sub,
+                household_id,
             },
         )
         .await
+}
+
+/// HD-8's delivery half: drain the outbox when the member's own ledger is open, ingest the inboxes
+/// when the household is.
+///
+/// Both jobs are skipped when neither dataset is open, and NEITHER does any work without one: the
+/// queue and the ingest log live in the two dataset files, and this process has at most one open.
+async fn deliver(app: &AppHandle) -> Delivery {
+    let Some((member_sub, household_id)) = member_and_household(app).await else {
+        return Delivery::Nothing;
+    };
+
+    let role = active_role(app, &member_sub, &household_id);
+    if role == ActiveRole::Neither {
+        return Delivery::Nothing;
+    }
+
+    let store = match crate::sync::household_host::brokered_delivery_store(app, &household_id).await
+    {
+        Ok(store) => store,
+        Err(reason) => {
+            return match role {
+                ActiveRole::TheHousehold => {
+                    Delivery::Ingested(ingest::Outcome::Deferred { reason })
+                }
+                _ => Delivery::Sent(outbox::Outcome::Deferred { reason }),
+            }
+        }
+    };
+    let now = SystemClock.now();
+
+    match role {
+        ActiveRole::MyLedger => Delivery::Sent(
+            outbox::drain(
+                &store,
+                &ActiveOutbox {
+                    app: app.clone(),
+                    household_id,
+                    member_sub: member_sub.clone(),
+                },
+                &member_sub,
+                now,
+            )
+            .await,
+        ),
+        ActiveRole::TheHousehold => Delivery::Ingested(
+            ingest::run(
+                &store,
+                &ActiveHouseholdLedger { app: app.clone() },
+                &household_id,
+                now,
+            )
+            .await,
+        ),
+        ActiveRole::Neither => Delivery::Nothing,
+    }
+}
+
+/// The signed-in member and the household they may write to, or `None` for neither.
+async fn member_and_household(app: &AppHandle) -> Option<(String, String)> {
+    let root = datasets::global_root(app).ok()?;
+    let member_sub = crate::commands::auth::current_subject().await.ok()?;
+    let household_id = household_to_publish_to(household_state::load(&root, &member_sub).as_ref())?;
+
+    Some((member_sub, household_id))
 }
 
 #[cfg(test)]
@@ -628,18 +859,23 @@ mod tests {
 
     /// The local tables, as a value a test can edit.
     struct Shared {
-        rows: std::sync::Mutex<Result<Vec<SharedItemRow>, ()>>,
+        rows: std::sync::Mutex<Result<Option<Vec<SharedItemRow>>, ()>>,
     }
 
     impl Shared {
         fn of(rows: Vec<SharedItemRow>) -> Self {
             Self {
-                rows: std::sync::Mutex::new(Ok(rows)),
+                rows: std::sync::Mutex::new(Ok(Some(rows))),
             }
         }
 
         fn set(&self, rows: Vec<SharedItemRow>) {
-            *self.rows.lock().expect("not poisoned") = Ok(rows);
+            *self.rows.lock().expect("not poisoned") = Ok(Some(rows));
+        }
+
+        /// The member's own ledger is closed - the household view is open.
+        fn unreadable(&self) {
+            *self.rows.lock().expect("not poisoned") = Ok(None);
         }
 
         fn fail(&self) {
@@ -648,7 +884,7 @@ mod tests {
     }
 
     impl SharedItems for Shared {
-        fn shared_items(&self) -> Result<Vec<SharedItemRow>, AppError> {
+        fn shared_items(&self) -> Result<Option<Vec<SharedItemRow>>, AppError> {
             self.rows
                 .lock()
                 .expect("not poisoned")
@@ -900,6 +1136,41 @@ mod tests {
             published,
             "the previous projection stands"
         );
+    }
+
+    /// The 39.1 integration fix: while the HOUSEHOLD view is open the member's own ledger is
+    /// closed, so nothing can be read - and "nothing readable" must not be published as "I share
+    /// nothing". The published projection stands untouched until the member switches back.
+    #[tokio::test]
+    async fn opening_the_household_view_does_not_blank_the_published_projection() {
+        let store = FakeStore::default();
+        let shared = Shared::of(vec![account("Joint chequing", 125_000)]);
+        let publisher = publisher(TestClock::at(1_000));
+
+        publisher.poll(&store, &shared).await;
+        publisher.clock.advance(DEBOUNCE_SECONDS);
+        publisher.poll(&store, &shared).await;
+        let published = store.stored(&key()).expect("published");
+        let uploads = store.calls();
+
+        shared.unreadable();
+        publisher.clock.advance(DEBOUNCE_SECONDS * 10);
+        assert_eq!(
+            publisher.poll(&store, &shared).await,
+            Outcome::NotPublishing
+        );
+        publisher.clock.advance(DEBOUNCE_SECONDS * 10);
+        assert_eq!(
+            publisher.poll(&store, &shared).await,
+            Outcome::NotPublishing
+        );
+
+        assert_eq!(
+            store.stored(&key()).expect("still there"),
+            published,
+            "the partner still sees what the member never stopped sharing"
+        );
+        assert_eq!(store.calls(), uploads, "and no request was made at all");
     }
 
     /// Restarting the app must not republish an unchanged projection: the first poll reads the

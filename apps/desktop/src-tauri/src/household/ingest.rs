@@ -1,0 +1,943 @@
+//! The ingest: how a delivered message becomes a household row (HD-8, FR-27, FR-32, NFR-2).
+//!
+//! Runs in the HOUSEHOLD context, once per sync cycle, and does four things per message: read it,
+//! decide whether it has already been applied, apply it through an ORDINARY CAPTURED WRITE (so the
+//! rows replicate to the other member exactly like any other household edit), and write the
+//! immutable `acks/<sub>/<seq>` that tells the sender it may stop delivering.
+//!
+//! IDENTITY IS THE WHOLE CONVERGENCE STORY. Every row a message writes is identified by UUIDv5
+//! over `(member_sub, source_uuid, target kind)`, bound at the insert site (AD-2's natural-key
+//! rule). Both members' computers may ingest the same message — whoever is online first — and
+//! because they derive the same identity from the same three facts, the household ends up with
+//! ONE row rather than one per computer. The `household_ingest_log` row is derived the same way
+//! from `(member_sub, seq)`, so the two computers also agree on WHAT has been applied.
+//!
+//! OUT-OF-ORDER AND DUPLICATE DELIVERY. S3 lists lexicographically and `seq` is time-ordered, so
+//! the normal case is in order; the guarantees do not rely on it:
+//!
+//! - a message applied twice writes the same row twice, which is one row;
+//! - an `assign_remove` is applied even when it finds no row, and is RECORDED as a tombstone;
+//! - an `assign_upsert` whose `seq` is below a recorded removal's is skipped — otherwise a message
+//!   produced before the remove, but delivered after it, would resurrect the copy. A genuine
+//!   re-add carries a higher `seq` and applies normally.
+//!
+//! WHAT IS NOT HERE. The bodies. `assign_upsert` and `assign_remove` are implemented because the
+//! story needs a real row to prove convergence on; `move_bundle`'s body is Story 39.4's and is
+//! registered as DEFERRED — not applied, not acked, not deleted. Guessing it would write wrong
+//! rows, and acking it would let the sender delete the only copy of the bundle.
+
+use chrono::{DateTime, Utc};
+use rusqlite::Connection;
+use tracing::warn;
+
+use crate::db::household_delivery::{self as delivery_db, DeliveredExpense};
+use crate::db::sync_identity::RowUuid;
+use crate::error::AppError;
+use crate::household::inbox::{self, DeliveryStore, InboxAckV1, InboxMessageV1};
+use crate::sync::identity;
+use crate::sync::store::StoreError;
+
+/// The kind of THING a handler writes, which is the third part of a delivered row's identity.
+///
+/// Distinct from the message kind on purpose: `assign_upsert` and `assign_remove` both address an
+/// `assigned_expense`, so they derive the same identity and a remove deletes what an upsert wrote.
+pub const TARGET_ASSIGNED_EXPENSE: &str = "assigned_expense";
+pub const TARGET_MOVED_BUNDLE: &str = "moved_bundle";
+
+/// The household table a handler writes, named once so a remove and an upsert cannot disagree.
+const TABLE_EXPENSES: &str = "expenses";
+
+/// What applying one message did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// A row was created or updated under its derived identity.
+    Row { created: bool },
+    /// The row this message names is gone, or was never here. Still a success: the tombstone is
+    /// recorded, which is what makes a late older upsert stay dead.
+    Tombstone { deleted: bool },
+    /// The message was read and deliberately not applied, and it may be acknowledged: the sender
+    /// has nothing more to do about it.
+    Skipped { reason: &'static str },
+}
+
+/// Why a message was left alone, to be retried on a later cycle. NEVER acknowledged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deferral {
+    /// The household data this message refers to has not arrived yet (a category the other member
+    /// created moments ago). Waiting is right: the household converges through sync.
+    NotYetResolvable,
+    /// No handler is implemented for this kind in this build (`move_bundle`, Story 39.4).
+    NoHandler,
+    /// The payload is not what the kind says it is.
+    Malformed,
+}
+
+impl Deferral {
+    /// A FIXED label, never the payload and never a value (AD-16).
+    pub fn label(&self) -> &'static str {
+        match self {
+            Deferral::NotYetResolvable => "not_yet_resolvable",
+            Deferral::NoHandler => "no_handler",
+            Deferral::Malformed => "malformed",
+        }
+    }
+}
+
+/// One kind's handler: what it writes, and the table it writes into.
+///
+/// A table of function pointers rather than a trait object, for the reason the registry itself is
+/// a table: the set of kinds is closed by the contract (`client::INBOX_MESSAGE_KINDS`), and a test
+/// below fails if the two ever disagree.
+///
+/// The doubled `Result` is the distinction the whole story turns on: the OUTER error is a real
+/// failure (the database), the INNER one is "this message is not applicable yet or not applicable
+/// here" — and only the inner one leaves the object unacknowledged and intact.
+type Handle = fn(&Connection, &Context<'_>) -> Result<Result<Applied, Deferral>, AppError>;
+
+/// Everything a handler is given: the message, the identity its row must have, and the clock.
+pub struct Context<'a> {
+    pub message: &'a InboxMessageV1,
+    pub identity: RowUuid,
+    pub now: &'a str,
+}
+
+/// One entry of the dispatcher.
+pub struct Registered {
+    /// The message kind, from the contract.
+    pub kind: &'static str,
+    /// The kind of thing the handler writes — the third part of the row identity.
+    pub target: &'static str,
+    /// `None` for a kind whose body no shipped story has fixed yet: the message is deferred, never
+    /// guessed at and never acknowledged.
+    pub handle: Option<Handle>,
+}
+
+/// Every kind the contract declares, with the handler that applies it.
+pub const HANDLERS: &[Registered] = &[
+    Registered {
+        kind: inbox::KIND_ASSIGN_UPSERT,
+        target: TARGET_ASSIGNED_EXPENSE,
+        handle: Some(apply_assign_upsert),
+    },
+    Registered {
+        kind: inbox::KIND_ASSIGN_REMOVE,
+        target: TARGET_ASSIGNED_EXPENSE,
+        handle: Some(apply_assign_remove),
+    },
+    // Story 39.4 owns this body. Registered rather than absent, so the ingest reports a known
+    // kind it cannot yet apply instead of an unknown one.
+    Registered {
+        kind: inbox::KIND_MOVE_BUNDLE,
+        target: TARGET_MOVED_BUNDLE,
+        handle: None,
+    },
+];
+
+pub fn handler_for(kind: &str) -> Option<&'static Registered> {
+    HANDLERS.iter().find(|entry| entry.kind == kind)
+}
+
+/// The generic, idempotent apply: one message, one captured transaction.
+///
+/// The ORDER inside the transaction is the guarantee. The row is written and the
+/// `household_ingest_log` entry is written with it, so there is no state in which a row exists
+/// that nothing remembers applying, and none in which the log says a message was applied but its
+/// row was rolled back.
+pub fn apply_one(
+    conn: &Connection,
+    message: &InboxMessageV1,
+    now: DateTime<Utc>,
+) -> Result<Result<Applied, Deferral>, AppError> {
+    let Some(registered) = handler_for(&message.kind) else {
+        // A kind from a later build. Left alone and NOT acknowledged: a build that understands it
+        // will apply it, and acking it here would let the sender delete it first.
+        return Ok(Err(Deferral::NoHandler));
+    };
+    let Some(handle) = registered.handle else {
+        return Ok(Err(Deferral::NoHandler));
+    };
+
+    if delivery_db::is_applied(conn, &message.member_sub, &message.seq)? {
+        return Ok(Ok(Applied::Skipped {
+            reason: "already_applied",
+        }));
+    }
+
+    let Some(source_uuid) = message.source_uuid.as_deref() else {
+        // Every kind this build applies is about one personal row. A message without one cannot be
+        // given an identity, and an identity is what makes it converge.
+        return Ok(Err(Deferral::Malformed));
+    };
+
+    let row_identity =
+        identity::household_delivered_row(&message.member_sub, source_uuid, registered.target);
+    let hyphenated = uuid::Uuid::from_bytes(row_identity).to_string();
+    let stamp = now.to_rfc3339();
+
+    // The tombstone rule. Checked BEFORE the handler, so a resurrection is never written and then
+    // deleted — the household must not show a copy the other member removed, even briefly.
+    if message.kind != inbox::KIND_ASSIGN_REMOVE
+        && delivery_db::removed_after(conn, &hyphenated, inbox::KIND_ASSIGN_REMOVE, &message.seq)?
+    {
+        record(conn, message, Some(&hyphenated), &stamp)?;
+        return Ok(Ok(Applied::Skipped {
+            reason: "removed_later",
+        }));
+    }
+
+    let context = Context {
+        message,
+        identity: row_identity,
+        now: &stamp,
+    };
+
+    match handle(conn, &context)? {
+        Ok(applied) => {
+            record(conn, message, Some(&hyphenated), &stamp)?;
+            Ok(Ok(applied))
+        }
+        Err(deferral) => Ok(Err(deferral)),
+    }
+}
+
+fn record(
+    conn: &Connection,
+    message: &InboxMessageV1,
+    row_identity: Option<&str>,
+    at: &str,
+) -> Result<(), AppError> {
+    let id = delivery_db::record_applied(
+        conn,
+        &message.member_sub,
+        &message.seq,
+        &message.kind,
+        row_identity,
+        at,
+    )?;
+
+    // AD-2: a `Natural` table's identity is mapped at its insert site, so the member's two
+    // computers record one row rather than two.
+    let derived = identity::household_ingest_log(&message.member_sub, &message.seq);
+    identity::ensure_derived(conn, "household_ingest_log", id, &derived)?;
+
+    Ok(())
+}
+
+/// `assign_upsert` (FR-24, Story 39.2's write): the household copy of a personal expense.
+///
+/// An ordinary `expenses` row with NO account — the card that paid is the member's — carrying
+/// `from_member_sub` so the household can tell joint spending from what a member added.
+fn apply_assign_upsert(
+    conn: &Connection,
+    context: &Context<'_>,
+) -> Result<Result<Applied, Deferral>, AppError> {
+    let body = &context.message.body;
+    let Some(merchant) = text(body, "merchant") else {
+        return Ok(Err(Deferral::Malformed));
+    };
+    let Some(date) = text(body, "date") else {
+        return Ok(Err(Deferral::Malformed));
+    };
+    let Some(amount_cents) = body
+        .get("amount_cents")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|amount| *amount > 0)
+    else {
+        return Ok(Err(Deferral::Malformed));
+    };
+
+    let category_uuid = body
+        .get("category_uuid")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| uuid::Uuid::parse_str(text).ok())
+        .map(|uuid| *uuid.as_bytes());
+    let category_name = body
+        .get("category_name")
+        .and_then(serde_json::Value::as_str);
+
+    // "Not here yet" is a DEFERRAL and not a failure: the household budget converges through
+    // sync, so the right answer is to wait rather than to invent a category or drop the expense.
+    let Some(category_id) =
+        delivery_db::household_category(conn, category_uuid.as_ref(), category_name)?
+    else {
+        return Ok(Err(Deferral::NotYetResolvable));
+    };
+
+    let created = delivery_db::upsert_delivered_expense(
+        conn,
+        &context.identity,
+        &DeliveredExpense {
+            merchant: &merchant,
+            amount_cents,
+            date: &date,
+            budget_category_id: category_id,
+            from_member_sub: &context.message.member_sub,
+        },
+        context.now,
+    )?;
+
+    Ok(Ok(Applied::Row { created }))
+}
+
+/// `assign_remove` (FR-26): the household copy goes, restorable for 30 days like any captured
+/// delete. Applied even when there is nothing to delete — see the module header.
+fn apply_assign_remove(
+    conn: &Connection,
+    context: &Context<'_>,
+) -> Result<Result<Applied, Deferral>, AppError> {
+    let deleted = delivery_db::delete_delivered_row(conn, TABLE_EXPENSES, &context.identity)?;
+
+    Ok(Ok(Applied::Tombstone { deleted }))
+}
+
+fn text(body: &serde_json::Value, member: &str) -> Option<String> {
+    body.get(member)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+// ---------------------------------------------------------------------------
+// The cycle
+// ---------------------------------------------------------------------------
+
+/// The household ledger, as the cycle needs it. A port, so the cycle's decisions are testable
+/// without Tauri and so the production writer is the only thing that knows about `DbState`.
+pub trait HouseholdLedger {
+    /// `(member_sub, seq)` for everything already applied here, so a listing is filtered without
+    /// one GET per object.
+    fn applied(&self) -> Result<Vec<delivery_db::IngestedRow>, AppError>;
+
+    /// One message, in ONE ordinary captured write.
+    fn apply(
+        &self,
+        message: &InboxMessageV1,
+        now: DateTime<Utc>,
+    ) -> Result<Result<Applied, Deferral>, AppError>;
+}
+
+/// What one cycle did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Idle,
+    Ingested {
+        applied: usize,
+        acked: usize,
+        deferred: usize,
+        rejected: usize,
+    },
+    /// The store or the local ledger failed. The objects are immutable and still there, so the
+    /// next cycle retries from exactly the same state.
+    Deferred {
+        reason: String,
+    },
+}
+
+/// One pass over every member's inbox.
+///
+/// Every member's, including this member's own: a copy of my expense in the household budget is
+/// made by whichever computer ingests the message, and mine is as entitled to do it as my
+/// partner's. The identity is what keeps that from being two copies.
+pub async fn run<S: DeliveryStore, L: HouseholdLedger>(
+    store: &S,
+    ledger: &L,
+    household_id: &str,
+    now: DateTime<Utc>,
+) -> Outcome {
+    let listed = match store.list(inbox::INBOX_PREFIX).await {
+        Ok(listed) => listed,
+        Err(error) => return deferred_store(&error),
+    };
+
+    let applied = match ledger.applied() {
+        Ok(rows) => rows,
+        Err(error) => return deferred_local(&error),
+    };
+    let known: std::collections::HashSet<(String, String)> = applied
+        .into_iter()
+        .map(|row| (row.member_sub, row.seq))
+        .collect();
+
+    // Sorted, so one member's stream is applied in the order it was produced. The guarantees do
+    // not depend on it (see the module header) — it is what keeps the common case free of
+    // deferrals.
+    let mut keys: Vec<(String, String)> = listed
+        .into_iter()
+        .filter_map(|entry| inbox::parse_key(inbox::INBOX_PREFIX, &entry.key))
+        .filter(|key| !known.contains(key))
+        .collect();
+    keys.sort_by(|left, right| left.1.cmp(&right.1));
+
+    if keys.is_empty() {
+        return Outcome::Idle;
+    }
+
+    let mut counts = (0_usize, 0_usize, 0_usize, 0_usize);
+
+    for (member_sub, seq) in keys {
+        let key = inbox::inbox_key(&member_sub, &seq);
+        let bytes = match store.get(&key).await {
+            Ok(bytes) => bytes,
+            Err(StoreError::NotFound) => continue,
+            Err(error) => return deferred_store(&error),
+        };
+
+        let message = match inbox::decode(&bytes) {
+            Ok(message) => message,
+            Err(error) => {
+                // An object that is not a message this build can read. Counted and left alone: it
+                // is immutable, so there is nothing to repair, and acking it would let the sender
+                // delete the one copy a later build could read.
+                warn!("a household inbox object is unreadable ({error})");
+                counts.3 += 1;
+                continue;
+            }
+        };
+
+        // HD-3 makes `inbox/<sub>/` writable by `<sub>` alone, so a payload claiming another
+        // member is either a bug or a forgery. Refused, never attributed: the identity of every
+        // row this message would write is derived from `member_sub`.
+        if message.member_sub != member_sub
+            || message.seq != seq
+            || message.household_id != household_id
+        {
+            warn!("a household inbox object does not match the key it was found under");
+            counts.3 += 1;
+            continue;
+        }
+
+        match ledger.apply(&message, now) {
+            Ok(Ok(_)) => {
+                counts.0 += 1;
+                match acknowledge(store, &member_sub, &seq, now).await {
+                    Ok(()) => counts.1 += 1,
+                    Err(outcome) => return outcome,
+                }
+            }
+            Ok(Err(_deferral)) => counts.2 += 1,
+            Err(error) => return deferred_local(&error),
+        }
+    }
+
+    Outcome::Ingested {
+        applied: counts.0,
+        acked: counts.1,
+        deferred: counts.2,
+        rejected: counts.3,
+    }
+}
+
+/// Writes `acks/<sub>/<seq>`, immutably. An ack another computer already wrote is a success: both
+/// members ingest, and the first one there is the one that answers.
+async fn acknowledge<S: DeliveryStore>(
+    store: &S,
+    member_sub: &str,
+    seq: &str,
+    now: DateTime<Utc>,
+) -> Result<(), Outcome> {
+    let ack = InboxAckV1 {
+        format_version: crate::household::client::INBOX_FORMAT_VERSION,
+        member_sub: member_sub.to_string(),
+        seq: seq.to_string(),
+        ingested_at: now.to_rfc3339(),
+    };
+    let body = inbox::encode_ack(&ack).map_err(|error| deferred_local(&error))?;
+
+    match store
+        .put_immutable(&inbox::ack_key(member_sub, seq), body)
+        .await
+    {
+        // Byte-different because the other computer stamped its own `ingested_at`: the sender only
+        // ever reads that the ack EXISTS, so this is converged, not a conflict.
+        Ok(()) | Err(StoreError::ContentHashMismatch) | Err(StoreError::PreconditionFailed) => {
+            Ok(())
+        }
+        Err(error) => Err(deferred_store(&error)),
+    }
+}
+
+fn deferred_local(_error: &AppError) -> Outcome {
+    Outcome::Deferred {
+        reason: "local_ledger".to_string(),
+    }
+}
+
+fn deferred_store(error: &StoreError) -> Outcome {
+    Outcome::Deferred {
+        reason: match error {
+            StoreError::NotFound => "not_found",
+            StoreError::PreconditionFailed | StoreError::ConditionalConflict => "conflict",
+            StoreError::ContentHashMismatch => "content_mismatch",
+            StoreError::Forbidden => "forbidden",
+            StoreError::CredentialsExpired => "credentials_expired",
+            StoreError::MalformedObject { .. } => "malformed_object",
+            StoreError::InvalidKey { .. } => "invalid_key",
+            StoreError::Transport { .. } => "transport",
+        }
+        .to_string(),
+    }
+}
+
+/// The ledger of whichever dataset the caller hands over: one ordinary captured write per message.
+pub struct DatasetLedger<'a> {
+    pub dataset: &'a crate::db::ActiveDataset,
+}
+
+impl HouseholdLedger for DatasetLedger<'_> {
+    fn applied(&self) -> Result<Vec<delivery_db::IngestedRow>, AppError> {
+        let conn = self.dataset.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+        delivery_db::applied_messages(conn)
+    }
+
+    fn apply(
+        &self,
+        message: &InboxMessageV1,
+        now: DateTime<Utc>,
+    ) -> Result<Result<Applied, Deferral>, AppError> {
+        // ORDINARY CAPTURED WRITE (HD-8): the rows this writes replicate to the other member
+        // through the same log, segment and apply path as any household edit.
+        self.dataset.write(|tx| apply_one(tx, message, now))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::household::inbox::ListedKey;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    const HID: &str = "7f3c2b10-5d6e-4a21-9c84-1b2d3e4f5a60";
+    const SUB: &str = "66666666-7777-8888-9999-000000000000";
+    const OTHER: &str = "77777777-8888-9999-aaaa-000000000000";
+
+    #[derive(Default)]
+    struct FakeStore {
+        objects: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    impl FakeStore {
+        fn holding(messages: &[InboxMessageV1]) -> Self {
+            let store = Self::default();
+            for message in messages {
+                store.objects.lock().expect("not poisoned").insert(
+                    inbox::inbox_key(&message.member_sub, &message.seq),
+                    inbox::encode(message).expect("it encodes"),
+                );
+            }
+            store
+        }
+
+        fn put(&self, key: &str, body: Vec<u8>) {
+            self.objects
+                .lock()
+                .expect("not poisoned")
+                .insert(key.to_string(), body);
+        }
+
+        fn has(&self, key: &str) -> bool {
+            self.objects.lock().expect("not poisoned").contains_key(key)
+        }
+    }
+
+    impl DeliveryStore for FakeStore {
+        async fn list(&self, prefix: &str) -> Result<Vec<ListedKey>, StoreError> {
+            Ok(self
+                .objects
+                .lock()
+                .expect("not poisoned")
+                .keys()
+                .filter(|key| key.starts_with(prefix))
+                .map(|key| ListedKey { key: key.clone() })
+                .collect())
+        }
+
+        async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {
+            self.objects
+                .lock()
+                .expect("not poisoned")
+                .get(key)
+                .cloned()
+                .ok_or(StoreError::NotFound)
+        }
+
+        async fn put_immutable(&self, key: &str, body: Vec<u8>) -> Result<(), StoreError> {
+            let mut objects = self.objects.lock().expect("not poisoned");
+            match objects.get(key) {
+                Some(stored) if *stored == body => Ok(()),
+                Some(_) => Err(StoreError::ContentHashMismatch),
+                None => {
+                    objects.insert(key.to_string(), body);
+                    Ok(())
+                }
+            }
+        }
+
+        async fn delete(&self, key: &str) -> Result<(), StoreError> {
+            self.objects.lock().expect("not poisoned").remove(key);
+            Ok(())
+        }
+    }
+
+    /// A household dataset with a category, and nothing else.
+    struct Household {
+        _dir: tempfile::TempDir,
+        conn: Connection,
+        category_name: String,
+    }
+
+    impl Household {
+        fn new() -> Self {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let conn = crate::db::test_dataset::migrated_dataset(&dir.path().join("nixus.db"));
+            conn.execute(
+                "INSERT INTO budget_groups (name, sort_order) VALUES ('Food', 0)",
+                [],
+            )
+            .expect("the group inserts");
+            let group = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO budget_categories (group_id, name, target_cents) VALUES (?1, 'Groceries', 0)",
+                [group],
+            )
+            .expect("the category inserts");
+
+            Self {
+                _dir: dir,
+                conn,
+                category_name: "Groceries".to_string(),
+            }
+        }
+
+        fn expenses(&self) -> Vec<(String, i64, Option<i64>, Option<String>)> {
+            let mut statement = self
+                .conn
+                .prepare("SELECT merchant, amount_cents, account_id, from_member_sub FROM expenses")
+                .expect("the query prepares");
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .expect("it reads");
+
+            rows.collect::<Result<Vec<_>, _>>().expect("rows")
+        }
+    }
+
+    impl HouseholdLedger for Household {
+        fn applied(&self) -> Result<Vec<delivery_db::IngestedRow>, AppError> {
+            delivery_db::applied_messages(&self.conn)
+        }
+
+        fn apply(
+            &self,
+            message: &InboxMessageV1,
+            now: DateTime<Utc>,
+        ) -> Result<Result<Applied, Deferral>, AppError> {
+            apply_one(&self.conn, message, now)
+        }
+    }
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).expect("a valid instant")
+    }
+
+    fn assign(seq: &str, source: &str, amount_cents: i64, category: &str) -> InboxMessageV1 {
+        InboxMessageV1 {
+            format_version: 1,
+            kind: inbox::KIND_ASSIGN_UPSERT.to_string(),
+            household_id: HID.to_string(),
+            member_sub: SUB.to_string(),
+            seq: seq.to_string(),
+            created_at: "2026-12-02T12:00:00Z".to_string(),
+            source_uuid: Some(source.to_string()),
+            body: serde_json::json!({
+                "merchant": "Costco",
+                "amount_cents": amount_cents,
+                "date": "2026-12-01",
+                "category_name": category,
+            }),
+        }
+    }
+
+    fn remove(seq: &str, source: &str) -> InboxMessageV1 {
+        InboxMessageV1 {
+            format_version: 1,
+            kind: inbox::KIND_ASSIGN_REMOVE.to_string(),
+            household_id: HID.to_string(),
+            member_sub: SUB.to_string(),
+            seq: seq.to_string(),
+            created_at: "2026-12-02T12:00:00Z".to_string(),
+            source_uuid: Some(source.to_string()),
+            body: serde_json::Value::Null,
+        }
+    }
+
+    const SOURCE: &str = "11111111-1111-1111-1111-111111111111";
+
+    /// AC 3: a new message is applied and acknowledged, and the copy is an expense with no account
+    /// carrying who delivered it.
+    #[tokio::test]
+    async fn a_new_message_is_applied_and_acknowledged() {
+        let message = assign("0000000001000-aaaaaaaa-0000", SOURCE, 12_884, "Groceries");
+        let store = FakeStore::holding(std::slice::from_ref(&message));
+        let household = Household::new();
+
+        assert_eq!(
+            run(&store, &household, HID, at(1_000)).await,
+            Outcome::Ingested {
+                applied: 1,
+                acked: 1,
+                deferred: 0,
+                rejected: 0
+            }
+        );
+        assert_eq!(
+            household.expenses(),
+            vec![("Costco".to_string(), 12_884, None, Some(SUB.to_string()))]
+        );
+        assert!(store.has(&inbox::ack_key(SUB, &message.seq)));
+
+        assert_eq!(
+            run(&store, &household, HID, at(1_010)).await,
+            Outcome::Idle,
+            "an applied message is not read again"
+        );
+    }
+
+    /// AC 4, duplicate delivery: the same message read twice is one row.
+    #[tokio::test]
+    async fn the_same_message_applied_twice_is_one_row() {
+        let message = assign("0000000001000-aaaaaaaa-0000", SOURCE, 12_884, "Groceries");
+        let household = Household::new();
+
+        for _ in 0..2 {
+            let store = FakeStore::holding(std::slice::from_ref(&message));
+            run(&store, &household, HID, at(1_000)).await;
+        }
+        // And once more with the log cleared, which is the strongest form of the claim: even a
+        // computer that has forgotten it applied the message writes the same row.
+        household
+            .conn
+            .execute("DELETE FROM household_ingest_log", [])
+            .expect("the log clears");
+        let store = FakeStore::holding(&[message]);
+        run(&store, &household, HID, at(1_000)).await;
+
+        assert_eq!(household.expenses().len(), 1);
+    }
+
+    /// AC 4, reordering + the tombstone rule: a remove delivered BEFORE its upsert leaves no row,
+    /// and the older upsert does not resurrect it.
+    #[tokio::test]
+    async fn a_remove_delivered_before_its_upsert_leaves_no_row() {
+        let household = Household::new();
+
+        let store = FakeStore::holding(&[remove("0000000002000-aaaaaaaa-0000", SOURCE)]);
+        assert!(matches!(
+            run(&store, &household, HID, at(2_000)).await,
+            Outcome::Ingested { applied: 1, .. }
+        ));
+        assert!(household.expenses().is_empty());
+
+        let store = FakeStore::holding(&[assign(
+            "0000000001000-aaaaaaaa-0000",
+            SOURCE,
+            12_884,
+            "Groceries",
+        )]);
+        assert!(matches!(
+            run(&store, &household, HID, at(2_010)).await,
+            Outcome::Ingested { applied: 1, .. }
+        ));
+        assert!(
+            household.expenses().is_empty(),
+            "an upsert produced before the remove must not resurrect the copy"
+        );
+    }
+
+    /// The other half of the same rule: a genuine re-add, produced AFTER the remove, applies.
+    #[tokio::test]
+    async fn a_later_upsert_after_a_remove_applies() {
+        let household = Household::new();
+
+        let store = FakeStore::holding(&[
+            remove("0000000002000-aaaaaaaa-0000", SOURCE),
+            assign("0000000003000-aaaaaaaa-0000", SOURCE, 500, "Groceries"),
+        ]);
+        run(&store, &household, HID, at(3_000)).await;
+
+        assert_eq!(household.expenses().len(), 1);
+        assert_eq!(household.expenses()[0].1, 500);
+    }
+
+    /// An edit of an assigned original updates the same copy rather than adding a second one.
+    #[tokio::test]
+    async fn an_edit_updates_the_same_copy() {
+        let household = Household::new();
+        let store = FakeStore::holding(&[
+            assign("0000000001000-aaaaaaaa-0000", SOURCE, 12_884, "Groceries"),
+            assign("0000000002000-aaaaaaaa-0000", SOURCE, 13_000, "Groceries"),
+        ]);
+
+        run(&store, &household, HID, at(2_000)).await;
+
+        assert_eq!(household.expenses().len(), 1);
+        assert_eq!(household.expenses()[0].1, 13_000);
+    }
+
+    /// A category that has not replicated yet DEFERS: nothing is applied, nothing is acked, and
+    /// the next cycle tries again.
+    #[tokio::test]
+    async fn a_category_that_is_not_here_yet_defers_without_acknowledging() {
+        let household = Household::new();
+        let message = assign("0000000001000-aaaaaaaa-0000", SOURCE, 100, "Restaurants");
+        let store = FakeStore::holding(std::slice::from_ref(&message));
+
+        assert_eq!(
+            run(&store, &household, HID, at(1_000)).await,
+            Outcome::Ingested {
+                applied: 0,
+                acked: 0,
+                deferred: 1,
+                rejected: 0
+            }
+        );
+        assert!(household.expenses().is_empty());
+        assert!(
+            !store.has(&inbox::ack_key(SUB, &message.seq)),
+            "an unapplied message is never acknowledged — the sender must not delete it"
+        );
+
+        household
+            .conn
+            .execute(
+                "INSERT INTO budget_categories (group_id, name, target_cents) VALUES (1, 'Restaurants', 0)",
+                [],
+            )
+            .expect("the category arrives");
+
+        assert!(matches!(
+            run(&store, &household, HID, at(1_010)).await,
+            Outcome::Ingested { applied: 1, .. }
+        ));
+        assert_eq!(household.expenses().len(), 1);
+    }
+
+    /// `move_bundle` is registered and deferred (Story 39.4): not applied, not acknowledged, not
+    /// lost.
+    #[tokio::test]
+    async fn a_move_bundle_is_deferred_rather_than_guessed_at() {
+        let household = Household::new();
+        let mut bundle = assign("0000000001000-aaaaaaaa-0000", SOURCE, 1, "Groceries");
+        bundle.kind = inbox::KIND_MOVE_BUNDLE.to_string();
+        let store = FakeStore::holding(&[bundle.clone()]);
+
+        assert_eq!(
+            run(&store, &household, HID, at(1_000)).await,
+            Outcome::Ingested {
+                applied: 0,
+                acked: 0,
+                deferred: 1,
+                rejected: 0
+            }
+        );
+        assert!(household.expenses().is_empty());
+        assert!(!store.has(&inbox::ack_key(SUB, &bundle.seq)));
+    }
+
+    /// HD-3's single-writer rule, read from this side: a payload claiming a member other than the
+    /// prefix it was found under is refused, never attributed.
+    #[tokio::test]
+    async fn a_payload_claiming_another_member_is_refused() {
+        let household = Household::new();
+        let mut forged = assign("0000000001000-aaaaaaaa-0000", SOURCE, 100, "Groceries");
+        forged.member_sub = OTHER.to_string();
+        let store = FakeStore::default();
+        store.put(
+            &inbox::inbox_key(SUB, &forged.seq),
+            inbox::encode(&forged).expect("encodes"),
+        );
+
+        assert_eq!(
+            run(&store, &household, HID, at(1_000)).await,
+            Outcome::Ingested {
+                applied: 0,
+                acked: 0,
+                deferred: 0,
+                rejected: 1
+            }
+        );
+        assert!(household.expenses().is_empty());
+    }
+
+    /// A message addressed at another household is refused even if it somehow appears here.
+    #[tokio::test]
+    async fn a_message_for_another_household_is_refused() {
+        let household = Household::new();
+        let mut stray = assign("0000000001000-aaaaaaaa-0000", SOURCE, 100, "Groceries");
+        stray.household_id = "00000000-0000-0000-0000-000000000000".to_string();
+        let store = FakeStore::holding(&[stray]);
+
+        assert!(matches!(
+            run(&store, &household, HID, at(1_000)).await,
+            Outcome::Ingested { rejected: 1, .. }
+        ));
+    }
+
+    /// An unreadable object is counted and left alone, never acked: it is immutable, so a later
+    /// build is the only thing that can read it.
+    #[tokio::test]
+    async fn an_unreadable_object_is_left_alone() {
+        let household = Household::new();
+        let store = FakeStore::default();
+        store.put(
+            &inbox::inbox_key(SUB, "0000000001000-aaaaaaaa-0000"),
+            b"not an object".to_vec(),
+        );
+
+        assert!(matches!(
+            run(&store, &household, HID, at(1_000)).await,
+            Outcome::Ingested { rejected: 1, .. }
+        ));
+        assert!(!store.has(&inbox::ack_key(SUB, "0000000001000-aaaaaaaa-0000")));
+    }
+
+    /// The dispatcher covers exactly the contract's closed set of kinds, so a kind added to
+    /// `packages/shared` cannot be silently unhandled.
+    #[test]
+    fn every_contract_kind_is_registered_exactly_once() {
+        let registered: Vec<&str> = HANDLERS.iter().map(|entry| entry.kind).collect();
+
+        assert_eq!(
+            registered,
+            crate::household::client::INBOX_MESSAGE_KINDS.to_vec()
+        );
+        assert!(handler_for("settle_up").is_none());
+    }
+
+    /// The identity rule the whole story rests on: the same three facts, the same uuid — and the
+    /// remove's identity is the upsert's.
+    #[test]
+    fn a_removes_identity_is_its_upserts() {
+        let upsert = identity::household_delivered_row(SUB, SOURCE, TARGET_ASSIGNED_EXPENSE);
+
+        assert_eq!(
+            upsert,
+            identity::household_delivered_row(SUB, SOURCE, TARGET_ASSIGNED_EXPENSE),
+            "two computers derive one identity"
+        );
+        assert_ne!(
+            upsert,
+            identity::household_delivered_row(OTHER, SOURCE, TARGET_ASSIGNED_EXPENSE),
+            "the same personal row delivered by two members is two household rows"
+        );
+        assert_ne!(
+            upsert,
+            identity::household_delivered_row(SUB, SOURCE, TARGET_MOVED_BUNDLE),
+            "an assignment and a move of one row are different things"
+        );
+    }
+}

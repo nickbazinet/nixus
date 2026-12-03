@@ -607,6 +607,74 @@ impl crate::household::contributions::ProjectionSource for BrokeredProjectionSto
     }
 }
 
+/// The one implementation of `household::inbox::DeliveryStore` (Story 39.1, HD-8): the outbox's
+/// uploads and deletions, and the ingest's listing, reads and acks, on the same brokered session.
+///
+/// A WRITABLE session is required and a read-only (grace) one yields no store: every one of the
+/// four operations exists to write or to delete, and HD-9 refuses both for a lapsed member. The
+/// session policy would refuse anyway — this just keeps the member from spending requests
+/// discovering it.
+pub(crate) async fn brokered_delivery_store(
+    app: &AppHandle,
+    household_id: &str,
+) -> Result<BrokeredDeliveryStore, String> {
+    let credentials = brokered_credentials(app).await?;
+    let brokered = HouseholdCredentialSource::new(household_id, credentials.as_ref())
+        .credentials()
+        .await
+        // The same fixed labels the projection store maps, spelled here rather than shared:
+        // this function has to stand on its own (AD-16 — a fixed label, never the broker's prose).
+        .map_err(|error| match error {
+            super::scope::ScopeCredentialError::Household(
+                crate::household::credentials::CredentialsError::Refused(_),
+            ) => "refused".to_string(),
+            super::scope::ScopeCredentialError::Household(
+                crate::household::credentials::CredentialsError::PrefixMismatch,
+            ) => "prefix_mismatch".to_string(),
+            _ => "unusable".to_string(),
+        })?;
+
+    if brokered.read_only {
+        return Err("read_only".to_string());
+    }
+
+    Ok(BrokeredDeliveryStore(S3ObjectStore::for_brokered(
+        &brokered,
+    )))
+}
+
+pub(crate) struct BrokeredDeliveryStore(S3ObjectStore);
+
+impl crate::household::inbox::DeliveryStore for BrokeredDeliveryStore {
+    async fn list(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<crate::household::inbox::ListedKey>, StoreError> {
+        Ok(self
+            .0
+            .list(prefix)
+            .await?
+            .into_iter()
+            .map(|listed| crate::household::inbox::ListedKey { key: listed.key })
+            .collect())
+    }
+
+    async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {
+        self.0.get(key).await.map(|stored| stored.bytes)
+    }
+
+    /// `If-None-Match: *`. An existing key holding byte-identical content is `AlreadyStored`,
+    /// which the port reports as success — see `household::inbox`'s module header on why a
+    /// re-upload after a crash has to be free.
+    async fn put_immutable(&self, key: &str, body: Vec<u8>) -> Result<(), StoreError> {
+        self.0.put_immutable(key, body).await.map(|_| ())
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        self.0.delete(key).await
+    }
+}
+
 /// HD-9's REGAIN path, on demand: brokers a fresh session and answers the access level it granted.
 ///
 /// The engine already records the level on every connect, but a brokered session is reused until
