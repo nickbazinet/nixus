@@ -47,6 +47,10 @@ pub struct SentRow {
 pub struct IngestedRow {
     pub member_sub: String,
     pub seq: String,
+    /// Whether `acks/<sub>/<seq>` has been written for it. A message that was applied but not
+    /// acknowledged is the one case the ingest must come BACK to: the apply is committed, so
+    /// nothing may be re-applied, and the sender is still waiting to hear it may stop delivering.
+    pub acked: bool,
 }
 
 /// Writes one message into the CALLER's transaction (AC 1).
@@ -208,22 +212,46 @@ pub fn forget(conn: &Connection, id: i64) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Every message this household dataset has already applied, as `(member_sub, seq)`.
+/// Every message this household dataset has already applied, as `(member_sub, seq)` plus whether
+/// it has been acknowledged.
 ///
 /// Read whole rather than asked per key: it is one small table, the listing it filters is of the
 /// same size, and a per-key query inside the ingest loop would be one statement per object every
 /// sync cycle forever.
 pub fn applied_messages(conn: &Connection) -> Result<Vec<IngestedRow>, AppError> {
     let mut statement =
-        conn.prepare("SELECT member_sub, seq FROM household_ingest_log ORDER BY seq")?;
+        conn.prepare("SELECT member_sub, seq, acked_at FROM household_ingest_log ORDER BY seq")?;
     let rows = statement.query_map([], |row| {
         Ok(IngestedRow {
             member_sub: row.get(0)?,
             seq: row.get(1)?,
+            acked: row.get::<_, Option<String>>(2)?.is_some(),
         })
     })?;
 
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Records that `acks/<sub>/<seq>` is in the bucket. Only ever called after the store said so.
+///
+/// Separate from [`record_applied`] because the two happen at different moments and can fail
+/// independently: the apply is a local transaction, the ack is a remote PUT, and the whole reason
+/// this column exists is that the second one can fail on its own (39.1 review finding).
+/// CAPTURE-SANCTIONED (AD-3): every caller reaches this through `ActiveDataset::write` —
+/// `household::ingest`'s cycle is its only one.
+pub fn record_acknowledged(
+    conn: &Connection,
+    member_sub: &str,
+    seq: &str,
+    at: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE household_ingest_log SET acked_at = ?3 \
+         WHERE member_sub = ?1 AND seq = ?2 AND acked_at IS NULL",
+        params![member_sub, seq, at],
+    )?;
+
+    Ok(())
 }
 
 /// Whether this message has already been applied on this computer.
@@ -559,6 +587,46 @@ mod tests {
         assert!(is_applied(&conn, SUB, "seq-1").expect("reads"));
         assert!(!is_applied(&conn, SUB, "seq-2").expect("reads"));
         assert_eq!(applied_messages(&conn).expect("reads").len(), 1);
+    }
+
+    /// REVIEW FIX (39.1): the apply and the ACK are recorded separately, so a message whose ack
+    /// never reached the bucket is still answerable.
+    #[test]
+    fn an_applied_message_owes_an_ack_until_one_is_recorded() {
+        let (_dir, conn) = dataset();
+
+        record_applied(&conn, SUB, "seq-1", "assign_upsert", None, "t").expect("recorded");
+        assert_eq!(
+            applied_messages(&conn).expect("reads"),
+            vec![IngestedRow {
+                member_sub: SUB.to_string(),
+                seq: "seq-1".to_string(),
+                acked: false,
+            }],
+            "applied is not acknowledged"
+        );
+
+        record_acknowledged(&conn, SUB, "seq-1", "2026-12-02T00:00:09Z").expect("acknowledged");
+        assert!(applied_messages(&conn).expect("reads")[0].acked);
+
+        let stamp: Option<String> = conn
+            .query_row(
+                "SELECT acked_at FROM household_ingest_log WHERE seq = 'seq-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reads");
+        record_acknowledged(&conn, SUB, "seq-1", "2026-12-09T00:00:00Z").expect("again");
+        assert_eq!(
+            conn.query_row(
+                "SELECT acked_at FROM household_ingest_log WHERE seq = 'seq-1'",
+                [],
+                |row| row.get::<_, Option<String>>(0)
+            )
+            .expect("reads"),
+            stamp,
+            "the first ack's instant stands; a retry does not move it"
+        );
     }
 
     /// The tombstone rule, at the SQL level.

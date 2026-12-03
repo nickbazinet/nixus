@@ -238,6 +238,12 @@ fn apply_assign_upsert(
     let Some(date) = text(body, "date") else {
         return Ok(Err(Deferral::Malformed));
     };
+    // A real calendar date, not just a non-empty string: every surface that reads an expense
+    // parses `date` as `YYYY-MM-DD`, so a message carrying anything else would write a row the
+    // household's own budget could not place in a month.
+    if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
+        return Ok(Err(Deferral::Malformed));
+    }
     let Some(amount_cents) = body
         .get("amount_cents")
         .and_then(serde_json::Value::as_i64)
@@ -305,8 +311,9 @@ fn text(body: &serde_json::Value, member: &str) -> Option<String> {
 /// The household ledger, as the cycle needs it. A port, so the cycle's decisions are testable
 /// without Tauri and so the production writer is the only thing that knows about `DbState`.
 pub trait HouseholdLedger {
-    /// `(member_sub, seq)` for everything already applied here, so a listing is filtered without
-    /// one GET per object.
+    /// `(member_sub, seq, acked)` for everything already applied here, so a listing is filtered
+    /// without one GET per object — and so a message that was applied but never acknowledged can
+    /// be told apart from one that is finished with.
     fn applied(&self) -> Result<Vec<delivery_db::IngestedRow>, AppError>;
 
     /// One message, in ONE ordinary captured write.
@@ -315,6 +322,11 @@ pub trait HouseholdLedger {
         message: &InboxMessageV1,
         now: DateTime<Utc>,
     ) -> Result<Result<Applied, Deferral>, AppError>;
+
+    /// Records that this message's ack object is in the bucket. Called only after the store said
+    /// so, which is what makes an unrecorded ack a retry rather than a loss.
+    fn acknowledged(&self, member_sub: &str, seq: &str, now: DateTime<Utc>)
+        -> Result<(), AppError>;
 }
 
 /// What one cycle did.
@@ -354,10 +366,23 @@ pub async fn run<S: DeliveryStore, L: HouseholdLedger>(
         Ok(rows) => rows,
         Err(error) => return deferred_local(&error),
     };
-    let known: std::collections::HashSet<(String, String)> = applied
-        .into_iter()
-        .map(|row| (row.member_sub, row.seq))
-        .collect();
+    // Three states, not two, and the middle one is the fix for a real hole: APPLIED AND ACKED is
+    // finished with, APPLIED BUT NOT ACKED still owes the sender an answer, and anything else is
+    // new. Filtering purely on "applied" (as this did) made a failed ack unrecoverable — the apply
+    // is committed, so the key is filtered out for ever and the sender keeps the message alive
+    // until its own retention gives up on it.
+    let mut finished: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut owed_an_ack: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    for row in applied {
+        let key = (row.member_sub, row.seq);
+        if row.acked {
+            finished.insert(key);
+        } else {
+            owed_an_ack.insert(key);
+        }
+    }
 
     // Sorted, so one member's stream is applied in the order it was produced. The guarantees do
     // not depend on it (see the module header) — it is what keeps the common case free of
@@ -365,7 +390,7 @@ pub async fn run<S: DeliveryStore, L: HouseholdLedger>(
     let mut keys: Vec<(String, String)> = listed
         .into_iter()
         .filter_map(|entry| inbox::parse_key(inbox::INBOX_PREFIX, &entry.key))
-        .filter(|key| !known.contains(key))
+        .filter(|key| !finished.contains(key))
         .collect();
     keys.sort_by(|left, right| left.1.cmp(&right.1));
 
@@ -376,10 +401,28 @@ pub async fn run<S: DeliveryStore, L: HouseholdLedger>(
     let mut counts = (0_usize, 0_usize, 0_usize, 0_usize);
 
     for (member_sub, seq) in keys {
+        // The retry pass: applied already, so NOTHING is read and nothing is applied — only the
+        // ack is attempted again.
+        if owed_an_ack.contains(&(member_sub.clone(), seq.clone())) {
+            match acknowledge(store, ledger, &member_sub, &seq, now).await {
+                Ok(()) => counts.1 += 1,
+                Err(outcome) => return outcome,
+            }
+            continue;
+        }
+
         let key = inbox::inbox_key(&member_sub, &seq);
         let bytes = match store.get(&key).await {
             Ok(bytes) => bytes,
             Err(StoreError::NotFound) => continue,
+            // An object the store itself refuses to hand over whole (over the AD-18 cap). A retry
+            // would read the same bytes, so it is counted like an unreadable one rather than
+            // stalling every later message behind it.
+            Err(StoreError::MalformedObject { .. }) => {
+                warn!("a household inbox object is larger than the cap, or malformed");
+                counts.3 += 1;
+                continue;
+            }
             Err(error) => return deferred_store(&error),
         };
 
@@ -410,7 +453,7 @@ pub async fn run<S: DeliveryStore, L: HouseholdLedger>(
         match ledger.apply(&message, now) {
             Ok(Ok(_)) => {
                 counts.0 += 1;
-                match acknowledge(store, &member_sub, &seq, now).await {
+                match acknowledge(store, ledger, &member_sub, &seq, now).await {
                     Ok(()) => counts.1 += 1,
                     Err(outcome) => return outcome,
                 }
@@ -428,10 +471,15 @@ pub async fn run<S: DeliveryStore, L: HouseholdLedger>(
     }
 }
 
-/// Writes `acks/<sub>/<seq>`, immutably. An ack another computer already wrote is a success: both
-/// members ingest, and the first one there is the one that answers.
-async fn acknowledge<S: DeliveryStore>(
+/// Writes `acks/<sub>/<seq>`, immutably, and records locally that it is there.
+///
+/// An ack another computer already wrote is a success: both members ingest, and the first one
+/// there is the one that answers. The LOCAL record comes second on purpose — a recorded ack whose
+/// object is missing would be the one state nothing recovers from, while an object whose record
+/// did not commit is simply acknowledged again next cycle (the put is idempotent).
+async fn acknowledge<S: DeliveryStore, L: HouseholdLedger>(
     store: &S,
+    ledger: &L,
     member_sub: &str,
     seq: &str,
     now: DateTime<Utc>,
@@ -451,7 +499,9 @@ async fn acknowledge<S: DeliveryStore>(
         // Byte-different because the other computer stamped its own `ingested_at`: the sender only
         // ever reads that the ack EXISTS, so this is converged, not a conflict.
         Ok(()) | Err(StoreError::ContentHashMismatch) | Err(StoreError::PreconditionFailed) => {
-            Ok(())
+            ledger
+                .acknowledged(member_sub, seq, now)
+                .map_err(|error| deferred_local(&error))
         }
         Err(error) => Err(deferred_store(&error)),
     }
@@ -500,6 +550,16 @@ impl HouseholdLedger for DatasetLedger<'_> {
         // through the same log, segment and apply path as any household edit.
         self.dataset.write(|tx| apply_one(tx, message, now))
     }
+
+    fn acknowledged(
+        &self,
+        member_sub: &str,
+        seq: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        self.dataset
+            .write(|tx| delivery_db::record_acknowledged(tx, member_sub, seq, &now.to_rfc3339()))
+    }
 }
 
 #[cfg(test)]
@@ -516,6 +576,11 @@ mod tests {
     #[derive(Default)]
     struct FakeStore {
         objects: Mutex<HashMap<String, Vec<u8>>>,
+        /// Every `get`, so a test can prove the retry pass reads nothing.
+        gets: std::sync::atomic::AtomicUsize,
+        /// Refuses every `put_immutable`, which is how an ack that never reached the bucket is
+        /// reproduced.
+        refuse_puts: Mutex<bool>,
     }
 
     impl FakeStore {
@@ -540,6 +605,14 @@ mod tests {
         fn has(&self, key: &str) -> bool {
             self.objects.lock().expect("not poisoned").contains_key(key)
         }
+
+        fn refuse_puts(&self, refuse: bool) {
+            *self.refuse_puts.lock().expect("not poisoned") = refuse;
+        }
+
+        fn gets_since_last_call(&self) -> usize {
+            self.gets.swap(0, std::sync::atomic::Ordering::SeqCst)
+        }
     }
 
     impl DeliveryStore for FakeStore {
@@ -555,6 +628,7 @@ mod tests {
         }
 
         async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {
+            self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.objects
                 .lock()
                 .expect("not poisoned")
@@ -564,6 +638,10 @@ mod tests {
         }
 
         async fn put_immutable(&self, key: &str, body: Vec<u8>) -> Result<(), StoreError> {
+            if *self.refuse_puts.lock().expect("not poisoned") {
+                return Err(StoreError::Forbidden);
+            }
+
             let mut objects = self.objects.lock().expect("not poisoned");
             match objects.get(key) {
                 Some(stored) if *stored == body => Ok(()),
@@ -637,6 +715,15 @@ mod tests {
             now: DateTime<Utc>,
         ) -> Result<Result<Applied, Deferral>, AppError> {
             apply_one(&self.conn, message, now)
+        }
+
+        fn acknowledged(
+            &self,
+            member_sub: &str,
+            seq: &str,
+            now: DateTime<Utc>,
+        ) -> Result<(), AppError> {
+            delivery_db::record_acknowledged(&self.conn, member_sub, seq, &now.to_rfc3339())
         }
     }
 
@@ -903,6 +990,108 @@ mod tests {
             Outcome::Ingested { rejected: 1, .. }
         ));
         assert!(!store.has(&inbox::ack_key(SUB, "0000000001000-aaaaaaaa-0000")));
+    }
+
+    /// REVIEW FIX (39.1): an ack the store refused is retried on a later cycle — and the retry
+    /// reads nothing and applies nothing.
+    ///
+    /// Before the fix this was unrecoverable: the apply had committed its `household_ingest_log`
+    /// row, the next cycle filtered the key out as "already applied", and the sender kept
+    /// delivering a message that had in fact been applied until its own retention gave up.
+    #[tokio::test]
+    async fn an_ack_the_store_refused_is_retried_without_reapplying_the_message() {
+        let message = assign("0000000001000-aaaaaaaa-0000", SOURCE, 12_884, "Groceries");
+        let store = FakeStore::holding(std::slice::from_ref(&message));
+        let household = Household::new();
+        let ack = inbox::ack_key(SUB, &message.seq);
+
+        store.refuse_puts(true);
+        assert_eq!(
+            run(&store, &household, HID, at(1_000)).await,
+            Outcome::Deferred {
+                reason: "forbidden".to_string()
+            }
+        );
+        assert_eq!(household.expenses().len(), 1, "the apply committed");
+        assert!(!store.has(&ack), "the ack never reached the bucket");
+
+        store.refuse_puts(false);
+        store.gets_since_last_call();
+
+        assert_eq!(
+            run(&store, &household, HID, at(1_010)).await,
+            Outcome::Ingested {
+                applied: 0,
+                acked: 1,
+                deferred: 0,
+                rejected: 0
+            },
+            "the second cycle acknowledges and applies nothing"
+        );
+        assert!(store.has(&ack));
+        assert_eq!(
+            store.gets_since_last_call(),
+            0,
+            "the message is never read again — the apply is already committed"
+        );
+        assert_eq!(household.expenses().len(), 1);
+
+        assert_eq!(
+            run(&store, &household, HID, at(1_020)).await,
+            Outcome::Idle,
+            "an applied and acknowledged message is finished with"
+        );
+    }
+
+    /// REVIEW FIX (39.1): a ledger that refuses mid-run — which is what the dataset guard in
+    /// `household::publisher` does when the open dataset is no longer the household one — applies
+    /// nothing and acknowledges nothing.
+    ///
+    /// The hole this closes: the cycle checks which dataset is open ONCE and then awaits the
+    /// store, so a switch to the member's personal profile during those awaits used to write the
+    /// delivered expense into the PERSONAL ledger (where it would replicate) and ack the message.
+    #[tokio::test]
+    async fn a_ledger_that_stops_being_the_household_applies_nothing_and_acknowledges_nothing() {
+        struct Switched;
+
+        impl HouseholdLedger for Switched {
+            fn applied(&self) -> Result<Vec<delivery_db::IngestedRow>, AppError> {
+                Ok(Vec::new())
+            }
+
+            fn apply(
+                &self,
+                _message: &InboxMessageV1,
+                _now: DateTime<Utc>,
+            ) -> Result<Result<Applied, Deferral>, AppError> {
+                // What `ActiveHouseholdLedger::with` now answers once the open dataset is not the
+                // one this cycle was started for.
+                Err(AppError::NotConfigured)
+            }
+
+            fn acknowledged(
+                &self,
+                _member_sub: &str,
+                _seq: &str,
+                _now: DateTime<Utc>,
+            ) -> Result<(), AppError> {
+                Err(AppError::NotConfigured)
+            }
+        }
+
+        let message = assign("0000000001000-aaaaaaaa-0000", SOURCE, 12_884, "Groceries");
+        let store = FakeStore::holding(std::slice::from_ref(&message));
+
+        assert_eq!(
+            run(&store, &Switched, HID, at(1_000)).await,
+            Outcome::Deferred {
+                reason: "local_ledger".to_string()
+            }
+        );
+        assert!(
+            !store.has(&inbox::ack_key(SUB, &message.seq)),
+            "a message that was not applied is never acknowledged, so the next cycle retries it"
+        );
     }
 
     /// The dispatcher covers exactly the contract's closed set of kinds, so a kind added to

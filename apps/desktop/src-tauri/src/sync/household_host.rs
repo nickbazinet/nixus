@@ -35,6 +35,7 @@ use crate::db::sync_state;
 use crate::db::{data_version, open_configured, DbState};
 use crate::error::AppError;
 use crate::household::credentials::{ApiCredentialsBroker, HouseholdCredentials, SystemClock};
+use crate::household::inbox::MAX_INBOX_OBJECT_BYTES;
 use crate::household::state as household_state;
 use crate::models::DatasetKind;
 
@@ -48,7 +49,7 @@ use super::s3::S3ObjectStore;
 use super::scope::{HouseholdCredentialSource, RosterEntry, ScopeCredentialSource, SyncScope};
 use super::segment::{Applier, CountingApplier};
 use super::state::SyncStateStore;
-use super::store::{ETag, ObjectStore, StoreError};
+use super::store::{ETag, MalformedObject, ObjectStore, StoreError};
 
 type BrokeredCredentials = HouseholdCredentials<ApiCredentialsBroker, SystemClock>;
 
@@ -659,14 +660,36 @@ impl crate::household::inbox::DeliveryStore for BrokeredDeliveryStore {
             .collect())
     }
 
+    /// Size-capped, which this adapter has to do itself (AD-18): the delivery path is not behind
+    /// `GatedStore`, so `limits::object_size_limit` never sees these keys. An object over the cap
+    /// is MALFORMED and not a transport fault — the ingest counts it and moves on rather than
+    /// retrying it for ever (`household::ingest::run`).
     async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {
-        self.0.get(key).await.map(|stored| stored.bytes)
+        let bytes = self.0.get(key).await?.bytes;
+        if bytes.len() > MAX_INBOX_OBJECT_BYTES {
+            return Err(StoreError::MalformedObject {
+                key: key.to_string(),
+                reason: MalformedObject::TooLarge,
+            });
+        }
+
+        Ok(bytes)
     }
 
     /// `If-None-Match: *`. An existing key holding byte-identical content is `AlreadyStored`,
     /// which the port reports as success — see `household::inbox`'s module header on why a
     /// re-upload after a crash has to be free.
+    ///
+    /// The cap is checked BEFORE the request: an oversized body is this build's own bug, and
+    /// refusing it locally costs no request and cannot leave an object nobody can read again.
     async fn put_immutable(&self, key: &str, body: Vec<u8>) -> Result<(), StoreError> {
+        if body.len() > MAX_INBOX_OBJECT_BYTES {
+            return Err(StoreError::MalformedObject {
+                key: key.to_string(),
+                reason: MalformedObject::TooLarge,
+            });
+        }
+
         self.0.put_immutable(key, body).await.map(|_| ())
     }
 

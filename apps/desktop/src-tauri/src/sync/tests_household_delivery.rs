@@ -167,6 +167,16 @@ impl HouseholdLedger for Computer {
         // writes is described in `sync_log` and ships to the other member.
         self.dataset.write(|tx| ingest::apply_one(tx, message, now))
     }
+
+    fn acknowledged(
+        &self,
+        member_sub: &str,
+        seq: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        self.dataset
+            .write(|tx| delivery_db::record_acknowledged(tx, member_sub, seq, &now.to_rfc3339()))
+    }
 }
 
 /// The household's bucket, as the two computers share it.

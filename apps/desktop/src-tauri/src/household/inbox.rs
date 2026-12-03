@@ -40,6 +40,28 @@ pub const INBOX_SCHEMA_VERSION: u32 = INBOX_FORMAT_VERSION as u32;
 /// zstd level 3 — zstd's default, and the level the rest of this feature is calibrated on.
 const COMPRESSION_LEVEL: i32 = 3;
 
+/// AD-18 applied to a delivered object: the largest FRAMED inbox or ack object this build will
+/// write or read.
+///
+/// Delivery does not go through `GatedStore`, so it does not inherit `limits::object_size_limit` —
+/// which is exactly why the cap is stated here, on the port's own contract, rather than assumed.
+/// Without it an object the bucket happens to hold (a bug, a future format, a forgery under a
+/// member's own prefix) would be read whole into memory and then handed to the decompressor.
+///
+/// 4 MiB against a real `assign_upsert` of a few hundred bytes. The margin is for Story 39.4's
+/// `move_bundle`, which carries an account and its history in one object; **39.4 must check its
+/// bundle against this cap** (and raise it deliberately, with the golden tests, if a real move
+/// exceeds it) rather than discover it as a refused upload.
+pub const MAX_INBOX_OBJECT_BYTES: usize = 4 * 1024 * 1024;
+
+/// The largest DECOMPRESSED payload this build will accept out of one object.
+///
+/// The framed cap above bounds what arrives; this one bounds what it can expand into, which is a
+/// different number and the one that matters: zstd's ratio on JSON is roughly 10x and an
+/// adversarial frame's is unbounded, so decoding without a ceiling turns a 4 MiB object into as
+/// much memory as the frame asks for.
+pub const MAX_INBOX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
 /// How long an uploaded message and its ack are kept after the ack is seen (HD-8).
 pub const RETENTION_DAYS: i64 = 30;
 
@@ -235,6 +257,14 @@ pub fn decode_ack(object: &[u8]) -> Result<InboxAckV1, InboxError> {
 }
 
 fn unframe<T: serde::de::DeserializeOwned>(object: &[u8]) -> Result<T, InboxError> {
+    // Before anything is parsed: an object larger than the cap is refused as unreadable rather
+    // than decoded. `Corrupt` and not a size-specific error on purpose — every caller's reaction
+    // is the same one (count it, leave it alone, never acknowledge it), and a message this build
+    // cannot read is a message this build cannot read.
+    if object.len() > MAX_INBOX_OBJECT_BYTES {
+        return Err(InboxError::Corrupt);
+    }
+
     let (header, payload) = ObjectHeader::parse(object).map_err(InboxError::Header)?;
 
     let digest: [u8; 32] = Sha256::digest(payload).into();
@@ -242,9 +272,32 @@ fn unframe<T: serde::de::DeserializeOwned>(object: &[u8]) -> Result<T, InboxErro
         return Err(InboxError::ContentHashMismatch);
     }
 
-    let json = zstd::decode_all(payload).map_err(|_| InboxError::Corrupt)?;
+    let json = decompress(payload)?;
 
     serde_json::from_slice(&json).map_err(|_| InboxError::Corrupt)
+}
+
+/// zstd, with a ceiling on the OUTPUT rather than trust in the frame's own header.
+///
+/// `zstd::decode_all` allocates whatever the frame says it will produce, so a small object can ask
+/// for an arbitrarily large allocation. Reading through `take(limit + 1)` makes the decompressor
+/// stop at the ceiling, and the extra byte is what tells a payload that is exactly at the limit
+/// apart from one that was cut off by it.
+fn decompress(payload: &[u8]) -> Result<Vec<u8>, InboxError> {
+    use std::io::Read;
+
+    let decoder = zstd::Decoder::new(payload).map_err(|_| InboxError::Corrupt)?;
+    let mut json = Vec::new();
+    decoder
+        .take(MAX_INBOX_PAYLOAD_BYTES as u64 + 1)
+        .read_to_end(&mut json)
+        .map_err(|_| InboxError::Corrupt)?;
+
+    if json.len() > MAX_INBOX_PAYLOAD_BYTES {
+        return Err(InboxError::Corrupt);
+    }
+
+    Ok(json)
 }
 
 /// The four operations delivery needs of the transport, and not one more.
@@ -492,5 +545,45 @@ mod tests {
         );
         assert_eq!(INBOX_SCHEMA_VERSION, 1);
         assert_eq!(RETENTION_DAYS, 30);
+    }
+
+    /// REVIEW FIX (39.1): an object larger than the cap is refused before it is parsed, and a
+    /// frame that expands past the payload ceiling is refused before it is held in memory.
+    ///
+    /// The second half is the one that matters: delivery does not go through `GatedStore`, so
+    /// nothing else bounds what one `get` can be made to allocate.
+    #[test]
+    fn an_oversized_object_or_payload_is_refused_rather_than_decoded() {
+        let framed = encode(&message()).expect("it encodes");
+        assert!(
+            framed.len() < MAX_INBOX_OBJECT_BYTES,
+            "a real message is nowhere near the cap"
+        );
+
+        let mut too_big = framed.clone();
+        too_big.resize(MAX_INBOX_OBJECT_BYTES + 1, 0);
+        assert_eq!(
+            decode(&too_big).err(),
+            Some(InboxError::Corrupt),
+            "the framed object is capped before the header is even read"
+        );
+
+        // A frame whose OUTPUT exceeds the payload ceiling: compressible zeroes, so the object
+        // itself stays tiny. This is the bomb the bounded reader exists for.
+        let bomb = zstd::encode_all(
+            vec![0_u8; MAX_INBOX_PAYLOAD_BYTES + 1].as_slice(),
+            COMPRESSION_LEVEL,
+        )
+        .expect("it compresses");
+        assert!(
+            bomb.len() < 64 * 1024,
+            "a small object can ask for a very large allocation: {} bytes",
+            bomb.len()
+        );
+        let digest: [u8; 32] = Sha256::digest(&bomb).into();
+        let object = ObjectHeader::new(INBOX_SCHEMA_VERSION, digest).frame(&bomb);
+
+        assert_eq!(decode(&object).err(), Some(InboxError::Corrupt));
+        assert_eq!(decode_ack(&object).err(), Some(InboxError::Corrupt));
     }
 }

@@ -1086,7 +1086,8 @@ mod tests {
             vec![
                 "chat_conversations",
                 "chat_messages",
-                "household_contribution_cache"
+                "household_contribution_cache",
+                "household_links"
             ]
         );
     }
@@ -1108,10 +1109,11 @@ mod tests {
         assert!(personal.contains(&"chat_messages"));
         assert!(!household.contains(&"chat_messages"));
         assert!(!household.contains(&"chat_conversations"));
+        assert!(!household.contains(&"household_links"));
         assert_eq!(
             personal.len() - household.len(),
-            2,
-            "exactly the two chat tables, and nothing else, stops travelling"
+            3,
+            "exactly the two chat tables and Story 39.2's links, and nothing else, stops travelling"
         );
         assert!(household.contains(&"net_worth_snapshots"));
     }

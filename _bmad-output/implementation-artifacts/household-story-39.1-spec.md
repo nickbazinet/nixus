@@ -7,8 +7,9 @@ nameable only inside `sync/`), AD-16 (fixed labels, never prose).
 
 ## Plan
 
-1. **Migration 044** — `household_outbox` (LocalOnly, personal dataset), `household_ingest_log`
-   (Synced + Natural, household dataset), `expenses.from_member_sub` (additive, nullable).
+1. **Migration 045** — `household_outbox` (LocalOnly, personal dataset), `household_ingest_log`
+   (Synced + Natural, household dataset, with `acked_at` added by the review fix),
+   `expenses.from_member_sub` (additive, nullable).
 2. **`household/inbox.rs`** — the FROZEN v1 envelope (`sync::object::ObjectHeader` + zstd JSON),
    the key composers (`inbox/<sub>/<seq>`, `acks/<sub>/<seq>`), the `seq` rule and the
    `DeliveryStore` port (list/get/put_immutable/delete). Golden byte-layout tests.

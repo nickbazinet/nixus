@@ -876,7 +876,8 @@ mod tests {
                 "merchant_category_hints",
                 "project_images",
                 "stock_holdings",
-                "household_ingest_log"
+                "household_ingest_log",
+                "household_links"
             ]
         );
 

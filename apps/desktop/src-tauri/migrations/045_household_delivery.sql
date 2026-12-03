@@ -43,6 +43,11 @@ CREATE TABLE household_ingest_log (
     -- TEXT and not BLOB on purpose: this table travels, and a captured value has to survive JSON.
     row_identity TEXT,
     applied_at TEXT NOT NULL,
+    -- When `acks/<sub>/<seq>` was written for this message, or NULL while it still owes one.
+    -- The apply and the ack are two different side effects — one local and transactional, one a
+    -- remote PUT — and the ack can fail on its own. Recording it separately is what lets a later
+    -- cycle retry JUST the acknowledgement, without re-reading or re-applying the message.
+    acked_at TEXT,
     UNIQUE (member_sub, seq)
 );
 

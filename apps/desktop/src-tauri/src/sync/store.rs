@@ -76,6 +76,9 @@ pub enum MalformedObject {
     /// The service answered a write without the entity tag the caller needs for the
     /// next compare-and-swap.
     MissingETag,
+    /// The object is larger than the cap for its namespace, so it is refused rather than held in
+    /// memory or uploaded. Malformed and not a transport fault: a retry would read the same bytes.
+    TooLarge,
 }
 
 /// Why a relative key was refused before any request was made.
