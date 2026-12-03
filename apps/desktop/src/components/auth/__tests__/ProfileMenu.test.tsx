@@ -143,6 +143,16 @@ function localProfile(): ActiveProfile {
   };
 }
 
+/** The open HOUSEHOLD dataset: a serde-tagged kind, and an account of its own (Story 36.11). */
+function householdProfile(): ActiveProfile {
+  return {
+    dataset_id: "hh-ds",
+    kind: { household: { household_id: "hh-1" } },
+    label: "Our home",
+    is_signed_in: true,
+  };
+}
+
 const loggedIn: AuthState = {
   status: "LoggedIn",
   email: "user@example.com",
@@ -520,6 +530,38 @@ describe("ProfileMenu plan management", () => {
     expect(
       invokeMock.mock.calls.filter((call) => String(call[0]).startsWith("open_billing"))
     ).toHaveLength(0);
+  });
+
+  /* The household view used to fall through every branch above and render the bare "Switch
+   * profile" button at the bottom of the component, which is why the household header showed a
+   * text button instead of the member's own face. A household dataset records an account, so it
+   * gets the SAME menu — minus the one entry a shared ledger cannot answer. */
+  it("gives an open household profile the account menu, with no profile switch", async () => {
+    seed({
+      profile: householdProfile(),
+      session: loggedIn,
+      entitled: false,
+      capabilities: CLASSIC,
+      tier: "classic",
+    });
+    mount();
+    await settle();
+
+    expect(at("profile-menu-email")?.textContent).toBe("user@example.com");
+    expect(at("profile-menu-profile")).not.toBeNull();
+    expect(at("profile-menu-sign-out")).not.toBeNull();
+    // Switching profiles would close the household dataset behind the member's back; the header's
+    // own switcher is the way out of the shared ledger.
+    expect(at("profile-menu-switch-profile")).toBeNull();
+  });
+
+  /* The personal view keeps it: that is where changing profiles means something. */
+  it("keeps the profile switch for a personal cloud profile", async () => {
+    seed({ profile: cloudProfile(true), session: loggedIn });
+    mount();
+    await settle();
+
+    expect(at("profile-menu-switch-profile")).not.toBeNull();
   });
 
   /* A local profile is a purely local concept (NFR7) and this command resolves a call-time

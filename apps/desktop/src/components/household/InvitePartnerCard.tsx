@@ -145,10 +145,12 @@ export function InvitePartnerCard({
                       date: formatHouseholdDate(row.expires_at, i18n.language),
                     })}
                   </p>
+                  {/* The FULL address, never a name guessed from the local part: an invitee is not
+                   * a member, so there is no display name anywhere to read, and "let Nickbaz132435
+                   * know" named somebody the inviter does not call that. The address is also what
+                   * they have to reach the person at. */}
                   <p className="mt-0.5 text-caption font-medium text-ink">
-                    {t("household.pendingNoEmail", {
-                      name: invitedName(row.email),
-                    })}
+                    {t("household.pendingNoEmail", { email: row.email })}
                   </p>
                 </div>
                 <Button
@@ -172,19 +174,4 @@ export function InvitePartnerCard({
       </CardContent>
     </Card>
   );
-}
-
-/**
- * The name to use in "let <Name> know": the address's local part, capitalised.
- *
- * It is a guess and it is the only one available — an invitee is not a member, so there is no
- * display name anywhere to read — and it is better than the alternative, which is addressing the
- * member's partner by their full email inside a sentence.
- */
-function invitedName(email: string): string {
-  const local = email.split("@")[0] ?? email;
-  const first = local.split(/[._+-]/)[0] ?? local;
-  if (first.length === 0) return email;
-
-  return first.charAt(0).toUpperCase() + first.slice(1);
 }

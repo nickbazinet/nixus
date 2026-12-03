@@ -78,7 +78,9 @@ function VisibleHouseholdSummaryCard({
 
   return (
     <Card data-testid="household-summary-card">
-      <div className="flex flex-wrap items-center gap-4 p-card-padding">
+      {/* `p-card-pad`, the real token: the previous `p-card-padding` named no `--spacing-*` entry,
+       * so Tailwind emitted nothing and the Open button sat flush against the card's right edge. */}
+      <div className="flex flex-wrap items-center gap-4 p-card-pad">
         <span className="flex items-center" aria-hidden="true">
           <AccountAvatar
             avatar={avatar.data ?? null}

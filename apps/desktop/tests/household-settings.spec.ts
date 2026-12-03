@@ -307,7 +307,7 @@ test.describe("Settings › Household", () => {
     await expect(row).toContainText("emilie.tremblay@gmail.com");
     await expect(row).toContainText("Dec 9");
     await expect(row).toContainText(
-      "Nixus doesn't send an email — let Emilie know."
+      "Nixus doesn't send an email — let emilie.tremblay@gmail.com know."
     );
 
     // One pending invitation fills the second slot of a two-person household (FR-8).

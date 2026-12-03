@@ -2,10 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  HouseholdHeaderAvatars,
-  HouseholdSwitcher,
-} from "@/components/household/HouseholdSwitcher";
+import { HouseholdSwitcher } from "@/components/household/HouseholdSwitcher";
 import type { HouseholdStatus } from "@/hooks/useHousehold";
 import type { Dataset } from "@/hooks/useDatasets";
 import { queryKeys } from "@/lib/constants";
@@ -430,15 +427,14 @@ describe("HouseholdSwitcher", () => {
     expect(at("household-switcher-me")?.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("shows the household's face beside the member's own, only in household view", async () => {
+  /* The second header face is GONE: the account menu beside this control already shows the
+   * member's own picture, and a monogram of the household's initials next to it only repeated the
+   * name this switcher says in words. Pinned so it is not reintroduced. */
+  it("draws no second header face of its own", async () => {
     backend.active = HOUSEHOLD_DATASET;
-    await mount(<HouseholdHeaderAvatars />);
+    await mount();
 
-    expect(at("household-header-avatar")).not.toBeNull();
-
-    backend.active = PERSONAL_DATASET;
-    await reread();
-
+    expect(at("household-switcher-household")?.getAttribute("aria-checked")).toBe("true");
     expect(at("household-header-avatar")).toBeNull();
   });
 });

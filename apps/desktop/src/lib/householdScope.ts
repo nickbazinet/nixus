@@ -74,7 +74,9 @@ export function householdSyncActive(
 }
 
 /** The household kind off the wire: `{"household":{"household_id":"…"}}` (models/mod.rs:1483). */
-export function householdIdOfDataset(entry: Dataset): string | null {
+export function householdIdOfDataset(entry: {
+  kind: Dataset["kind"];
+}): string | null {
   const kind = entry.kind;
   if (typeof kind === "string") return null;
   return kind.household?.household_id ?? null;

@@ -638,12 +638,17 @@ describe("household shell i18n", () => {
     }
   });
 
-  it("tells the inviter that nothing was emailed, with the partner's name in the sentence", () => {
-    // FR-6: Nixus sends no mail, so an invitation nobody is told about simply expires.
+  it("tells the inviter that nothing was emailed, with the invitee's full address in the sentence", () => {
+    // FR-6: Nixus sends no mail, so an invitation nobody is told about simply expires. The
+    // sentence carries the ADDRESS, not a name guessed from its local part — an invitee has no
+    // display name anywhere, and the address is what the inviter has to reach them at.
     expect(en["household.pendingNoEmail"]).toMatch(/doesn't send an email/i);
-    expect(en["household.pendingNoEmail"]).toContain("{{name}}");
+    expect(en["household.pendingNoEmail"]).toContain("{{email}}");
     expect(fr["household.pendingNoEmail"]).toMatch(/n'envoie pas de courriel/i);
-    expect(fr["household.pendingNoEmail"]).toContain("{{name}}");
+    expect(fr["household.pendingNoEmail"]).toContain("{{email}}");
+    for (const locale of [en, fr]) {
+      expect(locale["household.pendingNoEmail"]).not.toContain("{{name}}");
+    }
   });
 
   it("states the three facts a join dialog has to state", () => {

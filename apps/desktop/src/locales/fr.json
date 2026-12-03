@@ -2290,7 +2290,7 @@
   "household.inviteFull": "Le ménage est complet",
   "household.inviteFullBody": "Vous pourrez inviter de nouveau dès qu'une place se libère.",
   "household.pendingExpires": "Invité · expire le {{date}}",
-  "household.pendingNoEmail": "Nixus n'envoie pas de courriel — prévenez {{name}}.",
+  "household.pendingNoEmail": "Nixus n'envoie pas de courriel — prévenez {{email}}.",
   "household.revoke": "Révoquer",
   "household.memberCount": "{{count}} membre(s) sur {{max}}",
   "household.householdFullNote": "le ménage est complet",

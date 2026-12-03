@@ -2290,7 +2290,7 @@
   "household.inviteFull": "Household is full",
   "household.inviteFullBody": "You can invite again once a slot frees up.",
   "household.pendingExpires": "Invited · expires {{date}}",
-  "household.pendingNoEmail": "Nixus doesn't send an email — let {{name}} know.",
+  "household.pendingNoEmail": "Nixus doesn't send an email — let {{email}} know.",
   "household.revoke": "Revoke",
   "household.memberCount": "{{count}} of {{max}} members",
   "household.householdFullNote": "household is full",

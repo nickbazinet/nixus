@@ -112,6 +112,15 @@ async function setupHouseholdMock(page: Page, options: HouseholdMockOptions = {}
               label: "me@example.com",
               is_signed_in: true,
             });
+          // The account menu reads the session on BOTH sides now: a household dataset records an
+          // account too, so the header keeps showing the member's own face while the shared
+          // ledger is open.
+          case "get_auth_session":
+            return Promise.resolve({
+              status: "LoggedIn",
+              email: "me@example.com",
+              name: "Nick",
+            });
           case "sync_status":
             return Promise.resolve({
               state: state.syncState,
@@ -181,8 +190,13 @@ test.describe("household switcher", () => {
     await expect(page.getByTestId("topbar-search-trigger")).toContainText(
       "Search the household or ask AI"
     );
-    // Both faces: the household's beside the account menu's own.
-    await expect(page.getByTestId("household-header-avatar")).toBeVisible();
+    // The member's OWN account menu is the only face in the header: no household monogram beside
+    // it, and no "Switch profile" offer while the shared ledger is open.
+    await expect(page.getByTestId("household-header-avatar")).toHaveCount(0);
+    await expect(page.getByTestId("profile-menu-trigger")).toBeVisible();
+    await expect(page.getByTestId("profile-menu-trigger")).not.toHaveText(
+      "Switch profile"
+    );
     // Sync runs for the household dataset, so the option carries the dot.
     await expect(page.getByTestId("household-switcher-sync-dot")).toBeVisible();
 
@@ -191,7 +205,6 @@ test.describe("household switcher", () => {
     await expect(me).toHaveAttribute("aria-checked", "true");
     expect(await selections(page)).toEqual([HOUSEHOLD_DATASET, PERSONAL_DATASET]);
     await expect(page.getByTestId("household-eyebrow")).toHaveCount(0);
-    await expect(page.getByTestId("household-header-avatar")).toHaveCount(0);
     await expect(page.getByTestId("topbar-search-trigger")).toContainText(
       "Search anything or ask AI"
     );
@@ -263,6 +276,50 @@ test.describe("household switcher", () => {
       await page.goto(hidden);
       await expect(page).toHaveURL(/\/$/);
       await expect(page.getByTestId("household-eyebrow")).toBeVisible();
+    }
+  });
+
+  test("gives the member their own account menu, and no way to switch profiles", async ({
+    page,
+  }) => {
+    await setupHouseholdMock(page, { active: HOUSEHOLD_DATASET });
+    await page.goto("/");
+
+    // The SAME control the personal view shows at the top right, with the member's own picture —
+    // not the household's monogram, and not the bare "Switch profile" button the household
+    // profile kind used to fall through to.
+    const trigger = page.getByTestId("profile-menu-trigger");
+    await expect(trigger).toHaveAttribute("data-auth-state", "logged-in");
+    await expect(trigger).toHaveAttribute(
+      "aria-label",
+      /me@example\.com/
+    );
+    await expect(page.getByTestId("household-header-avatar")).toHaveCount(0);
+
+    await trigger.click();
+    await expect(page.getByTestId("profile-menu-email")).toHaveText(
+      "me@example.com"
+    );
+    // Switching PROFILES is not meaningful inside a household: the switcher is how a member
+    // leaves it.
+    await expect(page.getByTestId("profile-menu-switch-profile")).toHaveCount(0);
+    await expect(page.getByTestId("profile-menu-sign-out")).toBeVisible();
+  });
+
+  test("never lets the switcher sit on top of the search field", async ({ page }) => {
+    await setupHouseholdMock(page, { active: HOUSEHOLD_DATASET });
+
+    for (const width of [1440, 1280, 1100, 1024]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+
+      const search = await page.getByTestId("topbar-search-trigger").boundingBox();
+      const switcher = await page.getByTestId("household-switcher").boundingBox();
+      expect(search).not.toBeNull();
+      expect(switcher).not.toBeNull();
+      // Side by side at every common width: the field gives way, the switcher keeps its size.
+      expect(search!.x + search!.width).toBeLessThanOrEqual(switcher!.x + 1);
+      expect(search!.width).toBeGreaterThan(200);
     }
   });
 

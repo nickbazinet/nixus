@@ -462,8 +462,10 @@ describe("Settings › Household", () => {
     const row = find("household-pending-invite");
     expect(row?.textContent).toContain("emilie.tremblay@gmail.com");
     expect(row?.textContent).toContain("Dec 9");
+    // The FULL address in the sentence, not a name guessed from the local part ("let Emilie
+    // know" named somebody the inviter does not call that).
     expect(row?.textContent).toContain(
-      "Nixus doesn't send an email — let Emilie know."
+      "Nixus doesn't send an email — let emilie.tremblay@gmail.com know."
     );
     expect(find("household-revoke-invite")).not.toBeNull();
   });

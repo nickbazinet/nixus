@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@nixus/shared";
 import { cn } from "@/lib/utils";
+import { householdIdOfDataset } from "@/lib/householdScope";
 import {
   useAuthSession,
   useBillingEntitlementState,
@@ -45,8 +46,11 @@ type SessionState =
 const TRIGGER_TESTID = "profile-menu-trigger";
 
 /**
- * Reached only for a confirmed `cloud-linked` profile — the caller gates the session query on that,
- * so every row here describes an account that exists.
+ * Reached for a confirmed `cloud-linked` profile AND for an open HOUSEHOLD one — a household
+ * dataset records an account too (`is_signed_in` is Rust's single statement about it, Story
+ * 36.11), so the member keeps the one control that shows their own face and opens their own
+ * account while the shared ledger is on screen. Without that branch the household view fell
+ * through to the bare "Switch profile" button at the bottom of this file.
  *
  * `unavailable` is still a live path, not defensive padding: `get_auth_session` rejects when the
  * keyring entry cannot be decoded, and a cloud-linked profile whose payload carries no recognised
@@ -104,7 +108,17 @@ export function ProfileMenu() {
   const expiredNotifiedRef = useRef(false);
 
   const cloudProfile =
-    activeProfile.data?.kind === "cloud-linked" ? activeProfile.data : null;
+    activeProfile.data !== undefined &&
+    activeProfile.data !== null &&
+    (activeProfile.data.kind === "cloud-linked" ||
+      householdIdOfDataset(activeProfile.data) !== null)
+      ? activeProfile.data
+      : null;
+  // One dataset is open at a time (AD-6), so the OPEN profile's kind already answers "is the
+  // shared ledger on screen" — no `useInHouseholdView` here, because this menu is mounted on
+  // every surface and the answer is a field it has already read (D11).
+  const inHouseholdView =
+    cloudProfile !== null && householdIdOfDataset(cloudProfile) !== null;
   const session = useAuthSession({ enabled: cloudProfile !== null });
 
   // Read through the gate, never straight off the query: a disabled useQuery still serves whatever
@@ -209,8 +223,8 @@ export function ProfileMenu() {
               variant="ghost"
               size="icon"
               // `size-10` overrides the variant's own `size-9`: a 36px monogram needs a target
-              // bigger than itself. Safe to grow only because TopBar pins this absolutely, outside
-              // the `justify-center` row the search field is distributed in.
+              // bigger than itself. Safe to grow only because TopBar lays this out in the
+              // right-hand cluster, which keeps its size while the search field shrinks.
               className={cn(
                 "size-10",
                 state === "session-expired" && "text-caution-ink",
@@ -351,8 +365,12 @@ export function ProfileMenu() {
           ) : null}
 
           {/* Keeps the session: the picker then offers "Continue as <email>" alongside the local
-           * profiles. Sign out below is the action that actually ends the session. */}
-          {account !== null ? (
+            * profiles. Sign out below is the action that actually ends the session.
+            *
+            * Hidden in household view: switching PROFILES is not a question the shared ledger can
+            * answer — the switcher beside this menu is how a member leaves it, and routing them to
+            * the picker would close the household dataset behind their back. */}
+          {account !== null && !inHouseholdView ? (
             <DropdownMenuItem
               onClick={() => {
                 void navigate({ to: "/picker", search: { from: "switch" } });
