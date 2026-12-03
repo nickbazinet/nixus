@@ -4,7 +4,7 @@ Everything the agent could do is done and pushed: contract, docs, Rust gate, des
 web patch. What remains is yours, **in this order**. HARD STOP before step 5: do not release the desktop
 build before steps 1–4, or a paying Classic subscriber could be locked out of Insights (IG-3, NFR-1).
 
-## 0. Approve the pending deploys (GitHub)
+## 0. Approve the pending deploys (GitHub) — DONE 2026-12-03 (contract deployed; only a later script-only Billing CI run may still wait)
 
 - [ ] GitHub → Actions → for the newest run of **Billing CI**, **Account CI**, **API Bedrock CI**,
       **Household CI** on `master`: *Review deployments* → approve `production`. (The `production`
@@ -12,14 +12,14 @@ build before steps 1–4, or a paying Classic subscriber could be locked out of 
 - [ ] Confirm `nixus-billing` and `nixus-account` deployed green. Until `nixus-billing` knows `insights`,
       Stripe must not list it (the server drops unknown names).
 
-## 1. Stripe (live), Dashboard only
+## 1. Stripe (live), Dashboard only — DONE 2026-12-03
 
 - [ ] Product **Classic** → metadata `nixus_capabilities` = `household_net_worth,insights,multi_device_sync`
 - [ ] Product **Advance** → metadata `nixus_capabilities` = `hosted_ai,household_net_worth,insights,multi_device_sync`
 
 The field is **replaced**, not merged. The Advance trial Price shares the Advance Product.
 
-## 2. Catalog check (runbook §3)
+## 2. Catalog check (runbook §3) — DONE, OK x5
 
 ```bash
 set -euo pipefail
@@ -39,7 +39,7 @@ sys.exit(1 if missing else 0)
 
 - [ ] Prints `OK insights` for all five lookup keys (the catalog cache lasts up to 5 minutes).
 
-## 3. Reconverge existing records (AWS profile `temp`)
+## 3. Reconverge existing records (AWS profile `temp`) — DONE: updated 2, admin_updated 6, re-run 0
 
 ```bash
 export AWS_PROFILE=temp AWS_REGION=us-east-1

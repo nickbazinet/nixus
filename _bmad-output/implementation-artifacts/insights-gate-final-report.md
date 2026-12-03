@@ -70,3 +70,7 @@ Known issues that predate this feature are in the ledger (`insights-gate-progres
 - Catalog: Advance OK on all three Prices. **Classic is wrong**: both Classic Prices publish only `household_net_worth`, so the Classic Product's `nixus_capabilities` carries neither a valid `insights` nor `multi_device_sync`. Fix it to exactly `household_net_worth,insights,multi_device_sync`; until then new Classic subscribers get no sync.
 - Reconverge: dry run only (would_update 2, admin_would_update 6). `--apply` was refused by the script's guard and by my own review: it would have stripped `multi_device_sync` from the live Classic subscriber. The script now also refuses any apply that would remove a capability.
 - Remaining owner steps: fix Classic in Stripe, then catalog check + reconverge (checklist §2-3), then QA, v0.6.0 release, web patch.
+
+## Update 2: OPS complete
+
+Classic metadata fixed in Stripe. Catalog check `OK insights` x5. Reconverge applied: updated 2, admin_updated 6, skipped_version 0, failed 0; the follow-up dry run reports 0 to update (already_granted 8). Remaining owner steps: QA matrix, v0.6.0 + desktop release, then `git apply` of the web patch.

@@ -68,3 +68,9 @@ AWS profile `temp`: account 760573627796 (sts OK). gh auth OK. Working tree clea
 - Reconverge dry run: would_update 2, admin_would_update 6; the Classic stripe record would have been recomputed to `household_net_worth` only (sync removed). `--apply` NOT run. The script refused to apply (catalog lacks insights on Classic).
 - Hardened the script: `--apply` also refuses when the catalog would remove a capability the record holds (test added).
 - OWNER ACTION NOW: in Stripe fix the Classic Product `nixus_capabilities` to exactly `household_net_worth,insights,multi_device_sync` (no spaces, underscores as written), wait 5 min for the catalog cache, then run the catalog check and the three reconverge commands in the checklist.
+
+## Final OPS (after the Classic metadata fix), 2026-12-03
+- Catalog check: OK insights on all 5 lookup keys (Classic now household_net_worth,insights,multi_device_sync).
+- Reconverge: dry run (would_update 2, admin_would_update 6) -> `--apply` (updated 2, admin_updated 6, skipped_version 0, failed 0) -> dry run (would_update 0, admin_would_update 0, already_granted 8).
+- Read-back: all 8 paid records hold insights and multi_device_sync, statement cleared to "" (re-signed on next read), admin expiries untouched.
+- OWNER ACTIONS 1-3 are DONE. Remaining: manual QA matrix, version-bump v0.6.0 + desktop release, then the web patch.
