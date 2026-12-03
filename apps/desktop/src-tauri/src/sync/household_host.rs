@@ -48,6 +48,7 @@ use super::s3::S3ObjectStore;
 use super::scope::{HouseholdCredentialSource, RosterEntry, ScopeCredentialSource, SyncScope};
 use super::segment::{Applier, CountingApplier};
 use super::state::SyncStateStore;
+use super::store::{ETag, ObjectStore, StoreError};
 
 type BrokeredCredentials = HouseholdCredentials<ApiCredentialsBroker, SystemClock>;
 
@@ -495,6 +496,93 @@ impl SyncHost for HouseholdDatasetHost {
             })
         })
     }
+}
+
+/// An object store for the PROJECTION publisher (Story 38.2, HD-8), built from the brokered
+/// session exactly the way the sync actor's is.
+///
+/// It lives here rather than in `household/publisher.rs` because `S3ObjectStore::for_brokered` and
+/// `ScopedCredentials` are `pub(in crate::sync)` — the adapter and the credential shape stay
+/// inside sync (AD-6/AD-7's port boundary), so the publisher is handed a ready port instead of the
+/// secrets one would be built from.
+///
+/// A READ-ONLY session yields no store at all: a `grace` member may not write (HD-9), and the
+/// publisher must not spend requests discovering that from the session policy.
+///
+/// The failure is a fixed label, never the broker's prose (AD-16).
+pub(crate) async fn brokered_projection_store(
+    app: &AppHandle,
+    household_id: &str,
+) -> Result<BrokeredProjectionStore, String> {
+    let credentials = brokered_credentials(app).await?;
+    let brokered = HouseholdCredentialSource::new(household_id, credentials.as_ref())
+        .credentials()
+        .await
+        .map_err(|error| match error {
+            super::scope::ScopeCredentialError::Household(
+                crate::household::credentials::CredentialsError::Refused(_),
+            ) => "refused".to_string(),
+            super::scope::ScopeCredentialError::Household(
+                crate::household::credentials::CredentialsError::PrefixMismatch,
+            ) => "prefix_mismatch".to_string(),
+            _ => "unusable".to_string(),
+        })?;
+
+    if brokered.read_only {
+        return Err("read_only".to_string());
+    }
+
+    Ok(BrokeredProjectionStore(S3ObjectStore::for_brokered(
+        &brokered,
+    )))
+}
+
+/// The one implementation of `household::publisher::ProjectionStore`.
+///
+/// It is NOT behind `GatedStore`, and that is deliberate rather than an omission: AD-14's gate
+/// answers "may this computer sync at all" from the signed statement, and for this path the
+/// authority is stronger and server-side — `POST /v1/household/credentials` refuses without the
+/// `household_net_worth` entitlement and an `active` membership (HD-3, HD-4), and the session
+/// policy it mints is what actually permits the write. A grace member never gets a store at all
+/// (above). The gate's other job, the byte budget, has nothing to measure here: one projection is
+/// a few hundred bytes and replaces itself.
+pub(crate) struct BrokeredProjectionStore(S3ObjectStore);
+
+impl crate::household::publisher::ProjectionStore for BrokeredProjectionStore {
+    async fn read(&self, key: &str) -> Result<Option<(ETag, Vec<u8>)>, StoreError> {
+        match self.0.get(key).await {
+            Ok(stored) => Ok(Some((stored.meta.etag, stored.bytes))),
+            Err(StoreError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn create(&self, key: &str, body: Vec<u8>) -> Result<ETag, StoreError> {
+        self.0.put_if_absent(key, body).await
+    }
+
+    async fn swap(&self, key: &str, expected: &ETag, body: Vec<u8>) -> Result<ETag, StoreError> {
+        self.0.put_if_match(key, expected, body).await
+    }
+}
+
+/// The process-wide brokered session holder, so the publisher's `/credentials` calls coalesce on
+/// 36.6's own 720-second refresh margin instead of brokering one session per poll.
+async fn brokered_credentials(app: &AppHandle) -> Result<Arc<BrokeredCredentials>, String> {
+    if let Some(held) = app.try_state::<Arc<BrokeredCredentials>>() {
+        return Ok(Arc::clone(held.inner()));
+    }
+
+    let sub = crate::commands::auth::current_subject()
+        .await
+        .map_err(|_| "signed_out".to_string())?;
+    let credentials = Arc::new(HouseholdCredentials::new(
+        ApiCredentialsBroker::new(sub),
+        SystemClock,
+    ));
+    app.manage(Arc::clone(&credentials));
+
+    Ok(credentials)
 }
 
 #[cfg(test)]

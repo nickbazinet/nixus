@@ -17,5 +17,7 @@
 pub mod client;
 pub mod credentials;
 pub mod lifecycle;
+pub mod projection;
+pub mod publisher;
 pub mod sent_invites;
 pub mod state;

@@ -220,6 +220,12 @@ pub fn run() {
             // failed by it — the marker is what the next launch retries from.
             commands::household::spawn_departure_recovery(&app_handle);
 
+            // FR-19, and never awaited by launch either (NFR-8): the shared-item projection is
+            // published from the app's own lifecycle rather than from any screen, so a member's
+            // partner sees their balances whichever view is open. It makes no request at all
+            // until there is a household, an `active` membership and an actual change.
+            household::publisher::spawn(&app_handle);
+
             // Initialize AI client synchronously using the active dataset's config.
             // The snapshot is taken in its own scope so the database lock is
             // released before the client's async setup runs below.

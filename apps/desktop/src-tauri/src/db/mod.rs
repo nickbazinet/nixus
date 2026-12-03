@@ -22,6 +22,7 @@ pub mod dashboard;
 pub mod expense;
 pub mod financial_health;
 pub mod home_surface;
+pub mod household;
 pub mod household_seed;
 pub mod income;
 pub mod maintenance;
