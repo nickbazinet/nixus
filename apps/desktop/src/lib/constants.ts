@@ -178,6 +178,12 @@ export const queryKeys = {
       ["household", "move-review", kind, itemId] as const,
     completedMoves: ["household", "completed-moves"] as const,
     /**
+     * Story 39.5's duplicate callouts on household Accounts (FR-33). Under the `household` prefix
+     * the switcher's sweep keeps and invalidates, which is what draws the callout right after the
+     * swap that cached the personal side it compares against.
+     */
+    duplicatePrompts: ["household", "duplicate-prompts"] as const,
+    /**
      * Story 38.5's cached glance on PERSONAL Today. Under the `household` prefix like the rest:
      * it is a fact about the household rather than a reading of the ledger on screen, so the
      * switcher's sweep keeps it and re-reads it after a swap — which is the swap that just wrote

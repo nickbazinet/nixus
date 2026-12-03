@@ -18,6 +18,7 @@ pub mod home;
 pub mod household;
 pub mod household_admin;
 pub mod household_budget;
+pub mod household_duplicates;
 pub mod household_ledger;
 pub mod household_move;
 pub mod household_summary;

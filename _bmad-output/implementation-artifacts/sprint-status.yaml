@@ -343,7 +343,7 @@ development_status:
   39-2-add-a-personal-expense-to-the-household-budget: done
   39-3-see-member-added-spending-in-the-household-budge: done
   39-4-move-an-account-or-asset-into-the-household-with: done
-  39-5-is-this-the-same-account-for-the-partner: backlog
+  39-5-is-this-the-same-account-for-the-partner: done
   epic-39-retrospective: optional
 
   # Epic 40: Household Today, shared projects, AI, and launch

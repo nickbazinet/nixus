@@ -385,6 +385,16 @@ const MOVE_KEYS = [
   "household.theHousehold",
 ] as const;
 
+const DUPLICATE_KEYS = [
+  "household.duplicateBlockedTitle",
+  "household.duplicateBody",
+  "household.duplicateLater",
+  "household.duplicateNo",
+  "household.duplicateTitle",
+  "household.duplicateUndoNote",
+  "household.duplicateYes",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
   ...TODAY_KEYS,
@@ -399,6 +409,7 @@ const ALL_KEYS = [
   ...ASSIGN_KEYS,
   ...MEMBER_SPEND_KEYS,
   ...MOVE_KEYS,
+  ...DUPLICATE_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {
@@ -505,6 +516,41 @@ describe("household shell i18n", () => {
     ]) {
       expect(fr[key]?.toLowerCase()).toContain("conjoint");
     }
+  });
+
+  it("asks the duplicate question as a question and never as a statement (FR-33)", () => {
+    // UX-DR22: nothing is removed automatically, so the callout's title must be interrogative in
+    // both locales — a title that ASSERTED the two accounts were the same would be claiming the
+    // match is a fact, and the match is a guess made from an institution, a type and a balance.
+    for (const locale of [en, fr]) {
+      expect(locale["household.duplicateTitle"]).toMatch(/\?$/);
+      // The three answers, and the 30-day undo the destructive one is safe because of.
+      expect(locale["household.duplicateUndoNote"]).toContain("30");
+      for (const key of [
+        "household.duplicateBody",
+        "household.duplicateYes",
+        "household.duplicateNo",
+        "household.duplicateLater",
+      ]) {
+        expect(locale[key]).toBeTruthy();
+      }
+    }
+
+    // The fact line names BOTH accounts, both institutions and the personal balance: it is what
+    // the member decides from, so every interpolation the component passes must be used.
+    for (const placeholder of [
+      "{{name}}",
+      "{{householdAccount}}",
+      "{{institution}}",
+      "{{type}}",
+      "{{personalAccount}}",
+      "{{personalInstitution}}",
+      "{{balance}}",
+    ]) {
+      expect(en["household.duplicateBody"]).toContain(placeholder);
+      expect(fr["household.duplicateBody"]).toContain(placeholder);
+    }
+    expect(fr["household.duplicateTitle"].toLowerCase()).toContain("personnellement");
   });
 
   it("labels the switcher's personal side without naming a profile", () => {

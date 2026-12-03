@@ -167,6 +167,11 @@ export function useSwitchContext() {
     // member from leaving the household view.
     mutationFn: async (datasetId: string) => {
       await invoke("household_cache_summary").catch(() => undefined);
+      // FR-33 / Story 39.5, the same trick in the other direction: the candidate list of PERSONAL
+      // accounts a moved-in household account could duplicate has to be taken while the personal
+      // ledger is open, because the household view cannot read it. Both commands are no-ops in the
+      // direction they do not apply to, so this hook stays two unconditional calls.
+      await invoke("household_cache_personal_accounts").catch(() => undefined);
       return base.mutationFn(datasetId);
     },
     onSuccess: (_data: void, datasetId: string) => {

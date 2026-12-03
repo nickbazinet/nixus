@@ -750,6 +750,9 @@ async fn deliver(app: &AppHandle) -> Delivery {
             // has just collected whatever acks the bucket holds, so a move whose every chunk is
             // acknowledged may now lose its personal originals — and not one moment before.
             complete_moves(&queue, &household_id, &member_sub);
+            // Story 39.5 / FR-33: the member answered "yes, remove my personal copy" in HOUSEHOLD
+            // view, where their own ledger is closed. This is the next moment it is open.
+            apply_duplicate_decisions(app, &queue, &household_id, &member_sub);
 
             Delivery::Sent(outcome)
         }
@@ -817,6 +820,33 @@ fn complete_moves(queue: &ActiveOutbox, household_id: &str, member_sub: &str) {
             // A fixed label, never the error (AD-16).
             tracing::warn!("a household move could not be completed on this cycle");
         }
+    }
+}
+
+/// Carries out every duplicate decision the member took in household view (Story 39.5, FR-33).
+///
+/// Here rather than in the command that took the answer because the answer is about a PERSONAL
+/// account and was given while that dataset was closed (AD-6). Guarded by `ActiveOutbox::with`
+/// like 39.4's phase 2, so the delete cannot run against the shared ledger.
+///
+/// Best effort and silent: the decision file is durable, so the next cycle tries again, and
+/// nothing here is urgent — the member has already moved on to another view.
+fn apply_duplicate_decisions(
+    app: &AppHandle,
+    queue: &ActiveOutbox,
+    household_id: &str,
+    member_sub: &str,
+) {
+    let Ok(root) = crate::datasets::global_root(app) else {
+        return;
+    };
+
+    let applied = queue.with(|active| {
+        crate::household::duplicates::apply_pending(&root, active, household_id, member_sub)
+    });
+    if applied.is_err() {
+        // A fixed label, never the error (AD-16).
+        tracing::warn!("a household duplicate decision could not be applied on this cycle");
     }
 }
 

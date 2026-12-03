@@ -32,6 +32,7 @@ import {
   SharedAccountsGroup,
   SharedMemberSplit,
 } from "@/components/household/SharedContributionGroups";
+import { DuplicateAccountCallout } from "@/components/household/DuplicateAccountCallout";
 import { NetWorthBreakdownBar } from "@/components/net-worth/NetWorthBreakdownBar";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useInHouseholdView } from "@/hooks/useHousehold";
@@ -387,6 +388,11 @@ function AccountsPage() {
           </>
         }
       />
+
+      {/* FR-33 / mockup `16-duplicate`: above the figures, because it is a question about whether
+        * one of them is counted twice. It renders nothing unless there is a match, and nothing at
+        * all in personal view. */}
+      <DuplicateAccountCallout />
 
       {isLoading && (
         <Card data-testid="accounts-skeleton">

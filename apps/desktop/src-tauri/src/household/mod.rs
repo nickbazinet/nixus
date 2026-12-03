@@ -19,6 +19,7 @@ pub mod categories;
 pub mod client;
 pub mod contributions;
 pub mod credentials;
+pub mod duplicates;
 pub mod inbox;
 pub mod ingest;
 pub mod lifecycle;
