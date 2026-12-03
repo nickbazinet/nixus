@@ -210,8 +210,8 @@ describe("verify job runs every prescribed check", () => {
         entry.name?.includes("Setup AWS SAM CLI")
       )
     ).toBe(true);
-    expect(step(VERIFY, "actions/setup-node").with["node-version"]).toBe(24);
-    expect(step(DEPLOY, "actions/setup-node").with["node-version"]).toBe(24);
+    expect(step(VERIFY, "actions/setup-node").with["node-version"]).toBe(26);
+    expect(step(DEPLOY, "actions/setup-node").with["node-version"]).toBe(26);
   });
 });
 

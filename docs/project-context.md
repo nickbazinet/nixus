@@ -83,7 +83,7 @@ _Critical rules and patterns that AI agents must follow when implementing code i
 - `messageStart` is the exact commit event. Before it, failures are pre-output and refundable; after it, they are in-band, charged, and never retried or fallen back from
 - Never log or persist `system`, `messages`, any content block, Bedrock response text, or a file name — only `sub`, period, operation, timestamps, latency, status, and token counts (AD-11)
 - Build uses `BuildMethod: makefile` (see `Makefile`), not SAM's esbuild builder: the latter runs `npm install`, which cannot resolve pnpm's `workspace:*`. The Makefile also asserts the bundled artifact exports a handler
-- Node.js 22 (`nodejs22.x`) + ARM64 Lambda conventions live in `template.yaml` `Globals.Function`
+- Node.js 26 (`nodejs26.x`) + ARM64 Lambda conventions live in `template.yaml` `Globals.Function`
 - TypeScript ~5.8.3, self-contained strict tsconfig (`noUnusedLocals`/`noUnusedParameters`/`noUncheckedIndexedAccess`)
 - ESLint flat config (`typescript-eslint`), Node globals; `no-restricted-globals` blocks the DOM globals most likely to be reached for by accident
 - Vitest 3.2.4 (`environment: "node"`), tests co-located under `src/`. Infrastructure, pipeline, bootstrap, runbook, and model-identity contracts are themselves tested (`template-scaffold`, `deploy-pipeline`, `oidc-bootstrap`, `rollout-runbook`, `model-identity`). `api-bedrock-ci.yml` therefore triggers on `infra/bootstrap/**` as well, and lints that template with `cfn-lint` — it is plain CloudFormation, so `sam validate` never sees it

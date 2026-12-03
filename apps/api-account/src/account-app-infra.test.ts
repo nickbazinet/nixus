@@ -167,8 +167,8 @@ describe("AD-14 the Lambda Web Function", () => {
   const revision = props("AccountWebFunctionRevision");
   const endpoint = props("AccountWebFunctionEndpoint");
 
-  it("runs Node 24 from the pipeline-supplied code key", () => {
-    expect(revision.BuildConfig.RuntimeConfig.Runtime).toBe("nodejs24.x");
+  it("runs Node 26 from the pipeline-supplied code key", () => {
+    expect(revision.BuildConfig.RuntimeConfig.Runtime).toBe("nodejs26.x");
     expect(revision.BuildConfig.CodeConfig.S3Object).toEqual({
       Bucket: ref("AccountAppCodeBucket"),
       Key: ref("AccountAppCodeKey"),

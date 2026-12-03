@@ -3,7 +3,7 @@ Transform: AWS::Serverless-2016-10-31
 Description: >-
   Nixus Cloud account stack (stack nixus-account). Holds the profile service of
   apps/api-account: one Regional REST API attached to the existing
-  api.nixusapp.com domain by an API mapping on the key v1/profile, one Node.js 24
+  api.nixusapp.com domain by an API mapping on the key v1/profile, one Node.js 26
   ARM64 Lambda serving all five profile routes, and one retained on-demand
   DynamoDB table holding USER#<sub>/PROFILE and USER#<sub>/AVATAR.
 
@@ -83,10 +83,9 @@ Parameters:
 
 Globals:
   Function:
-    # Node.js 24, deliberately ahead of nixus-bedrock-api's Node 22: 22 leaves
-    # upstream security support in April 2027, and a new stack has no reason to
-    # start on an expiring runtime (AD-14).
-    Runtime: nodejs24.x
+    # Node.js 26 LTS, the same runtime as every nixus API stack; the esbuild
+    # --target in the Makefile matches it (AD-14).
+    Runtime: nodejs26.x
     Architectures:
       - arm64
     MemorySize: 512
@@ -584,7 +583,7 @@ Resources:
             Bucket: !Ref AccountAppCodeBucket
             Key: !Ref AccountAppCodeKey
         RuntimeConfig:
-          Runtime: nodejs24.x
+          Runtime: nodejs26.x
       ServiceConfig:
         ExecutionRoleArn: !GetAtt AccountAppExecutionRole.Arn
         TimeoutSeconds: 29
