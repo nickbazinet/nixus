@@ -327,6 +327,9 @@ When he carries a small statement balance on his credit card — $300 against ~$
 6. **Dashboard** — budget status, spending by category, account balances, net worth sparkline, YTD card, cash flow, Financial Health summary card, maintenance alerts
 7. **Net Worth History** — historical tracking split by category (cash, crypto, housing, TFSA, RRSP, FHSA, etc.)
 8. **Financial Analytics** — spending trends (3/6/12 months), year summary, forward net worth projection
+
+   > **Supersession note (2026-12-03):** Financial Analytics (and FR67–FR69 below) is no longer free: it requires the `insights` capability, granted by Nixus Cloud Classic and Advance. See [`architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
+
 9. **AI Chat** — natural language queries and actions across all financial data
 10. **Income Tracking** — set up income sources, record monthly income amounts with optional account link, view income history and cash flow (income vs. expenses)
 11. **Car Maintenance Tracking** — register multiple vehicles (standalone entities), track odometer and service history, pre-populated maintenance task templates with editable intervals, in-app alerts when service is approaching or overdue *(specified, not yet implemented)*
@@ -534,6 +537,8 @@ Not required for account/asset balance updates (manual entry, standard request/r
 - FR67: User can view spending trends over 3, 6, or 12 months with total spending chart and category breakdown table
 - FR68: User can view year summary for a selected year with annual metrics, monthly spending chart, and category totals
 - FR69: User can view forward net worth projection over 6 months to 20 years with configurable growth assumptions per asset category and cash flow history
+
+> **Supersession note (2026-12-03):** FR67–FR69 now require the `insights` capability (Nixus Cloud Classic and Advance). Free and local profiles see a locked page. See [`architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
 
 ### Onboarding
 

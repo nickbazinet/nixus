@@ -37,6 +37,9 @@ _This document builds collaboratively through step-by-step discovery. Sections a
 
 **Non-Functional Requirements:**
 - NFR1: Local-first posture preserved — no functionality regresses or requires network access if the user stays "Offline."
+
+> **Supersession note (2026-12-03):** NFR1 holds for every destination except Insights, which now needs the `insights` capability (Classic and Advance). Nothing else requires network or an account. See [`architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
+
 - NFR2: Tokens/credentials stored via OS-level secure storage (keyring), consistent with existing AI-key pattern — never in webview local storage.
 - NFR3: Low ops burden — reuse managed AWS services (Cognito hosted infra), avoid building custom auth backend.
 - NFR4: Design must not preclude future use of the Cognito `sub` as a stable identity key for later cloud features (sync, notifications, community) — but build none of that infrastructure now.
@@ -295,6 +298,9 @@ System browser (Cognito Hosted UI + Google consent) → custom URI scheme redire
 
 **Non-Functional Requirements Coverage:**
 - NFR1 (local-first preserved) → app is fully functional with no session; refresh failure surfaces a notice but never blocks functionality ✅
+
+> **Supersession note (2026-12-03):** Same scoped exception as NFR1 above: Insights. See [`architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
+
 - NFR2 (secure token storage) → keyring only, via the established `credentials.rs` sole-accessor pattern ✅
 - NFR3 (low ops burden) → zero new AWS compute; Cognito Hosted UI is the entire backend ✅
 - NFR4 (future-proof identity key) → `sub` claim is the durable ID; no premature cloud infrastructure built ✅

@@ -125,6 +125,7 @@ flowchart TB
   - A gate may test only a **capability**. No code in any language or surface may branch on `tier` — not `sync/**`, not hosted AI, not the UI, not an authorizer. A CI guard asserts that no file outside the capability-name parser compares a tier value.
   - `tier` is carried on the entitlement and the statement for exactly two consumers: user-facing display, and operations (support must see who is owed faster support). Neither is a gate.
   - The capability set is a **closed compile-time union** in `packages/shared/src/types/billing.ts`, mirrored in `entitlements.rs`, with a parity test. Launch set: `multi_device_sync`, `hosted_ai`, `household_net_worth`.
+  - > **Amendment (2026-12-03):** the launch set gains `insights` (granted by Classic and every higher tier; gates the Insights destination). The union is now `hosted_ai`, `household_net_worth`, `insights`, `multi_device_sync`. See [`../architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](../architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md) (IG-1, IG-2).
   - **One projection, three roles — no tier table outside the authority.** Stripe Product metadata is the *source*; the validated `capabilities[]` array on the `ENTITLEMENT` record is the *canonical projection*; `entitlements.rs` only parses received capability names into its `Capability` constants and holds **no tier→capability table at all**. `PREMIUM_CLOUD_CAPABILITIES` is deleted rather than extended.
   - A capability may be granted before any code consumes it. A capability name may never originate at runtime.
 
@@ -512,6 +513,7 @@ stateDiagram-v2
 - **Tier N+1's software capability.** Perks-only for now (D12), so it ships with no code. If it later grants something in-app, that capability enters the AD-1 union in one release.
 - **A `home_surface` AI operation.** The composer travels under `chat` by design. Splitting it out is a quota-accounting improvement, independent of billing.
 - **Per-capability offline windows.** AD-9 fixes one 24-hour window because every capability today needs the network. A locally-run premium capability would move `max_offline` into the statement per capability.
+  - > **Amendment (2026-12-03):** `insights` is the first capability that runs entirely on the device, so it is the case that would motivate this item. It deliberately keeps the single 24-hour window (Insights decision D-2); this item stays deferred. See [`../architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](../architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md) (IG-9).
 - **Proactive entitlement push.** Consumers revalidate on start and sign-in. A push or invalidation channel is unnecessary at this scale.
 - **An admin UI.** AD-2's override is an authenticated API route invoked from a runbook. A console comes when volume justifies it.
 - **Nixus Cloud account deletion and the privacy-law erasure path**, including what happens to a live subscription on erasure and whether `stripe_customer_id` must be purged. Still a pre-launch legal item inherited from the profile spine.

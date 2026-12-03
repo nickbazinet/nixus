@@ -38,6 +38,8 @@ Single-window Tauri 2 desktop app, macOS and Windows. React 19 + TanStack Router
 
 **One user, one machine, no account required.** Local mode has no login, no sync, no household sharing. An optional Nixus Cloud **identity/sign-in** exists alongside this; it **currently gates no local functionality and sends no local profile data**. Nothing in this spine implies local mode requires an account, and nothing here should be read as banning an optional identity — but nothing here may promise a cloud *service* either.
 
+> **Supersession note (2026-12-03):** "Local mode has no login" and "gates no local functionality" remain true of every destination **except Insights**. The whole Insights destination (Spending trends, Year summary, Projection, Retirement) now requires the `insights` capability, granted by Nixus Cloud Classic and Advance; a local profile sees a locked page offering to move to Nixus Cloud. Nothing is deleted. See [`../../architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](../../architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md). Logged as Entry 29 in `.decision-log.md`, in the same shape as Entry 28.
+
 > **Supersession note (2026-12-02):** "No household sharing" is no longer a product-level absolute. It stays exactly true of **local mode**, which is what this Foundation statement governs, and it is now false of a signed-in Nixus Cloud member on a paid plan: see [`../../prds/prd-household-2026-12-02/prd.md`](../../prds/prd-household-2026-12-02/prd.md) and [`../../architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md`](../../architecture/architecture-household-2026-12-02/ARCHITECTURE-SPINE.md). Household is a *cloud* capability (`household_net_worth`) over a second, co-owned dataset; it adds no login to local mode and no household surface for a local profile. Logged as Entry 28 in `.decision-log.md`, in the same shape as Entry 26's amendment of this same statement.
 
 This spine **supersedes** `ux-design-specification.md` in three places, all logged in `.decision-log.md`: the primary user (power user → Marie), money typography (monospace → tabular Inter), and the onboarding wizard (5 sequential steps → one fork).
@@ -52,6 +54,8 @@ Ten Finance tabs collapse to **four destinations**. This is not an invention —
 | **Spending** | Where does it go, and what can I change? | Budget · **Transactions** · Income · Recurring | `/spending/*` |
 | **Wealth** | What do I own? | Accounts · Assets · Net Worth · Financial Health | `/wealth/*` |
 | **Insights** | What's changing? | Spending Trends · Year Summary · Projection | `/insights/*` |
+
+> **Supersession note (2026-12-03):** The Insights destination stays visible in the nav for every non-household profile, but its four sub-surfaces are behind the `insights` capability (Classic and Advance); a free or local profile sees a locked page with a way forward (decision D-1). See [`../../architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](../../architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
 
 Within a destination, sub-surfaces are a **segmented sub-nav** on a layout route with `<Outlet/>` — the established `/net-worth` → `/net-worth/financial-health` pattern.
 
@@ -75,6 +79,8 @@ No breadcrumbs. Rail plus destination plus sub-nav is the full location model.
 Before any destination, launch paints the profile picker — gated in the root's `beforeLoad`, chrome-free, no rail, no destination nav, no period. It is a **landing composition**, and `DESIGN.md.Components ▸ Launch surface` owns how it looks.
 
 **Nixus Cloud is the primary entry point. Local is the peer alternative, one disclosure away.** This is a statement about *emphasis*, not about capability: local mode stays fully functional and account-free, exactly as Foundation says. Putting local profiles behind a default-collapsed **"Working locally"** disclosure changes which choice is loudest on a screen that previously read as a utility list; it changes nothing about what the product can do without an account. Nothing on this screen may imply an account is required, and nothing here should be read as retracting the optional one.
+
+> **Supersession note (2026-12-03):** "Local mode stays fully functional and account-free" is true of everything except the Insights destination, which now needs Nixus Cloud Classic or Advance (Entry 29). See [`../../architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](../../architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
 
 Hierarchy, top to bottom in the action column: a statement in `{typography.display}` whose brand half is the Nixus wordmark rather than the typed name · one supporting sentence · the full-width **Log in with Nixus Cloud** primary · the low-emphasis **Or create an account** link · the browser-return note · the "Working locally" disclosure. The mark is no longer a free-standing element above the statement — it is the wordmark's "N", so the identity appears once; `DESIGN.md.Components ▸ Launch surface` owns why. The decorative column sits beside the action column, and below it once the composition stacks.
 

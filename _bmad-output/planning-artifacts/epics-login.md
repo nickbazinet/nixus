@@ -413,6 +413,9 @@ So that I learn an account now exists and may unlock future features, without lo
 **When** the user reads it
 **Then** it offers exactly two actions — "Create Account" and "Continue Offline"
 **And** the copy states that no feature currently requires an account, while signalling that future features (such as mobile notifications, photo sync, and community features) may
+
+> **Supersession note (2026-12-03):** "No feature currently requires an account" is no longer true once the Insights gate ships: Insights requires Nixus Cloud Classic or Advance. See [`architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
+
 **And** all copy comes from i18n keys present in both `locales/en.json` and `locales/fr.json`, with no missing keys
 
 **Given** the user clicks "Create Account"

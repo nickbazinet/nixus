@@ -126,6 +126,8 @@ Platforms: macOS and Windows are both launch audiences.
 | Changes appear on my other computer | Typically within about one poll interval plus a few seconds, when both are online | Beta-tester check; timing test |
 | Replacing a computer is painless | Install, log in, and be back in under a minute of total user effort | Beta-tester walkthrough |
 
+> **Supersession note (2026-12-03):** "App fully usable with sync off or network blocked" stays true, with one scoped exception: the Insights destination needs a verified Classic or Advance entitlement (24-hour statement window, no per-capability window). See [`architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
+
 ### Business Objectives
 
 - **Give the premium Nixus Cloud tier a real, defensible benefit** tied to the user's own data, supporting a sustainable subscription.
@@ -171,6 +173,8 @@ _Open items: whether to add anonymous, opt-in sync diagnostics (success/failure 
 - Computers on different app versions keep working; changes from a newer version wait until the app updates.
 - Periodic compaction so the cloud log and new-computer download stay small (snapshot-first).
 - Premium downgrade or cancellation freezes the cloud copy (never deleted); the local app keeps working.
+
+> **Supersession note (2026-12-03):** "The local app keeps working" is true of everything except Insights, which locks without the `insights` capability. Nothing is deleted, and saved retirement settings return on upgrade. See [`architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md`](architecture/architecture-insights-gate-2026-12-03/ARCHITECTURE-SPINE.md).
 
 **Quality gates (part of the MVP, not extras)**
 - Randomized multi-computer convergence simulator with 0 failures.
