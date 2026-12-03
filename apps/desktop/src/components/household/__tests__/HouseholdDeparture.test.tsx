@@ -375,6 +375,10 @@ describe("household departure surfaces (37.3)", () => {
     const notice = find("household-departure-notice");
     expect(notice?.textContent).toContain("Our home");
     expect(notice?.textContent).toContain("Our home — copy, 2026-12-14");
+    // The notice floats over the surface, so it is one of `--shadow-float`'s four consumers — and
+    // it states that token rather than restating the recipe (tokens.css rule 4).
+    expect(notice?.className).toContain("shadow-float");
+    expect(notice?.className).not.toContain("shadow-[");
 
     await click("household-departure-open");
 

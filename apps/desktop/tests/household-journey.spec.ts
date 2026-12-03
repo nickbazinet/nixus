@@ -487,8 +487,20 @@ test.describe("household journeys (HD-13 release gate)", () => {
     await expect(page.getByTestId("move-category-map")).toContainText("Groceries");
     await expect(page.getByTestId("confirm-move-to-household")).toBeEnabled();
 
+    // It STAYS. The dialog used to be a child of the overflow menu, so the menu closing behind it
+    // unmounted it a beat later — the member saw the review flash past. There is nothing to read in
+    // a dialog that is gone, so this waits well past the menu's close animation.
+    await page.waitForTimeout(2_000);
+    await expect(review).toBeVisible();
+    await expect(page.getByTestId("move-count-tiles")).toContainText("412");
+
     // Nothing is published by reading: the confirmation is a separate, deliberate act.
     expect(await commandNames(page)).not.toContain("household_move_item");
+
+    // And the review the member read is the one that can be confirmed.
+    await page.getByTestId("confirm-move-to-household").click();
+    await expect(review).toBeHidden();
+    expect(await commandNames(page)).toContain("household_move_item");
   });
 
   test("assigns a personal expense to the household budget", async ({ page }) => {

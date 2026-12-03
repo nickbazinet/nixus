@@ -54,7 +54,7 @@ function ViewOnlyLock() {
       className="inline-flex size-7 shrink-0 items-center justify-center text-ink-dim"
       data-testid="shared-item-lock"
     >
-      <Lock className="size-4" aria-label={t("household.viewOnly")} />
+      <Lock className="size-4" role="img" aria-label={t("household.viewOnly")} />
     </span>
   );
 }

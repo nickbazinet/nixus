@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { House } from "lucide-react";
 import { Badge, DropdownMenuItem } from "@nixus/shared";
@@ -13,7 +12,6 @@ import { MoveToHouseholdDialog } from "@/components/household/MoveToHouseholdDia
 interface MoveToHouseholdMenuItemProps {
   kind: MovableKind;
   itemId: number;
-  itemName: string;
   /**
    * The projects this account still funds, when the row already knows them. Non-empty disables the
    * action and the reason is shown — 31-5's delete block, mirrored (AC 2). `undefined` means the
@@ -22,6 +20,8 @@ interface MoveToHouseholdMenuItemProps {
    */
   fundedProjects?: string[];
   testId?: string;
+  /** Asks the ROW to open the review. The dialog may not be a child of this menu — see below. */
+  onOpen: () => void;
 }
 
 /**
@@ -30,19 +30,21 @@ interface MoveToHouseholdMenuItemProps {
  * The membership check lives HERE, like 38.1's share toggles, so no later surface can forget it: a
  * non-member or a household-view row renders NOTHING rather than a disabled control, because a
  * person with no household should not be shown a household feature at all.
+ *
+ * The item only RAISES the request: the review dialog is rendered by the row, beside its delete
+ * dialog, because a dialog mounted inside the menu's subtree is unmounted the instant the menu
+ * closes — the member saw the review appear and vanish within a second.
  */
 export function MoveToHouseholdMenuItem({
   kind,
   itemId,
-  itemName,
   fundedProjects,
   testId,
+  onOpen,
 }: MoveToHouseholdMenuItemProps) {
   const { t } = useTranslation();
   const canMove = useCanMoveToHousehold();
-  const householdName = useHouseholdStatus().data?.household_name ?? "";
   const moving = useMoveState(kind, itemId) !== null;
-  const [open, setOpen] = useState(false);
 
   if (!canMove) return null;
 
@@ -56,27 +58,52 @@ export function MoveToHouseholdMenuItem({
       : undefined;
 
   return (
-    <>
-      <DropdownMenuItem
-        disabled={blocked || moving}
-        title={reason}
-        onClick={() => setOpen(true)}
-        data-testid={testId ?? "move-to-household-button"}
-      >
-        <House aria-hidden="true" />
-        {t("household.moveAction")}
-      </DropdownMenuItem>
-      {open && (
-        <MoveToHouseholdDialog
-          kind={kind}
-          itemId={itemId}
-          itemName={itemName}
-          householdName={householdName}
-          open={open}
-          onOpenChange={setOpen}
-        />
-      )}
-    </>
+    <DropdownMenuItem
+      disabled={blocked || moving}
+      title={reason}
+      onClick={onOpen}
+      data-testid={testId ?? "move-to-household-button"}
+    >
+      <House aria-hidden="true" />
+      {t("household.moveAction")}
+    </DropdownMenuItem>
+  );
+}
+
+/**
+ * The review dialog, mounted by the ROW rather than by the menu item above (see its note).
+ *
+ * The membership gate is repeated here so the pair cannot drift: a row that kept the state but lost
+ * its menu item — a member removed while the menu was open — must not be able to open a review of a
+ * household it is no longer in.
+ */
+export function MoveToHouseholdRowDialog({
+  kind,
+  itemId,
+  itemName,
+  open,
+  onOpenChange,
+}: {
+  kind: MovableKind;
+  itemId: number;
+  itemName: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const canMove = useCanMoveToHousehold();
+  const householdName = useHouseholdStatus().data?.household_name ?? "";
+
+  if (!canMove || !open) return null;
+
+  return (
+    <MoveToHouseholdDialog
+      kind={kind}
+      itemId={itemId}
+      itemName={itemName}
+      householdName={householdName}
+      open={open}
+      onOpenChange={onOpenChange}
+    />
   );
 }
 

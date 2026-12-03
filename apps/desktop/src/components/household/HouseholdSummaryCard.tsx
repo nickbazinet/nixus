@@ -6,7 +6,7 @@ import { useActiveProfile } from "@/hooks/useDatasets";
 import { useUserAvatar } from "@/hooks/useProfile";
 import { deriveProfileSource } from "@/lib/profileSource";
 import { useHouseholdSwitcher } from "@/hooks/useHousehold";
-import { useHouseholdSummary } from "@/hooks/useHouseholdSummary";
+import { useHouseholdSummary, type HouseholdSummaryModel } from "@/hooks/useHouseholdSummary";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 
 /** "As of today 9:14" / "As of 1 Dec 9:14" — the time the figures were read, never now. */
@@ -38,9 +38,24 @@ function asOfLabel(iso: string, locale: string): string {
  * advertisement on their own Today.
  */
 export function HouseholdSummaryCard() {
+  const model = useHouseholdSummary();
+
+  // The profile and avatar reads live in the INNER component on purpose: a hook runs as soon as
+  // its component mounts, so resolving them here would make every non-member's personal Today
+  // invoke `get_user_profile` / `get_user_avatar` for a card that renders nothing — the exact
+  // always-mounted-component cost D11 forbids.
+  if (!model.visible) return null;
+
+  return <VisibleHouseholdSummaryCard model={model} />;
+}
+
+function VisibleHouseholdSummaryCard({
+  model,
+}: {
+  model: HouseholdSummaryModel;
+}) {
   const { t, i18n } = useTranslation();
   const { hidden } = useValuesHidden();
-  const model = useHouseholdSummary();
   const switcher = useHouseholdSwitcher();
 
   // The member's own picture, exactly as the header resolves it: no network call, and the
@@ -48,8 +63,6 @@ export function HouseholdSummaryCard() {
   const activeProfile = useActiveProfile();
   const source = deriveProfileSource(activeProfile.data);
   const avatar = useUserAvatar({ sourceKey: source.source_key });
-
-  if (!model.visible) return null;
 
   const householdName = model.householdName;
   const summary = model.summary;
@@ -108,7 +121,7 @@ export function HouseholdSummaryCard() {
         {summary ? (
           <div className="flex items-center gap-8">
             <div>
-              <p className="text-xs font-semibold text-muted-foreground">
+              <p className="text-caption font-semibold text-muted-foreground">
                 {t("household.summaryNetWorth")}
               </p>
               <p className="font-display text-xl font-bold" data-testid="household-summary-net-worth">
@@ -116,7 +129,7 @@ export function HouseholdSummaryCard() {
               </p>
             </div>
             <div>
-              <p className="text-xs font-semibold text-muted-foreground">
+              <p className="text-caption font-semibold text-muted-foreground">
                 {t("household.summaryBudgetLeft")}
               </p>
               <p className="font-display text-xl font-bold" data-testid="household-summary-budget-left">

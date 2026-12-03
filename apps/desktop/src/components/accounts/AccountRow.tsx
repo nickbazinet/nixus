@@ -25,6 +25,7 @@ import { ShareAccountToggle } from "@/components/household/ShareItemToggles";
 import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
 import {
   MoveToHouseholdMenuItem,
+  MoveToHouseholdRowDialog,
   MovingToHouseholdChip,
 } from "@/components/household/MoveItemToHousehold";
 import { StockRowDetail } from "@/components/assets/StockRowDetail";
@@ -107,6 +108,9 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
       : t("accounts.updatedAge", { age: relativeAge(days, i18n.language) });
 
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  // Beside the delete dialog's state, and for the same reason: a dialog owned by the overflow menu
+  // is unmounted when the menu closes.
+  const [showMoveDialog, setShowMoveDialog] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
   const updateBalance = useUpdateAccountBalance();
@@ -317,7 +321,7 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
             <MoveToHouseholdMenuItem
               kind="account"
               itemId={account.id}
-              itemName={account.name}
+              onOpen={() => setShowMoveDialog(true)}
             />
             <DropdownMenuItem
               variant="destructive"
@@ -449,6 +453,14 @@ export function AccountRow({ account, onEdit, stockAssets = [] }: AccountRowProp
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <MoveToHouseholdRowDialog
+        kind="account"
+        itemId={account.id}
+        itemName={account.name}
+        open={showMoveDialog}
+        onOpenChange={setShowMoveDialog}
+      />
     </li>
   );
 }

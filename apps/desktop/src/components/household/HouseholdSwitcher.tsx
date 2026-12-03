@@ -20,10 +20,10 @@ const OPTIONS = ["me", "household"] as const satisfies readonly HouseholdContext
 
 function optionClass(checked: boolean) {
   return cn(
-    "flex min-h-target-min cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 text-label whitespace-nowrap transition-colors",
-    checked
-      ? "bg-card text-ink shadow-[0_1px_3px_rgba(18,18,42,0.12)]"
-      : "text-ink-dim hover:text-ink",
+    "flex min-h-target-min cursor-pointer items-center gap-2 rounded-full border border-transparent px-3 py-1.5 text-label whitespace-nowrap transition-colors",
+    // Depth is the `--bg` -> `--card` tonal step plus a 1px `--line` hairline (tokens.css rule 4);
+    // `--shadow-float` has exactly four consumers and a pill in a track is not one of them.
+    checked ? "border-line bg-card text-ink" : "text-ink-dim hover:text-ink",
     focusRing
   );
 }

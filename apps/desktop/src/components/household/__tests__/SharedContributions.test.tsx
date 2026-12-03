@@ -280,6 +280,9 @@ describe("shared contributions (FR-18, UX-DR6)", () => {
     const locks = container.querySelectorAll("[data-testid='shared-item-lock'] svg");
     expect(locks.length).toBeGreaterThanOrEqual(4);
     expect(locks[0]?.getAttribute("aria-label")).toBe("View only");
+    // An `aria-label` only names a node that HAS a role, so the lock must declare one — without it
+    // the only words carrying "you cannot edit this" are dropped by the screen reader.
+    expect(locks[0]?.getAttribute("role")).toBe("img");
     // No row menu and no inline-edit affordance anywhere in a shared group.
     expect(container.querySelectorAll("button")).toHaveLength(0);
     expect(container.querySelectorAll("[data-slot='inline-edit']")).toHaveLength(0);

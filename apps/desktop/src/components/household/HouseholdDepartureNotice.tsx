@@ -37,7 +37,7 @@ export function HouseholdDepartureNotice() {
       <Alert
         variant="info"
         icon={<Copy />}
-        className="pointer-events-auto max-w-xl shadow-[0_12px_32px_-16px_rgba(18,18,42,0.45)]"
+        className="pointer-events-auto max-w-xl shadow-float"
         role="status"
         data-testid="household-departure-notice"
       >

@@ -255,6 +255,39 @@ describe("HouseholdSummaryCard (story 38.5)", () => {
     expect(card()).toBeNull();
   });
 
+  // The card is mounted on every personal Today, so the profile and avatar reads it needs for the
+  // member's own face may not happen until the card is actually on screen (D11): a non-member's
+  // Today would otherwise pay for an avatar nothing renders.
+  it("costs a non-member no profile or avatar read", async () => {
+    backend.status = null;
+    await mount();
+
+    const commands = invokeMock.mock.calls.map(([command]) => command);
+    expect(commands).not.toContain("get_user_avatar");
+    expect(commands).not.toContain("get_user_profile");
+    expect(commands).not.toContain("get_active_profile");
+  });
+
+  it("reads the member's own avatar once the card is visible", async () => {
+    await mount();
+
+    expect(card()).not.toBeNull();
+    expect(invokeMock.mock.calls.map(([command]) => command)).toContain(
+      "get_user_avatar",
+    );
+  });
+
+  // tokens.css: product code states a type token, never a raw Tailwind size.
+  it("labels the two figures with the caption token", async () => {
+    await mount();
+
+    const labels = [...(card()?.querySelectorAll("p") ?? [])].map(
+      (node) => node.className,
+    );
+    expect(labels.some((name) => name.includes("text-caption"))).toBe(true);
+    expect(labels.some((name) => name.includes("text-xs"))).toBe(false);
+  });
+
   it("opens the household from the card's primary action", async () => {
     await mount();
 

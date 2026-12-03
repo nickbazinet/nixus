@@ -41,7 +41,6 @@ export function InviteReceivedCallout() {
 
   const activeProfile = useActiveProfile();
   const source = deriveProfileSource(activeProfile.data);
-  const profile = useUserProfile(notAMember ? source.source_key : null);
 
   const [reviewing, setReviewing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -49,6 +48,12 @@ export function InviteReceivedCallout() {
   // `?.` on both: a mock or an older build can answer `null`, and an always-mounted Today card
   // must degrade to "no invitation" rather than take the surface down with it.
   const invite = me.data?.pending_invites?.[0] ?? null;
+
+  // Gated on the INVITATION, not on membership: the name only prefills the join dialog, and this
+  // card is mounted on every Today, so asking before there is an invitation would make the
+  // account menu's own surface read a profile document it never shows (D11).
+  const profile = useUserProfile(invite !== null ? source.source_key : null);
+
   if (!notAMember || invite === null) return null;
 
   return (

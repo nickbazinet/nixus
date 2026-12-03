@@ -281,6 +281,18 @@ describe("HouseholdSwitcher", () => {
     expect(household?.tabIndex).toBe(-1);
   });
 
+  // tokens.css rule 4: depth is the `--bg` -> `--card` tonal step plus a 1px `--line` hairline, and
+  // `--shadow-float` has exactly four consumers — a pill in a track is not one of them.
+  it("gives the checked pill its depth from tokens, not a raw shadow", async () => {
+    await mount();
+
+    const me = at("household-switcher-me");
+    expect(me?.className).toContain("bg-card");
+    expect(me?.className).toContain("border-line");
+    expect(me?.className).not.toContain("shadow-[");
+    expect(at("household-switcher-household")?.className).not.toContain("shadow-[");
+  });
+
   it("opens the household dataset through the one hot-swap path", async () => {
     await mount();
 

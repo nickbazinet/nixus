@@ -202,6 +202,18 @@ describe("the invitation waiting on Today", () => {
     expect(onDocument("household-invite-callout")).toBeNull();
   });
 
+  // The callout is mounted on every Today, so the name that only prefills the join dialog may not
+  // be read until there is an invitation to join (D11).
+  it("reads no profile document while no invitation is waiting", async () => {
+    backend.me = { membership: null, pending_invites: [] };
+    await render();
+
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "get_user_profile",
+      expect.anything()
+    );
+  });
+
   /** AC: Review opens the Join dialog with the three facts, the name field and the checklist. */
   it("opens a Join dialog stating the three facts, with a live checklist", async () => {
     await render();

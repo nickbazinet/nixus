@@ -34,6 +34,7 @@ import { RowAttributionNote } from "@/components/household/RowAttributionNote";
 import { SharedWithHouseholdChip } from "@/components/household/SharedWithHouseholdChip";
 import {
   MoveToHouseholdMenuItem,
+  MoveToHouseholdRowDialog,
   MovingToHouseholdChip,
 } from "@/components/household/MoveItemToHousehold";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
@@ -100,6 +101,9 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
       : t("assets.updatedAge", { age: relativeAge(days, i18n.language) });
 
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  // Beside the delete dialog's state, and for the same reason: a dialog owned by the overflow menu
+  // is unmounted when the menu closes.
+  const [showMoveDialog, setShowMoveDialog] = useState(false);
 
   const updateValue = useUpdateAssetValue();
   const deleteAsset = useDeleteAsset();
@@ -194,7 +198,7 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
         <MoveToHouseholdMenuItem
           kind="asset"
           itemId={asset.id}
-          itemName={asset.name}
+          onOpen={() => setShowMoveDialog(true)}
         />
         <DropdownMenuItem
           variant="destructive"
@@ -208,35 +212,44 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
     </DropdownMenu>
   );
 
-  const deleteDialog = (
-    <Dialog
-      open={showDeleteDialog}
-      onOpenChange={(open) => {
-        if (!open) setShowDeleteDialog(false);
-      }}
-    >
-      <DialogContent data-testid="delete-asset-dialog">
-        <DialogHeader>
-          <DialogTitle>{t("assets.deleteAsset")}</DialogTitle>
-          <DialogDescription>
-            {t("accounts.confirmDelete")} {asset.name}?{" "}
-            {t("accounts.cannotBeUndone")}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setShowDeleteDialog(false)}>
-            {t("common.cancel")}
-          </Button>
-          <Button
-            variant="destructive"
-            onClick={handleDelete}
-            data-testid="confirm-delete-asset-button"
-          >
-            {t("common.delete")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+  const rowDialogs = (
+    <>
+      <Dialog
+        open={showDeleteDialog}
+        onOpenChange={(open) => {
+          if (!open) setShowDeleteDialog(false);
+        }}
+      >
+        <DialogContent data-testid="delete-asset-dialog">
+          <DialogHeader>
+            <DialogTitle>{t("assets.deleteAsset")}</DialogTitle>
+            <DialogDescription>
+              {t("accounts.confirmDelete")} {asset.name}?{" "}
+              {t("accounts.cannotBeUndone")}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowDeleteDialog(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleDelete}
+              data-testid="confirm-delete-asset-button"
+            >
+              {t("common.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <MoveToHouseholdRowDialog
+        kind="asset"
+        itemId={asset.id}
+        itemName={asset.name}
+        open={showMoveDialog}
+        onOpenChange={setShowMoveDialog}
+      />
+    </>
   );
 
   if (compact) {
@@ -277,7 +290,7 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
           </Button>
           {actionsMenu}
         </div>
-        {deleteDialog}
+        {rowDialogs}
       </div>
     );
   }
@@ -330,7 +343,7 @@ export function AssetRow({ asset, onEdit, compact = false }: AssetRowProps) {
         </div>
       </div>
 
-      {deleteDialog}
+      {rowDialogs}
     </Card>
   );
 }
