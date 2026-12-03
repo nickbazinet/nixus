@@ -149,34 +149,6 @@ test.describe("Insights gate — locked states", () => {
   });
 });
 
-test.describe("Insights moved notice", () => {
-  test("shows once, and its dismissal survives a reload", async ({ page }) => {
-    await open(page, CLOUD);
-
-    await expect(page.getByTestId("insights-moved-notice")).toBeVisible();
-    await page.getByTestId("insights-moved-dismiss").click();
-    await expect(page.getByTestId("insights-moved-notice")).toHaveCount(0);
-
-    await page.reload();
-    await expect(page.getByTestId("insights-locked")).toBeVisible();
-    await expect(page.getByTestId("insights-moved-notice")).toHaveCount(0);
-  });
-
-  test("is not shown for an unverified plan, which has no pitch", async ({ page }) => {
-    await open(page, { ...CLOUD, entitlement: NO_PLAN });
-
-    await expect(page.getByTestId("insights-locked-unverified")).toBeVisible();
-    await expect(page.getByTestId("insights-moved-notice")).toHaveCount(0);
-  });
-
-  test("never renders for a user who holds Insights", async ({ page }) => {
-    await open(page, { ...CLOUD, entitlement: CLASSIC_PLAN });
-
-    await expect(page.getByTestId("spending-trends-window")).toBeVisible();
-    await expect(page.getByTestId("insights-moved-notice")).toHaveCount(0);
-  });
-});
-
 test.describe("Insights gate — granted states", () => {
   for (const [name, plan] of [
     ["Classic", CLASSIC_PLAN],

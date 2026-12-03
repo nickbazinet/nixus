@@ -15,7 +15,6 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { BillingUpgradeAction } from "@/components/billing/BillingUpgradeAction";
 import { InsightsPreview } from "@/components/insights/InsightsPreview";
-import { InsightsMovedNotice } from "@/components/insights/InsightsMovedNotice";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { useSignIn } from "@/hooks/useAuth";
 import { useActiveProfile } from "@/hooks/useDatasets";
@@ -89,7 +88,6 @@ export function InsightsLockedPage({ state }: { state: LockedState }) {
         />
       ) : (
         <section aria-labelledby="insights-locked-title" data-testid="insights-locked-pitch">
-          <InsightsMovedNotice />
           <Card tone="glass" className="mb-section-gap gap-0 px-card-pad">
             <div className="grid items-center gap-x-8 gap-y-5 @3xl:grid-cols-[1.25fr_1fr]">
               <div>

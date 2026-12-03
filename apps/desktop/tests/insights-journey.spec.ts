@@ -55,13 +55,12 @@ test("the Insights journey: local, locked, account, upgrade, unlock, unverified,
     entitlement: NO_PLAN,
   });
 
-  // 1. Local profile: the tab is visible, every route is locked with the moved notice, nothing
+  // 1. Local profile: the tab is visible, every route is locked, nothing
   //    gated was read, and Today's year-to-date card leads to the locked Year summary.
   await page.goto("/");
   await page.getByTestId("ytd-card").click();
   await expect(page).toHaveURL(/\/insights\/year-summary/);
   await expect(page.getByTestId("insights-locked")).toHaveAttribute("data-state", "local_profile");
-  await expect(page.getByTestId("insights-moved-notice")).toBeVisible();
 
   await pills(page).getByRole("link", { name: "Spending trends", exact: true }).click();
   await expect(page).toHaveURL(/\/insights\/trends/);
@@ -112,7 +111,6 @@ test("the Insights journey: local, locked, account, upgrade, unlock, unverified,
   for (const cmd of ["get_spending_trends", "get_projection_input", "get_retirement_input"]) {
     expect(reads, `${cmd} runs once Insights is granted`).toContain(cmd);
   }
-  await expect(page.getByTestId("insights-moved-notice")).toHaveCount(0);
 
   // 7. A retirement setting is saved through its (now permitted) command.
   const pension = page.locator("#retirement-government-pension");
