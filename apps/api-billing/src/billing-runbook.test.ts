@@ -498,3 +498,33 @@ describe("runbook structure", () => {
     }
   });
 });
+
+describe("§3a adding a capability to an existing tier", () => {
+  const SECTION = sectionOf("## 3a. Adding a capability to an existing tier", "## 3b.");
+  const SECTION_PROSE = SECTION.replace(/\s+/g, " ");
+
+  it("names the reconverge script and the order contract before Stripe before reconverge", () => {
+    expect(SECTION).toContain("reconverge-entitlements.ts");
+    expect(SECTION_PROSE).toMatch(/contract before Stripe before reconverge/);
+    expect(SECTION.indexOf("Deploy the contract")).toBeLessThan(
+      SECTION.indexOf("Owner edits the live Product"),
+    );
+    expect(SECTION.indexOf("Owner edits the live Product")).toBeLessThan(
+      SECTION.indexOf("Reconverge existing records"),
+    );
+  });
+
+  it("gives the exact live strings for Classic and Advance and runs dry before --apply", () => {
+    expect(SECTION).toContain("household_net_worth,insights,multi_device_sync");
+    expect(SECTION).toContain("hosted_ai,household_net_worth,insights,multi_device_sync");
+    expect(SECTION.indexOf("# dry run")).toBeLessThan(SECTION.indexOf("--apply   # write"));
+    expect(SECTION).toContain("AWS_PROFILE=temp");
+  });
+
+  it("lists all four capabilities in the §5 admin-override example body", () => {
+    const override = sectionOf("## 5. The admin override", "## 6.");
+    expect(override).toContain(
+      '"capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"]',
+    );
+  });
+});

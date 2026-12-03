@@ -255,6 +255,58 @@ Record the date and result of the check in the household runbook's Phase 0 table
 
 ---
 
+## 3a. Adding a capability to an existing tier
+
+Use this when a capability that already exists in the closed union starts being
+granted by a tier that already has paying subscribers (Insights on Classic is the
+first case: `insights` joins Classic and Advance). §3 covers a *new* tier; this
+covers the harder case, where **existing records must converge too**, because a
+Stripe Product edit only reaches a subscriber on their next webhook event — up to a
+year away on a yearly plan.
+
+The order is fixed — **contract before Stripe before reconverge** — because the
+server drops a capability name it does not know (AD-6): Stripe must never list a
+name the deployed authority cannot parse.
+
+1. **Deploy the contract** through GitHub Actions (push to `master`; never
+   `sam deploy`). The union, the signed-statement parser and the account labels
+   must all know the name. Wait for `billing-ci.yml` and `account-ci.yml` to go green.
+2. **Owner edits the live Product `nixus_capabilities` in Stripe** (live mode, Dashboard
+   only; the field is **replaced**, not merged, so paste the full value). For Insights:
+   - Classic: `household_net_worth,insights,multi_device_sync`
+   - Advance: `hosted_ai,household_net_worth,insights,multi_device_sync`
+3. **Run the §3 check** with `REQUIRED_CAPABILITY=insights` and the stack output
+   `ApiEndpoint`. It must print `OK insights` for all five lookup keys.
+4. **Reconverge existing records** with `apps/api-billing/scripts/reconverge-entitlements.ts`
+   (AWS profile `temp`). Dry run first, then `--apply`. `--apply` refuses to run unless the
+   published catalog lists the capability on every plan, so a stripe-sourced record can never
+   be recomputed without it:
+
+   ```bash
+   set -euo pipefail
+   : "${BILLING_TABLE:?set BILLING_TABLE to the nixus-billing stack output BillingTableName}"
+   : "${BILLING_API_ENDPOINT:?set BILLING_API_ENDPOINT to the stack output ApiEndpoint}"
+
+   export AWS_PROFILE=temp AWS_REGION=us-east-1
+   node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts \
+     --table="${BILLING_TABLE}" --plans-endpoint="${BILLING_API_ENDPOINT}"           # dry run
+   node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts \
+     --table="${BILLING_TABLE}" --plans-endpoint="${BILLING_API_ENDPOINT}" --apply   # write
+   ```
+
+   The script holds no KMS grant and signs nothing: it clears each written record's
+   `statement` to `""`, and the next `GET /entitlement` re-signs it. Every write is
+   conditional on the record's `version`; a race is counted as `skipped_version` and never
+   retried blindly. Live admin overrides keep their expiry; the Epic G backfill records
+   appear as `admin_would_update`.
+5. **Re-run the dry run.** It must report `would_update 0` and `admin_would_update 0`.
+6. **Record the counters** in the table below, dated.
+
+| Date | Step | scanned | paid | already_granted | would_update | admin_would_update | updated | admin_updated | skipped_version | skipped_unusable_key |
+|---|---|---|---|---|---|---|---|---|---|---|
+
+---
+
 ## 3b. Free trials
 
 A trial is a **second Price on the same Product**, carrying `nixus_trial_days`
@@ -377,7 +429,7 @@ import json, os
 print(json.dumps({
     "sub": os.environ["TARGET_SUB"],
     "tier": os.environ["OVERRIDE_TIER"],
-    "capabilities": ["hosted_ai", "household_net_worth", "multi_device_sync"],
+    "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     "monthly_request_limit": 1000,
     "admin_expires_at": int(os.environ["EXPIRES_AT"]),
     "reason": os.environ["OVERRIDE_REASON"],
