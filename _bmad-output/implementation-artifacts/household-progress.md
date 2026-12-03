@@ -22,39 +22,39 @@ Orchestrator: lead engineer. Builders append ONLY to "Decisions & conflicts" (`p
 
 | id | title | status | commit |
 |---|---|---|---|
-| 36.1 | Record the household scope change and provision prerequisites | done | e6e73b2, d819f97 |
+| 36.1 | Record the household scope change and provision prerequisites | done | e6e73b2 |
 | 36.2 | Household wire contract and error envelope | done | 84e4844, 4be42fe |
-| 36.3 | Household service stack and "who am I in a household" | done | |
-| 36.4 | Create a household and manage invitations (service) | done | |
-| 36.5 | Brokered household storage credentials and isolation gate | done | e8e3c5a |
-| 36.6 | Sync scope — one engine, two kinds of mailbox | done | (see commit below) |
-| 36.7 | Household-scope merge rules, attribution and read-only guard | done | (see commit below) |
-| 36.8 | Create, join and discover a household on the desktop | done | 6b45feb, (see below) |
+| 36.3 | Household service stack and "who am I in a household" | done | 7257a09 |
+| 36.4 | Create a household and manage invitations (service) | done | ad82266, 63f7dcf |
+| 36.5 | Brokered household storage credentials and isolation gate | done | e8e3c5a, 1816dfd |
+| 36.6 | Sync scope — one engine, two kinds of mailbox | done | 3fd90c8, c2aef72 |
+| 36.7 | Household-scope merge rules, attribution and read-only guard | done | 4bbf8a5, 6b45feb |
+| 36.8 | Create, join and discover a household on the desktop | done | 50ead0f, 568a204 |
 | 36.9 | Switch between Me and the household | done | e32ebfc |
 | 36.10 | Household settings — eligibility, create, invite, join | done | 60df51f |
 | 36.11 | Existing money pages work as the joint ledger | done | 86df265 |
-| 37.1 | Leave or remove a member (service) | done | |
-| 37.2 | Keep a private copy when I leave or am removed | done | |
+| 37.1 | Leave or remove a member (service) | done | 12891aa, 74d334c |
+| 37.2 | Keep a private copy when I leave or am removed | done | 68a0964, fcd739e |
 | 37.3 | Leave and remove from Settings | done | 68e5097 |
-| 37.4 | Billing announces entitlement changes | done | |
-| 37.5 | Grace and removal lifecycle (service) | done | |
+| 37.4 | Billing announces entitlement changes | done | 02ea386 |
+| 37.5 | Grace and removal lifecycle (service) | done | e65c01b, 3e31cfb |
 | 37.6 | Read-only grace experience on the desktop | done | ab4022b |
 | 37.7 | Keep sync on while in a household | done | fb18d63 |
 | 38.1 | Choose which personal accounts and assets to share | done | bc8f1d3 |
-| 38.2 | Publish my shared items to the household | done | |
-| 38.3 | See what my partner shares, view-only | done | |
-| 38.4 | Household net worth and history | done | |
-| 38.5 | Household summary on my personal Today | done | |
-| 39.1 | Deliver personal items into the household reliably | done | |
-| 39.2 | Add a personal expense to the household budget | done | (local) |
-| 39.3 | See member-added spending in the household budget | done | (local) |
-| 39.4 | Move an account or asset into the household with its history | done | two-phase move, chunked bundle, 4 harness cases |
-| 39.5 | "Is this the same account?" for the partner | done | |
-| 40.1 | Household Today | done | |
-| 40.2 | Shared savings projects | done | |
-| 40.3 | AI that understands the household | done | |
-| 40.4 | Disclosure, documentation and copy | done | f776b2d, <docs> |
-| 40.5 | Release gates and beta rollout | done | offline half only; live matrix + NFR-6 cost + billing live proof are OWNER ACTIONS |
+| 38.2 | Publish my shared items to the household | done | 71f41e6 |
+| 38.3 | See what my partner shares, view-only | done | bcd0d90 |
+| 38.4 | Household net worth and history | done | 5ac26f2, b43086b |
+| 38.5 | Household summary on my personal Today | done | 06550b9 |
+| 39.1 | Deliver personal items into the household reliably | done | 57cb6c1, c2a06f9 |
+| 39.2 | Add a personal expense to the household budget | done | 9e07b40 |
+| 39.3 | See member-added spending in the household budget | done | 85f553e |
+| 39.4 | Move an account or asset into the household with its history | done | 5fba0ad, 0fe4127 |
+| 39.5 | "Is this the same account?" for the partner | done | 6a03be7 |
+| 40.1 | Household Today | done | 108a9d0 |
+| 40.2 | Shared savings projects | done | aa607c1 |
+| 40.3 | AI that understands the household | done | 3111313 |
+| 40.4 | Disclosure, documentation and copy | done | f776b2d |
+| 40.5 | Release gates and beta rollout | done | ea8a748 |
 
 ## KNOWN ISSUES
 
