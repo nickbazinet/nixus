@@ -183,6 +183,14 @@ pub const TABLES: &[TableRule] = &[
     // Its primary key IS `passive_asset_id`, so it takes its owning asset's uuid (AD-2).
     rule("stock_holdings", Synced, Some(Natural)),
     rule("vehicles", Synced, Some(Surrogate)),
+    // Story 38.3 / HD-8: the cache of the OTHER members' published projections, read from
+    // `hh/<hid>/members/<sub>/shared` and replaced whole per member on every fetch. `LocalOnly` in
+    // BOTH scopes, which is the privacy and the arithmetic claim at once: the rows are a copy of
+    // objects every member can already read for themselves, so replicating them would make one
+    // member's published items travel a second time and be counted twice by a household snapshot.
+    // The household overlay states it again (`scope::HOUSEHOLD_TABLE_OVERRIDES`) because that is
+    // the list a household snapshot empties.
+    rule("household_contribution_cache", LocalOnly, None),
     // AD-5 names the local-only set exactly: `schema_version` and every `sync_*` table. The two
     // SQLite-internal tables are here because the coverage test reads `sqlite_master` and a table
     // nobody classified is what it is designed to fail on.
@@ -1100,16 +1108,24 @@ mod tests {
         ));
         assert_eq!(
             crate::db::config::LOCAL_ONLY_KEYS.len(),
-            6,
-            "AD-5's three credential-state keys plus story wipe-epoch's three; a key added without \
-             a reason recorded here is a key that may be travelling by accident"
+            7,
+            "AD-5's three credential-state keys, story wipe-epoch's three, and Story 36.11's \
+             roster-attribution key; a key added without a reason recorded here is a key that may \
+             be travelling by accident"
         );
     }
 
     /// AD-15's local-only set, stated as a property of the live schema rather than as a list: every
-    /// `sync_*` table and `schema_version`, and nothing a user can see.
+    /// `sync_*` table and `schema_version`, and nothing a user can see — plus the household's own
+    /// local-only tables, which are NAMED here with their reasons because they are the one family
+    /// of user-visible tables that must never travel (HD-7, HD-8).
     #[test]
     fn exactly_the_sync_tables_and_schema_version_are_local_only() {
+        // Story 38.3: a cache of objects every member can already read for themselves. Replicating
+        // it would make one member's published items travel a second time and be double-counted by
+        // a household snapshot.
+        let household_local_only = ["household_contribution_cache"];
+
         let local_only: Vec<&str> = TABLES
             .iter()
             .filter(|rule| matches!(rule.class, LocalOnly))
@@ -1120,7 +1136,8 @@ mod tests {
             assert!(
                 table.starts_with("sync_")
                     || *table == "schema_version"
-                    || *table == "sqlite_sequence",
+                    || *table == "sqlite_sequence"
+                    || household_local_only.contains(table),
                 "{table} is local-only but is not sync bookkeeping"
             );
         }

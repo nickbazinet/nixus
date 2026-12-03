@@ -432,21 +432,38 @@ mod tests {
         }
     }
 
-    /// A scope may classify a table a migration has not created yet (38.3's contribution cache).
-    /// Skipping it is what keeps the strip from failing on a file that simply does not have it.
+    /// A scope may classify a table a migration has not created yet. Skipping it is what keeps the
+    /// strip from failing on a file that simply does not have it — asserted against an explicitly
+    /// NAMED absent table rather than against whatever the overlay happens to be missing, because
+    /// 38.3 created the last such table (`household_contribution_cache`) and the claim has to
+    /// outlive that: a strip is run against files written by older and newer builds alike.
     #[test]
     fn a_scoped_table_this_schema_does_not_have_yet_is_skipped_rather_than_failed() {
         let (_dir, conn) = dataset();
 
         assert!(
-            !ScopedRegistry::HOUSEHOLD
-                .scoped_local_only_tables()
-                .iter()
-                .all(|table| table_exists(&conn, table).expect("the lookup reads")),
-            "the overlay names at least one table this schema does not have, which is the case \
-             under test"
+            !table_exists(&conn, "household_not_invented_yet").expect("the lookup reads"),
+            "the table under test must be one this schema does not have"
         );
 
+        strip_local_only(
+            &conn,
+            &|key| ScopedRegistry::HOUSEHOLD.config_key_travels(key),
+            &["household_not_invented_yet", "chat_messages"],
+        )
+        .expect("a scoped table the file lacks is skipped, not an error");
+
+        assert_eq!(
+            rows(&conn, "chat_messages"),
+            0,
+            "the tables the file DOES have are still emptied"
+        );
+
+        // And the real overlay, every table of which this schema now has, still strips cleanly.
+        assert!(ScopedRegistry::HOUSEHOLD
+            .scoped_local_only_tables()
+            .iter()
+            .all(|table| table_exists(&conn, table).expect("the lookup reads")));
         strip(&conn, ScopedRegistry::HOUSEHOLD);
     }
 }

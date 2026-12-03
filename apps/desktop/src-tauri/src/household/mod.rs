@@ -15,6 +15,7 @@
 #![allow(dead_code)]
 
 pub mod client;
+pub mod contributions;
 pub mod credentials;
 pub mod lifecycle;
 pub mod projection;

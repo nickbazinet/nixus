@@ -411,6 +411,8 @@ pub fn run() {
             commands::household_admin::household_forget_invite,
             commands::household_admin::household_sent_invites,
             commands::household_ledger::household_row_attribution,
+            commands::household_ledger::household_contributions,
+            commands::household_ledger::household_contributions_refresh,
             commands::household::household_leave,
             commands::household::household_remove_member,
             commands::household::household_dismiss_departure,

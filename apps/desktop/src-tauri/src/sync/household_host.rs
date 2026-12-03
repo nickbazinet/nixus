@@ -518,15 +518,7 @@ pub(crate) async fn brokered_projection_store(
     let brokered = HouseholdCredentialSource::new(household_id, credentials.as_ref())
         .credentials()
         .await
-        .map_err(|error| match error {
-            super::scope::ScopeCredentialError::Household(
-                crate::household::credentials::CredentialsError::Refused(_),
-            ) => "refused".to_string(),
-            super::scope::ScopeCredentialError::Household(
-                crate::household::credentials::CredentialsError::PrefixMismatch,
-            ) => "prefix_mismatch".to_string(),
-            _ => "unusable".to_string(),
-        })?;
+        .map_err(refusal_label)?;
 
     if brokered.read_only {
         return Err("read_only".to_string());
@@ -535,6 +527,42 @@ pub(crate) async fn brokered_projection_store(
     Ok(BrokeredProjectionStore(S3ObjectStore::for_brokered(
         &brokered,
     )))
+}
+
+/// A read-only source of the OTHER members' projections (Story 38.3), built from the same brokered
+/// session.
+///
+/// Separate from [`brokered_projection_store`] in exactly one way, and it is the point: a
+/// READ-ONLY (grace) session still gets a source. HD-9 takes a grace member's ability to WRITE,
+/// not their ability to read the household they are still in — refusing here would blank the
+/// household view of the member who most needs to see it. The store cannot write with it either
+/// way: the shape has one operation, and `members/<other sub>/` is refused by the session policy.
+pub(crate) async fn brokered_projection_source(
+    app: &AppHandle,
+    household_id: &str,
+) -> Result<BrokeredProjectionStore, String> {
+    let credentials = brokered_credentials(app).await?;
+    let brokered = HouseholdCredentialSource::new(household_id, credentials.as_ref())
+        .credentials()
+        .await
+        .map_err(refusal_label)?;
+
+    Ok(BrokeredProjectionStore(S3ObjectStore::for_brokered(
+        &brokered,
+    )))
+}
+
+/// A fixed label for a broker refusal, never the broker's prose (AD-16).
+fn refusal_label(error: super::scope::ScopeCredentialError) -> String {
+    match error {
+        super::scope::ScopeCredentialError::Household(
+            crate::household::credentials::CredentialsError::Refused(_),
+        ) => "refused".to_string(),
+        super::scope::ScopeCredentialError::Household(
+            crate::household::credentials::CredentialsError::PrefixMismatch,
+        ) => "prefix_mismatch".to_string(),
+        _ => "unusable".to_string(),
+    }
 }
 
 /// The one implementation of `household::publisher::ProjectionStore`.
@@ -563,6 +591,19 @@ impl crate::household::publisher::ProjectionStore for BrokeredProjectionStore {
 
     async fn swap(&self, key: &str, expected: &ETag, body: Vec<u8>) -> Result<ETag, StoreError> {
         self.0.put_if_match(key, expected, body).await
+    }
+}
+
+/// The one implementation of `household::contributions::ProjectionSource` (Story 38.3), on the
+/// same brokered store: reading another member's projection is a plain `GET` under the household's
+/// own prefix, which every member of the household may do (HD-3's read grant).
+impl crate::household::contributions::ProjectionSource for BrokeredProjectionStore {
+    async fn read(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.0.get(key).await {
+            Ok(stored) => Ok(Some(stored.bytes)),
+            Err(StoreError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

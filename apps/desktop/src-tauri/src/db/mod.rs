@@ -524,6 +524,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         43,
         include_str!("../../migrations/043_share_with_household.sql"),
     ),
+    (
+        44,
+        include_str!("../../migrations/044_household_contribution_cache.sql"),
+    ),
 ];
 
 /// The scalar SQL function migration 030 backfills `project_images.image_sha256` with.

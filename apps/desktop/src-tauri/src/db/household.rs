@@ -120,6 +120,144 @@ fn uuid_bytes(stored: Vec<u8>) -> Result<[u8; 16], AppError> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// The other side: the contribution cache (Story 38.3, FR-18)
+// ---------------------------------------------------------------------------
+
+/// One cached item of one member's published projection, labelled with the member it belongs to.
+///
+/// The item members are the projection contract's, verbatim and in its spelling, because this row
+/// IS a cached projection item: the command hands the contract's shape to the surface, so the
+/// kind-to-money rule lives in exactly one reader on each side (`amount_cents` /
+/// `householdProjectionItemAmountCents`) and no new vocabulary is invented in between.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CachedContribution {
+    /// Whose item this is — including this member's own sub, which is what "Shared by you" reads
+    /// from: the household dataset cannot open the personal one, so a member's own contribution is
+    /// their own published projection fetched back.
+    pub member_sub: String,
+    pub source_uuid: String,
+    pub kind: String,
+    pub name: String,
+    pub item_type: String,
+    pub institution: Option<String>,
+    pub currency: Option<String>,
+    pub balance_cents: Option<i64>,
+    pub value_cents: Option<i64>,
+    /// The item's own stamp as its owner published it, which is the only honest age to show.
+    pub as_of: String,
+}
+
+/// Replaces everything cached for ONE member with what their projection now says.
+///
+/// Delete-then-insert rather than an upsert per item, and that is FR-20: an item the owner stopped
+/// sharing is simply absent from the new projection, so a merge would keep showing it forever. The
+/// caller owns the transaction, which is what makes the replacement atomic — a reader never sees a
+/// member with half a projection.
+///
+/// CAPTURE-SANCTIONED (AD-3): `household_contribution_cache` is `LocalOnly` in BOTH scopes, so
+/// capture resolves no shape for it and could not build a message about any row of it even in
+/// principle (HD-7). Its caller is `ActiveDataset::write_uncaptured`, deliberately and not
+/// `write`: a `grace` member's household dataset is read-only (HD-9) and must still be able to
+/// cache what it reads, because reading is exactly what grace preserves.
+pub fn replace_member_contributions(
+    conn: &Connection,
+    member_sub: &str,
+    items: &[CachedContribution],
+    fetched_at: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM household_contribution_cache WHERE member_sub = ?1",
+        [member_sub],
+    )?;
+
+    let mut insert = conn.prepare(
+        "INSERT INTO household_contribution_cache \
+         (member_sub, source_uuid, kind, name, item_type, institution, currency, balance_cents, \
+          value_cents, as_of, fetched_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+
+    for item in items {
+        insert.execute(rusqlite::params![
+            member_sub,
+            item.source_uuid,
+            item.kind,
+            item.name,
+            item.item_type,
+            item.institution,
+            item.currency,
+            item.balance_cents,
+            item.value_cents,
+            item.as_of,
+            fetched_at,
+        ])?;
+    }
+
+    Ok(())
+}
+
+/// Drops every cached row belonging to a member who is no longer in the household (HD-8).
+///
+/// The member list is passed in by the caller because the SERVICE is the authority on who is a
+/// member (HD-4) and `db/` knows nothing about households. An EMPTY list purges nothing rather
+/// than everything: an empty answer is what a failed read looks like, and a membership glitch must
+/// not blank the household view.
+///
+/// CAPTURE-SANCTIONED (AD-3): same `LocalOnly` cache, same `write_uncaptured` caller as
+/// [`replace_member_contributions`].
+pub fn purge_members_not_in(conn: &Connection, member_subs: &[String]) -> Result<usize, AppError> {
+    if member_subs.is_empty() {
+        return Ok(0);
+    }
+
+    let placeholders = vec!["?"; member_subs.len()].join(", ");
+    let sql = format!(
+        "DELETE FROM household_contribution_cache WHERE member_sub NOT IN ({placeholders})"
+    );
+
+    Ok(conn.execute(
+        &sql,
+        rusqlite::params_from_iter(member_subs.iter().map(String::as_str)),
+    )?)
+}
+
+/// Everything this computer has cached, ordered so the surface renders the same list twice.
+///
+/// Ordered by member and then by kind and name: the groups on screen are per member, and a group
+/// whose rows moved between two renders of the same data would read as a change the partner never
+/// made.
+pub fn cached_contributions(conn: &Connection) -> Result<Vec<CachedContribution>, AppError> {
+    let mut statement = conn.prepare(
+        "SELECT member_sub, source_uuid, kind, name, item_type, institution, currency, \
+         balance_cents, value_cents, as_of \
+         FROM household_contribution_cache \
+         ORDER BY member_sub, kind, name, source_uuid",
+    )?;
+
+    let rows = statement.query_map([], |row| {
+        Ok(CachedContribution {
+            member_sub: row.get(0)?,
+            source_uuid: row.get(1)?,
+            kind: row.get(2)?,
+            name: row.get(3)?,
+            item_type: row.get(4)?,
+            institution: row.get(5)?,
+            currency: row.get(6)?,
+            balance_cents: row.get(7)?,
+            value_cents: row.get(8)?,
+            as_of: row.get(9)?,
+        })
+    })?;
+
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(row?);
+    }
+
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -148,5 +148,11 @@ export const queryKeys = {
      */
     rowAttribution: (table: string) =>
       ["household", "row-attribution", table] as const,
+    /**
+     * The members' cached shared items (38.3). Under the `household` prefix for the same two
+     * reasons attribution is: the switcher's sweep keeps that prefix, and a refresh reaches the
+     * household's own objects rather than the open dataset's rows.
+     */
+    contributions: ["household", "contributions"] as const,
   },
 };

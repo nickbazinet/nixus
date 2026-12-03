@@ -35,6 +35,11 @@ pub const WIPE_TABLES: &[&str] = &[
     "sync_tombstone",
     "sync_pending",
     "sync_quarantine",
+    // Story 38.3: the partners' cached projections. Emptied with everything else — it is a copy of
+    // remote objects, so "delete all data" must not leave the other members' balances behind, and
+    // the next fetch rebuilds it. No child points at it, so its position among the
+    // no-foreign-key tables is free.
+    "household_contribution_cache",
     "chat_messages",
     "chat_conversations",
     "home_widgets",
@@ -204,6 +209,13 @@ mod tests {
                 VALUES ('fedcba9876543210', 5, 0,
                         '0000000000000004-fedcba9876543210', 'tombstone', 'accounts',
                         x'303132333435363738393a3b3c3d3e3f', 'constraint_violation');
+            INSERT INTO household_contribution_cache
+                (member_sub, source_uuid, kind, name, item_type, institution, currency,
+                 balance_cents, value_cents, as_of, fetched_at)
+                VALUES ('66666666-7777-8888-9999-000000000000',
+                        '11111111-1111-1111-1111-111111111111', 'account', 'Partner TFSA',
+                        'tfsa', 'Wealthsimple', 'CAD', 125000, NULL,
+                        '2026-12-02 10:00:00', '2026-12-02 12:00:00');
             ",
         )
         .expect("seed all tables");

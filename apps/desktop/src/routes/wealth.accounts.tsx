@@ -6,6 +6,7 @@ import {
   CreditCard,
   Landmark,
   Plus,
+  Users,
   Wallet,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -27,12 +28,22 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { AccountRow } from "@/components/accounts/AccountRow";
 import { AddAccountForm } from "@/components/accounts/AddAccountForm";
 import { EditAccountForm } from "@/components/accounts/EditAccountForm";
+import {
+  SharedAccountsGroup,
+  SharedMemberSplit,
+} from "@/components/household/SharedContributionGroups";
 import { NetWorthBreakdownBar } from "@/components/net-worth/NetWorthBreakdownBar";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useInHouseholdView } from "@/hooks/useHousehold";
+import { useHouseholdContributions } from "@/hooks/useHouseholdContributions";
 import { useAssets } from "@/hooks/useAssets";
 import { useCurrentNetWorth } from "@/hooks/useNetWorth";
 import { useMaskProps } from "@/contexts/ValuesVisibilityContext";
+import {
+  sharedAccountAssetsCents,
+  sharedDebtsCents,
+  type ContributionGroup,
+} from "@/lib/householdContributions";
 import {
   ACCOUNT_TYPE_KEYS,
   ACCOUNT_TYPE_ORDER,
@@ -235,6 +246,25 @@ function AccountsPage() {
   const { data: accounts, isLoading } = useAccounts();
   const { data: assets } = useAssets();
   const netWorth = useCurrentNetWorth();
+  const contributions = useHouseholdContributions();
+
+  // Partners first, then "Shared by you": `02-hh-accounts` reads the other members' groups above
+  // the member's own, because the member already knows what they chose to show.
+  const sharedGroups = useMemo<ContributionGroup[]>(
+    () =>
+      [...contributions.others, ...(contributions.mine ? [contributions.mine] : [])].filter(
+        (group) => group.accounts.length > 0
+      ),
+    [contributions.others, contributions.mine]
+  );
+  const sharedAssetsTotal = sharedGroups.reduce(
+    (sum, group) => sum + sharedAccountAssetsCents(group),
+    0
+  );
+  const sharedDebtTotal = sharedGroups.reduce(
+    (sum, group) => sum + sharedDebtsCents(group),
+    0
+  );
 
   const stocksByAccount = useMemo(
     () =>
@@ -366,7 +396,7 @@ function AccountsPage() {
         </Card>
       )}
 
-      {!isLoading && accounts && accounts.length === 0 && !showForm && (
+      {!isLoading && accounts && accounts.length === 0 && !showForm && sharedGroups.length === 0 && (
         <Card data-testid="accounts-empty-state">
           <CardContent>
             <EmptyState
@@ -386,7 +416,7 @@ function AccountsPage() {
         </Card>
       )}
 
-      {!isLoading && accounts && accounts.length > 0 && (
+      {!isLoading && accounts && (accounts.length > 0 || sharedGroups.length > 0) && (
         <div className="flex flex-col gap-section-gap">
           {showMixedCurrencyNote ? (
             // No single hero figure exists here: adding CAD to USD would invent an exchange rate.
@@ -512,6 +542,57 @@ function AccountsPage() {
             </div>
           )}
 
+          {/* UX-DR8's second pair: what the members show each other, split per member. Separate
+            * from the joint grid because they answer a different question — the joint figures are
+            * money we both edit, these are money one of us only lets the other see. */}
+          {sharedGroups.length > 0 && (
+            <div className="grid gap-grid-gap md:grid-cols-2">
+              <MetricTile
+                icon={Users}
+                label={t("household.sharedByMembers")}
+                value={
+                  <Money
+                    cents={sharedAssetsTotal}
+                    locale={i18n.language}
+                    {...maskProps}
+                  />
+                }
+                caption={
+                  <SharedMemberSplit
+                    groups={sharedGroups}
+                    nameOf={contributions.nameOf}
+                    amountOf={sharedAccountAssetsCents}
+                    testId="accounts-shared-split"
+                  />
+                }
+                data-testid="accounts-shared-total"
+              />
+              {sharedDebtTotal > 0 && (
+                <MetricTile
+                  icon={CreditCard}
+                  label={t("household.sharedDebts")}
+                  value={
+                    <Money
+                      cents={sharedDebtTotal}
+                      locale={i18n.language}
+                      sign="never"
+                      {...maskProps}
+                    />
+                  }
+                  caption={
+                    <SharedMemberSplit
+                      groups={sharedGroups}
+                      nameOf={contributions.nameOf}
+                      amountOf={sharedDebtsCents}
+                      testId="accounts-shared-debt-split"
+                    />
+                  }
+                  data-testid="accounts-shared-debt-total"
+                />
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col gap-grid-gap">
             {sections.map((section) => (
               <AccountSectionCard
@@ -519,6 +600,18 @@ function AccountsPage() {
                 section={section}
                 onEdit={setEditingAccount}
                 stocksByAccount={stocksByAccount}
+              />
+            ))}
+
+            {/* FR-18 / UX-DR6: what each member chose to show, view-only and dated. Rendered after
+              * the joint sections and before the breakdown, as `02-hh-accounts` reads. */}
+            {sharedGroups.map((group) => (
+              <SharedAccountsGroup
+                key={group.memberSub}
+                group={group}
+                memberName={
+                  group.isMine ? null : contributions.nameOf(group.memberSub)
+                }
               />
             ))}
 

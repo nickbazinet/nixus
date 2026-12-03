@@ -11,11 +11,14 @@
 //! the household — which is why it is fine for a cue and would not be fine for an authorization
 //! input (HD-6).
 
-use tauri::State;
+use tauri::{AppHandle, State};
+use tracing::debug;
 
+use crate::db::household::{self as db_household, CachedContribution};
 use crate::db::sync_roster::{self, RowAttribution};
 use crate::db::DbState;
 use crate::error::AppError;
+use crate::household::contributions;
 
 /// The tables whose rows carry an attributed cue (FR-11's money surfaces: Accounts, Assets,
 /// Transactions, Income, Recurring).
@@ -58,6 +61,160 @@ pub fn household_row_attribution(
     let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
 
     sync_roster::row_attribution(conn, &table)
+}
+
+/// The cache, plus which member THIS computer is.
+///
+/// `member_sub` is what separates "Shared by you" from "Shared by <Name>", and it is answered here
+/// rather than derived on the surface from the roster for one reason: the roster is a NETWORK read
+/// and this surface has to be right offline. It is read from the open dataset's own registry entry
+/// — the member the household dataset belongs to — which is the same fact `sync::household_host`
+/// brokers with. `None` only when the open ledger is not a household one, where the cache is empty
+/// anyway. Display NAMES still come from the roster: this command names nobody.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HouseholdContributions {
+    pub member_sub: Option<String>,
+    pub items: Vec<CachedContribution>,
+}
+
+/// Every shared item this computer has cached, labelled with the member who shares it (FR-18).
+///
+/// A LOCAL read of `household_contribution_cache`, so the household view renders offline with each
+/// item's honest `as_of` age.
+#[tauri::command(rename_all = "snake_case")]
+pub fn household_contributions(
+    app: AppHandle,
+    state: State<DbState>,
+) -> Result<HouseholdContributions, AppError> {
+    let member_sub = active_member_sub(&app, &state)?;
+    let active = state.0.lock().map_err(|error| AppError::Database {
+        message: error.to_string(),
+    })?;
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+    Ok(HouseholdContributions {
+        member_sub,
+        items: db_household::cached_contributions(conn)?,
+    })
+}
+
+/// Fetches every member's published projection, caches it, purges departed members, and answers
+/// the cache (FR-18, FR-20, HD-8).
+///
+/// Called when the household view opens and after each household sync cycle. The cycle only runs
+/// while that view is open (FR-36), so the surface's own refresh IS the per-cycle refresh; driving
+/// it from the surface keeps the fetch out of the sync actor, whose cycle has no business brokering
+/// a second kind of request.
+///
+/// It NEVER fails because of the network. The member list comes from the service (HD-4 is the
+/// authority on who is a member) and the objects from the brokered store; if either is unreachable
+/// the cache is answered untouched, which is the offline acceptance criterion rather than a
+/// degradation. Only a local database failure is an error, because then there is no answer at all.
+///
+/// Guarded on the HOUSEHOLD dataset being the open one: the cache belongs to the household file,
+/// and a refresh while the personal ledger is open would write another dataset's rows into it.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn household_contributions_refresh(
+    app: AppHandle,
+    state: State<'_, DbState>,
+) -> Result<HouseholdContributions, AppError> {
+    let Some(household_id) = active_household_id(&app, &state)? else {
+        return household_contributions(app, state);
+    };
+
+    let Some(member_subs) = live_member_subs().await else {
+        return household_contributions(app, state);
+    };
+
+    let source =
+        match crate::sync::household_host::brokered_projection_source(&app, &household_id).await {
+            Ok(source) => source,
+            // A fixed label, and nothing the surface is told: the member sees the cache they have and
+            // the household's own status, which is where a credential problem is reported (AD-16).
+            Err(reason) => {
+                debug!("the household contributions were not refreshed ({reason})");
+                return household_contributions(app, state);
+            }
+        };
+
+    let answers = contributions::fetch(&source, &member_subs).await;
+    let fetched_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    let active = state.0.lock().map_err(|error| AppError::Database {
+        message: error.to_string(),
+    })?;
+    // `write_uncaptured` and not `write`, deliberately: the table is `LocalOnly` in both scopes so
+    // there is nothing to capture, and a `grace` member's household dataset is read-only (HD-9)
+    // yet must still cache what it is still allowed to read.
+    let stored = active
+        .write_uncaptured(|conn| contributions::store(conn, &answers, &member_subs, &fetched_at))?;
+    debug!(
+        "the household contributions were refreshed ({} members, {} items, {} purged, {} unreadable)",
+        stored.members, stored.items, stored.purged, stored.unreadable
+    );
+
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+    let items = db_household::cached_contributions(conn)?;
+    drop(active);
+
+    Ok(HouseholdContributions {
+        member_sub: active_member_sub(&app, &state)?,
+        items,
+    })
+}
+
+/// The household id of the OPEN dataset, or `None` when the open ledger is a personal one.
+fn active_household_id(
+    app: &AppHandle,
+    state: &State<'_, DbState>,
+) -> Result<Option<String>, AppError> {
+    let active_id = crate::datasets::active_dataset_id(state)?;
+    let entry = crate::commands::datasets::find_registered(
+        crate::datasets::load_registry(app)?,
+        &active_id,
+    )?;
+
+    Ok(entry.kind.household_id().map(str::to_string))
+}
+
+/// The member the OPEN dataset belongs to: a local registry read, so it answers offline.
+fn active_member_sub(
+    app: &AppHandle,
+    state: &State<'_, DbState>,
+) -> Result<Option<String>, AppError> {
+    let active_id = crate::datasets::active_dataset_id(state)?;
+    let entry = crate::commands::datasets::find_registered(
+        crate::datasets::load_registry(app)?,
+        &active_id,
+    )?;
+
+    Ok(entry
+        .kind
+        .household_id()
+        .is_some()
+        .then_some(entry.cognito_sub)
+        .flatten())
+}
+
+/// Who is in the household right now, from `GET /v1/household/me`, or `None` when this computer
+/// cannot ask.
+///
+/// A `removed` member is not in the list, which is what makes their cached rows purgeable: HD-9's
+/// removal deletes their `members/<sub>/*` objects, so keeping their balances on screen would show
+/// a number nothing can ever update again.
+async fn live_member_subs() -> Option<Vec<String>> {
+    let subject = crate::commands::household::signed_in_subject().await.ok()?;
+    let me = crate::household::client::get_me(&subject).await.ok()?;
+    let membership = me.membership?;
+
+    let subs: Vec<String> = membership
+        .members
+        .into_iter()
+        .filter(|member| member.status != "removed")
+        .map(|member| member.member_sub)
+        .collect();
+
+    (!subs.is_empty()).then_some(subs)
 }
 
 #[cfg(test)]

@@ -206,6 +206,30 @@ const GRACE_KEYS = [
   "household.viewOnlyTooltip",
 ] as const;
 
+/**
+ * Story 38.3's copy: the view-only groups of what each member shares, their two stat cards and the
+ * `By type | By who` donut toggle (UX-DR6, UX-DR8, UX-DR9).
+ */
+const SHARED_ITEM_KEYS = [
+  "household.donutByType",
+  "household.donutByWho",
+  "household.donutJoint",
+  "household.donutMemberShares",
+  "household.donutYourShares",
+  "household.sharedAsOf",
+  "household.sharedByMember",
+  "household.sharedByMemberUnnamed",
+  "household.sharedByMembers",
+  "household.sharedByYou",
+  "household.sharedDebts",
+  "household.sharedEditInMeAccounts",
+  "household.sharedEditInMeAssets",
+  "household.sharedEditInMePrefix",
+  "household.sharedSplitYou",
+  "household.viewOnly",
+  "household.youShareThis",
+] as const;
+
 const ALL_KEYS = [
   ...REQUIRED_KEYS,
   ...SETTINGS_KEYS,
@@ -213,6 +237,7 @@ const ALL_KEYS = [
   ...DEPARTURE_KEYS,
   ...LEDGER_KEYS,
   ...GRACE_KEYS,
+  ...SHARED_ITEM_KEYS,
 ] as const;
 
 function householdKeys(locale: Record<string, string>): string[] {
@@ -260,6 +285,22 @@ describe("household shell i18n", () => {
       "Joint spending plus anything one of you added from a personal card.",
     );
     expect(fr["household.budgetSubtitle"]).toContain("carte personnelle");
+  });
+
+  it("says a shared item is view-only and how old it is, in both locales (FR-18)", () => {
+    // UX-DR6: the lock's spoken name and the age are the whole honesty of a view-only row — the
+    // partner's balance is as current as their last publish, never as current as this screen.
+    for (const locale of [en, fr]) {
+      expect(locale["household.sharedAsOf"]).toContain("{{age}}");
+      expect(locale["household.sharedByMember"]).toContain("{{name}}");
+      expect(locale["household.viewOnly"]).toBeTruthy();
+      // The named group and the member's own group are different sentences, so neither can be
+      // rendered for the wrong person by a missing interpolation.
+      expect(locale["household.sharedByYou"]).not.toContain("{{name}}");
+    }
+    expect(en["household.viewOnly"]).toBe("View only");
+    expect(fr["household.viewOnly"]).toBe("Lecture seule");
+    expect(fr["household.sharedByMembers"]).toContain("Partagé");
   });
 
   it("attributes a change to a person and never to a device", () => {

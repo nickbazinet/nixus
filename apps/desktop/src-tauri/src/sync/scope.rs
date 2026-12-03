@@ -192,10 +192,10 @@ pub const HOUSEHOLD_TABLE_OVERRIDES: &[TableOverride] = &[
     // `config` is excluded per ROW, by `ConfigKeyPolicy` below.)
     table_override("chat_conversations", TableClass::LocalOnly, None),
     table_override("chat_messages", TableClass::LocalOnly, None),
-    // HD-8's cache of the other member's published projection. The table does not exist yet
-    // (Story 38.3 creates it); the entry is here now so it is LocalOnly the moment it lands
-    // rather than Synced by default — a projection cache that replicated would make the partner's
-    // own published items travel a second time, and snapshot-double-count them.
+    // HD-8's cache of the other members' published projections (Story 38.3). Stated here as well
+    // as in `registry::TABLES` because THIS list is what a household snapshot empties
+    // (`scoped_local_only_tables`): a projection cache that travelled would make the owner's own
+    // published items replicate a second time and be snapshot-double-counted.
     table_override("household_contribution_cache", TableClass::LocalOnly, None),
     // FR-23 + HD-7. Two members' computers each compute net worth for the same date, so the row
     // needs a key both derive the same way: UUIDv5 over `(snapshot_date)`

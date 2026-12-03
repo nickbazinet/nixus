@@ -32,8 +32,9 @@ const MY_INSTALL: &str = "0123456789abcdef";
 const MY_LAPTOP: &str = "fedcba9876543210";
 const PARTNER_INSTALL: &str = "abcdefabcdef0123";
 
-/// The table a later story adds, whose override is therefore not matched by the live schema yet.
-const PENDING_TABLES: [&str; 1] = ["household_contribution_cache"];
+/// The tables whose override is not matched by the live schema yet. Story 38.3 emptied this set by
+/// creating `household_contribution_cache` and classifying it in `registry::TABLES`.
+const PENDING_TABLES: [&str; 0] = [];
 
 fn household() -> SyncScope {
     SyncScope::household(HID)
@@ -259,7 +260,7 @@ fn a_hole_in_the_overlay_is_actually_detected() {
     assert!(personal().registry().travels("chat_messages"));
 
     // An override naming a table the schema does not have is reported rather than silently
-    // classifying nothing — and the pending set is exactly the one documented entry.
+    // classifying nothing — and nothing is pending any more: Story 38.3 landed the last one.
     assert_eq!(household().registry().pending_overrides(), PENDING_TABLES);
     for pending in PENDING_TABLES {
         assert!(
@@ -275,6 +276,15 @@ fn a_hole_in_the_overlay_is_actually_detected() {
                 && matches!(rule.class, TableClass::LocalOnly)),
         "HD-8's projection cache is LocalOnly the moment the table lands"
     );
+    // And the table IS the one the live schema holds now, LocalOnly in both scopes: a cache of the
+    // other members' published objects must never travel (Story 38.3).
+    assert!(live.contains("household_contribution_cache"));
+    assert!(!household()
+        .registry()
+        .travels("household_contribution_cache"));
+    assert!(!personal()
+        .registry()
+        .travels("household_contribution_cache"));
 
     assert_eq!(personal().registry(), ScopedRegistry::PERSONAL);
     assert!(
