@@ -31,28 +31,23 @@ export function initialsOf(name: string | null | undefined): string {
 }
 
 /**
- * The account's face, round, at whatever size the surface needs — and the single place the Premium
- * treatment is derived.
+ * The account's face, round, at whatever size the surface needs — and the single place the
+ * entitlement ring is derived.
  *
  * Shared rather than inlined twice for the reason `usePremiumEntitlementState` is shared: the
- * account trigger and `/profile` both paint this, and two components each deciding when the gold
- * ring appears is two chances to disagree, with the dangerous direction being an avatar that keeps
- * claiming Premium after the menu has stopped.
+ * account trigger and `/profile` both paint this, and two components each deciding when the ring
+ * appears is two chances to disagree, with the dangerous direction being an avatar that keeps
+ * claiming the plan after the menu has stopped.
  *
- * The ring is a `border`, not a `ring`: `ring-*` compiles to `box-shadow`, so the resolved colour
- * would only be assertable by parsing a shadow string, whereas `borderColor` is directly comparable
- * to the computed `--premium-ink` — the same contract `Badge`'s premium variant already uses.
- *
- * `box-content` is what keeps that border from costing picture: Tailwind's preflight makes every
- * element `border-box`, so a 2px border on a `size-8` image would render 28px of face inside a 32px
- * frame — an entitled account would get a visibly SMALLER picture than an unentitled one. Sizing the
- * content box instead puts the ring outside the declared size, so the face is the same number of
- * pixels either way and only the outer footprint grows by 4px.
+ * The ring is the Nixus logo gradient, drawn by a wrapper rather than a border: `border-color`
+ * cannot take a gradient, and a `border-image` would square off the circle. The wrapper pads the
+ * face by 2px, so the face is the same number of pixels either way and only the outer footprint
+ * grows by 4px — an entitled account never gets a visibly SMALLER picture than an unentitled one.
+ * `data-premium` stays on the face, which is what surfaces assert against.
  *
  * A missing picture renders the charte's gradient monogram — the account's initials, or a person
- * glyph when there is no name — and keeps the gold treatment: an entitled account with no upload
- * still reads as entitled. The monogram's `color` is the premium ink (its own letters are painted
- * white), so the entitlement stays assertable on the placeholder exactly as before.
+ * glyph when there is no name. That disc is itself the logo gradient, so an entitled one carries a
+ * 1px inset card-coloured edge: without that gap the ring would vanish into the fill.
  */
 export function AccountAvatar({
   avatar,
@@ -63,38 +58,42 @@ export function AccountAvatar({
   placeholderTestId,
   name,
 }: AccountAvatarProps) {
-  if (avatar === null || avatar === undefined) {
-    const initials = initialsOf(name);
-    return (
+  const face =
+    avatar === null || avatar === undefined ? (
       <span
         aria-hidden="true"
         className={cn(
           sizeClassName,
           "@container inline-grid shrink-0 place-items-center rounded-full bg-logo-gradient font-display font-bold",
-          premium && "box-content border-2 border-premium-ink text-premium-ink",
+          premium && "ring-1 ring-inset ring-card",
         )}
         data-testid={placeholderTestId}
+        data-premium={premium ? "true" : undefined}
       >
-        {initials ? (
-          <span className="text-[38cqw] leading-none text-white">{initials}</span>
+        {initialsOf(name) ? (
+          <span className="text-[38cqw] leading-none text-white">{initialsOf(name)}</span>
         ) : (
           <User className="size-[55%] text-white" strokeWidth={2} />
         )}
       </span>
+    ) : (
+      <img
+        src={`data:${avatar.mime_type};base64,${avatar.image_base64}`}
+        alt={alt}
+        className={cn(sizeClassName, "rounded-full object-cover")}
+        data-testid={imageTestId}
+        data-premium={premium ? "true" : undefined}
+      />
     );
-  }
+
+  if (!premium) return face;
 
   return (
-    <img
-      src={`data:${avatar.mime_type};base64,${avatar.image_base64}`}
-      alt={alt}
-      className={cn(
-        sizeClassName,
-        "box-content rounded-full object-cover",
-        premium && "border-2 border-premium-ink",
-      )}
-      data-testid={imageTestId}
-      data-premium={premium ? "true" : undefined}
-    />
+    <span
+      className="inline-flex shrink-0 rounded-full bg-logo-gradient p-0.5"
+      data-slot="avatar-ring"
+    >
+      {face}
+    </span>
   );
 }

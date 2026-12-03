@@ -36,7 +36,7 @@ const subNavs = [
 const financeNav = (page: Page) =>
   page.locator('nav[aria-label="Finance navigation"]');
 const segmentedNav = (page: Page) =>
-  page.locator('nav[data-slot="segmented-nav"]');
+  page.locator('nav[data-slot="segmented-nav"][data-variant="pills"]');
 
 test('destination nav renders exactly the four destinations', async ({ page }) => {
   await page.goto('/');

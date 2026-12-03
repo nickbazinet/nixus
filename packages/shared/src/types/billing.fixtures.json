@@ -58,7 +58,8 @@
     "stripe_state": {
       "tier": "advance",
       "status": "active",
-      "current_period_end": 1796083200
+      "current_period_end": 1796083200,
+      "interval": "month"
     }
   },
   "entitlement_free": {
@@ -86,7 +87,8 @@
     "stripe_state": {
       "tier": "classic",
       "status": "active",
-      "current_period_end": 1797680175
+      "current_period_end": 1797680175,
+      "interval": "year"
     }
   },
   "statement_claims_paid": {

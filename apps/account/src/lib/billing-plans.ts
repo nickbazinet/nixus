@@ -5,6 +5,7 @@ import {
   type BillingCapability,
   type EntitlementStatus,
   type PlanCatalogEntry,
+  type PlanInterval,
 } from "@nixus/shared";
 
 import type { Locale } from "./i18n";
@@ -99,6 +100,32 @@ export function listPriceFor(
     (plan) => plan.tier === tier && !isTrialPlan(plan),
   );
   return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
+/**
+ * Whether `plan` is the Price the account is paying for right now.
+ *
+ * Both halves must match: a tier alone would mark a monthly subscriber's yearly
+ * Price as current and take away the one button that lets them switch to it. An
+ * unknown interval (a state recorded before the server reported one) matches
+ * nothing, so the page degrades to the ordinary switch buttons rather than
+ * marking a guess. The tier is compared only to pick the catalog row to label,
+ * never to decide what the account may do (AD-1).
+ */
+export function isCurrentPlan(
+  plan: PlanCatalogEntry,
+  subscription: {
+    readonly tier: string;
+    readonly interval: PlanInterval | null;
+  } | null,
+): boolean {
+  return (
+    subscription !== null &&
+    subscription.interval !== null &&
+    !isTrialPlan(plan) &&
+    plan.tier === subscription.tier &&
+    plan.interval === subscription.interval
+  );
 }
 
 /**

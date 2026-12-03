@@ -273,6 +273,7 @@ export async function handleEntitlement(args: {
     status: record.status,
     current_period_end: record.current_period_end,
     monthly_request_limit: record.monthly_request_limit,
+    interval: null,
     malformed: false,
   };
 

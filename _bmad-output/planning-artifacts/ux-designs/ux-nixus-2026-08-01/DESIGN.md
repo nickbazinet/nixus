@@ -301,7 +301,17 @@ components:
     background: 'transparent'
     radius: '{rounded.md}'
     typography: '{typography.micro}'
-    note: 'Account-scoped entitlement only. Its unfilled outline distinguishes it structurally from the soft-filled status family; the word carries the meaning in forced colors.'
+    note: 'Legacy hosted-AI entitlement outline. The account menu no longer says "Premium": it names the plan with badge-tier-* below.'
+  badge-tier-free:
+    background: '{colors.neutral-bg}'
+    foreground: '{colors.neutral-ink}'
+  badge-tier-classic:
+    background: '{colors.brand-soft}'
+    foreground: '{colors.brand-ink}'
+  badge-tier-advance:
+    background: 'button gradient'
+    foreground: '{colors.brand-on}'
+    note: 'Top of the plan ladder. Account-scoped only. The gradient is the same deeper walk of the logo stops the primary button uses, so a white label holds 4.5:1.'
   account-trigger-entitled:
     icon-foreground: '{colors.premium-ink}'
     border: 'unchanged'
@@ -430,7 +440,9 @@ Every status color is paired with a text label in the same badge. A user who can
 
 **`{colors.premium-ink}` is an entitlement, and entitlement is not status.** A premium Nixus Cloud account is a durable fact about the account — it did not succeed, it is not on track, and it demands nothing of the user. So it sits outside the status family entirely rather than borrowing `{colors.caution}`, which would be the tempting shortcut because both are goldish: amber already means attention-required everywhere else in this product, and reusing it would tell a paying user something is wrong. The gold is deliberately yellower (hue ~42) than caution's orange ochre (hue ~36) so the two do not read as the same signal, and retuning either family cannot silently restyle the other.
 
-Three rules bind it. It is **ink only** — there is no `premium-bg`, because the entitlement never renders as a filled status pill; `{components.badge-premium}` uses an unfilled outline whose word carries the meaning. It is verified at **4.5:1 on all four surfaces**, exceeding both text and graphical floors. And it appears on exactly **two account-owned surfaces** — `{components.account-trigger-entitled}` and `{components.badge-premium}` — because a durable account fact repeated across the shell stops being information and becomes decoration.
+Three rules bind it. It is **ink only** — there is no `premium-bg`, because the entitlement never renders as a filled status pill; the word carries the meaning. It is verified at **4.5:1 on all four surfaces**, exceeding both text and graphical floors. And it appears on exactly **two account-owned surfaces** — `{components.account-trigger-entitled}` and `{components.badge-premium}` — because a durable account fact repeated across the shell stops being information and becomes decoration.
+
+**The plan ladder climbs through existing colour, and the word is always the tier name.** The account menu names the plan from billing — Free, Classic, Advance — and never "Premium". Free sits on `{colors.neutral-bg}`, Classic on `{colors.brand-soft}`, Advance on the Nixus button gradient with a white label. None is a status colour, and a plan whose label the app cannot name renders nothing rather than a guess.
 
 **Charts are eight steps, they are not the status family, and their luminance alternates.** The ramp travels the logo's hue journey — periwinkle → violet → orchid → pink — then picks up a teal, a warm gold, an olive, and a warm neutral for the long tail.
 

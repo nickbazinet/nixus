@@ -124,6 +124,7 @@ const ENTITLEMENT_STRIPE_STATE_KEYS = keysOf<EntitlementStripeState>({
   tier: true,
   status: true,
   current_period_end: true,
+  interval: true,
 });
 
 const STATEMENT_CLAIMS_KEYS = keysOf<EntitlementStatementClaims>({
@@ -381,6 +382,10 @@ function readStripeState(
       "an ENTITLEMENT_STATUSES member",
     ),
     current_period_end: nullableInteger(nested, "current_period_end"),
+    interval:
+      nested.interval === null
+        ? null
+        : member(nested, "interval", PLAN_INTERVALS, "a PLAN_INTERVALS member or null"),
   };
 }
 
@@ -1166,12 +1171,14 @@ describe("billing contract: checkout, portal and override fixtures", () => {
     }
   });
 
-  it("keeps the Stripe state to three members so it can never become a second grant", () => {
+  it("keeps the Stripe state to four members so it can never become a second grant", () => {
     // AD-1: `capabilities[]` is the ONLY grant on this contract. Adding either
     // `capabilities` or `monthly_request_limit` here would create a parallel one
-    // that a consumer could gate on, which is why the key set is pinned.
+    // that a consumer could gate on, which is why the key set is pinned. The
+    // `interval` is display-only: it names which catalog Price is being paid.
     expect([...ENTITLEMENT_STRIPE_STATE_KEYS].sort()).toEqual([
       "current_period_end",
+      "interval",
       "status",
       "tier",
     ]);

@@ -97,7 +97,6 @@ export function ProfileAvatarField({ sourceKey }: ProfileAvatarFieldProps) {
         <p id={hintId} className="mt-1 text-caption text-ink-dim">
           {t("profile.avatar.hint")}
         </p>
-
         <Button
           variant="outline"
           size="sm"

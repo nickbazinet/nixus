@@ -17,6 +17,7 @@ import {
   formatPeriodEnd,
   formatPlanAmount,
   groupPlansByTier,
+  isCurrentPlan,
   listPriceFor,
   resolvePlanDeepLink,
   statusLabel,
@@ -142,9 +143,11 @@ export function BillingPanel({
   const [interval, setInterval] = useState<"month" | "year">(
     offeredTrial !== null
       ? offeredTrial.interval
-      : tiers.some((entry) => entry.yearly)
-        ? "year"
-        : "month",
+      : view.subscriptionLive && subscription?.interval != null
+        ? subscription.interval
+        : tiers.some((entry) => entry.yearly)
+          ? "year"
+          : "month",
   );
   const bestSavingPercent = Math.max(0, ...tiers.map((entry) => yearlySavings(entry)?.percent ?? 0));
 
@@ -559,6 +562,7 @@ export function BillingPanel({
                       : (entry.monthly ?? entry.yearly);
                   if (plan === null) return null;
                   const savings = plan.interval === "year" ? yearlySavings(entry) : null;
+                  const current = view.subscriptionLive && isCurrentPlan(plan, subscription);
                   // Monthly only, and only for an account that has never
                   // subscribed: the trial Price is a monthly Price, and the
                   // yearly tab is the place to buy a year outright.
@@ -576,6 +580,15 @@ export function BillingPanel({
                           <p className="font-display text-lg font-semibold tracking-[-0.015em] text-ink">
                             {tierDisplayName(t, entry.tier)}
                           </p>
+                          {current ? (
+                            <Badge
+                              data-testid={`billing-current-badge-${plan.lookup_key}`}
+                              variant="good"
+                              className="rounded-full px-2"
+                            >
+                              {t("billing.currentPlanBadge")}
+                            </Badge>
+                          ) : null}
                           {trial === null ? null : (
                             <Badge
                               data-testid={`billing-trial-badge-${entry.tier}`}
@@ -640,14 +653,16 @@ export function BillingPanel({
                         <Button
                           className={PILL_BUTTON_CLASS}
                           data-testid={`billing-plan-${plan.lookup_key}`}
-                          disabled={busy}
+                          disabled={busy || current}
                           onClick={() => void beginCheckout(plan.lookup_key)}
                         >
-                          {busy
-                            ? t("billing.opening")
-                            : view.subscriptionLive
-                              ? t("billing.switchPlan")
-                              : t("billing.choosePlan")}
+                          {current
+                            ? t("billing.currentPlanButton")
+                            : busy
+                              ? t("billing.opening")
+                              : view.subscriptionLive
+                                ? t("billing.switchPlan")
+                                : t("billing.choosePlan")}
                         </Button>
                       </div>
                     </li>

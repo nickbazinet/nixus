@@ -224,7 +224,7 @@ test("period survives a destination change and is mirrored to the URL", async ({
 test("sub-nav is a real link list, not a tablist", async ({ page }) => {
   await mock(page);
   await page.goto("/wealth/accounts");
-  const sub = page.locator('[data-slot="segmented-nav"]');
+  const sub = page.locator('[data-slot="segmented-nav"][data-variant="pills"]');
   await expect(sub).toBeVisible();
   await expect(sub.getByRole("link")).toHaveCount(5);
   await expect(sub.locator('[role="tab"]')).toHaveCount(0);

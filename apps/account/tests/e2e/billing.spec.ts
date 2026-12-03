@@ -246,13 +246,32 @@ test.describe("the billing page", () => {
     await expect(page.getByTestId("billing-plan-classic_monthly_cad")).toBeHidden();
     await openPlans(page);
 
-    await expect(page.getByTestId("billing-plan-classic_monthly_cad")).toHaveText(
-      "Switch to this plan",
+    // Their own Price is labelled rather than offered back to them.
+    await expect(page.getByTestId("billing-plan-classic_monthly_cad")).toHaveText("Current plan");
+    await expect(page.getByTestId("billing-plan-classic_monthly_cad")).toBeDisabled();
+    await expect(page.getByTestId("billing-current-badge-classic_monthly_cad")).toHaveText(
+      "Active",
     );
     await expect(page.getByTestId("billing-plan-advance_monthly_cad")).toHaveText(
       "Switch to this plan",
     );
+    await expect(page.getByTestId("billing-current-badge-advance_monthly_cad")).toHaveCount(0);
     await expect(page.getByTestId("billing-switch-hint")).toBeVisible();
+  });
+
+  test("keeps the other billing period of the subscribed tier switchable", async ({ page }) => {
+    harness.billing.yearlyPlans = true;
+    harness.billing.accounts.set(TOKEN_FOR_SIGN_IN(1), OVERRIDE_OVER_PAID_ACCOUNT);
+    await signedInBilling(page);
+    await openPlans(page);
+
+    // A monthly subscriber opens on their own period, and can still go yearly.
+    await expect(page.getByTestId("billing-plan-classic_monthly_cad")).toHaveText("Current plan");
+    await page.getByTestId("billing-interval-year").click();
+    await expect(page.getByTestId("billing-plan-classic_yearly_cad")).toHaveText(
+      "Switch to this plan",
+    );
+    await expect(page.getByTestId("billing-plan-classic_yearly_cad")).toBeEnabled();
   });
 
   test("offers a grant-only account no portal it cannot open", async ({ page }) => {

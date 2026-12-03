@@ -9,6 +9,7 @@ import {
   type EntitlementSource,
   type EntitlementStatus,
   type PlanCatalogEntry,
+  type PlanInterval,
 } from "@nixus/shared";
 
 import type { BillingApi } from "./billing-client.ts";
@@ -35,6 +36,8 @@ export interface StripeStateView {
   readonly tier: string;
   readonly status: EntitlementStatus;
   readonly currentPeriodEnd: number | null;
+  /** Which catalog interval is being paid; `null` when the server does not know. */
+  readonly interval: PlanInterval | null;
 }
 
 export interface EntitlementView {
@@ -120,6 +123,7 @@ function toStripeStateView(value: unknown): StripeStateView | null {
     status: toEntitlementStatus(raw.status),
     currentPeriodEnd:
       typeof raw.current_period_end === "number" ? raw.current_period_end : null,
+    interval: raw.interval === "month" || raw.interval === "year" ? raw.interval : null,
   };
 }
 

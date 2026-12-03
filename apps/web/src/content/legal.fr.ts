@@ -13,7 +13,7 @@ import type { LegalDocument } from "./types";
 export const TERMS_FR: LegalDocument = {
   heading: "Conditions d'utilisation",
   intro:
-    "Ces conditions régissent votre utilisation de l'application de bureau Nixus et des services Nixus Cloud optionnels. Nixus est un logiciel en alpha fourni tel quel.",
+    "Ces conditions régissent votre utilisation de l'application de bureau Nixus et des services Nixus Cloud optionnels. Nixus est un logiciel en bêta fourni tel quel.",
   sections: [
     {
       heading: "Acceptation",
@@ -41,7 +41,7 @@ export const TERMS_FR: LegalDocument = {
       paragraphs: [
         "Certaines fonctions de Nixus Cloud peuvent conserver une copie de vos données dans un espace de stockage infonuagique exploité par Nixus. Elles sont offertes aux comptes Nixus Cloud admissibles et ne s'appliquent jamais à un profil local. La Politique de confidentialité explique comment cette copie est stockée et qui pourrait techniquement la lire.",
         "La synchronisation est désactivée pour un profil local, qui est la façon par défaut d'utiliser Nixus et ne demande aucun compte. Lorsque vous vous connectez avec un compte Nixus Cloud dont le forfait comprend la synchronisation, celle-ci est activée automatiquement pour ce profil Cloud et ses données sont copiées vers Nixus Cloud. Vous pouvez la désactiver pour ce profil à tout moment, et vous pouvez continuer d'utiliser un profil local à la place.",
-        "Ces fonctions font partie de l'alpha. Leur disponibilité n'est pas garantie : elles peuvent être modifiées, interrompues ou retirées, et des transferts peuvent échouer ou être retardés. Nixus peut les suspendre pour un compte, notamment en cas d'abus ou de coûts excessifs. Si un compte cesse d'être admissible, elles cessent de fonctionner et l'application continue de fonctionner avec vos données locales.",
+        "Ces fonctions font partie de la bêta. Leur disponibilité n'est pas garantie : elles peuvent être modifiées, interrompues ou retirées, et des transferts peuvent échouer ou être retardés. Nixus peut les suspendre pour un compte, notamment en cas d'abus ou de coûts excessifs. Si un compte cesse d'être admissible, elles cessent de fonctionner et l'application continue de fonctionner avec vos données locales.",
       ],
     },
     {
@@ -100,7 +100,7 @@ export const TERMS_FR: LegalDocument = {
     {
       heading: "Garantie et responsabilité",
       paragraphs: [
-        "Nixus est en alpha et est fourni « tel quel », sans garantie d'aucune sorte. Dans la mesure maximale permise par la loi, Nixus et son auteur ne sont pas responsables des pertes ou dommages découlant de votre utilisation de l'application, y compris la perte de données ou les décisions prises à partir de réponses de l'IA.",
+        "Nixus est en bêta et est fourni « tel quel », sans garantie d'aucune sorte. Dans la mesure maximale permise par la loi, Nixus et son auteur ne sont pas responsables des pertes ou dommages découlant de votre utilisation de l'application, y compris la perte de données ou les décisions prises à partir de réponses de l'IA.",
       ],
     },
     {

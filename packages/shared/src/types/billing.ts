@@ -222,6 +222,12 @@ export interface EntitlementStripeState {
   readonly status: EntitlementStatus;
   /** Epoch seconds. `null` when Stripe reported no period. */
   readonly current_period_end: number | null;
+  /**
+   * The billing interval of the subscribed Price, so a client can tell which catalog entry is the
+   * one being paid. `null` when it is unknown: a state recorded before this field existed, or an
+   * interval the contract does not declare. Display only, never compared for access.
+   */
+  readonly interval: PlanInterval | null;
 }
 
 export interface EntitlementResponse {

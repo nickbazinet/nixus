@@ -561,7 +561,7 @@ export const FR: SiteCopy = {
     founding: {
       kicker: "Utilisateurs fondateurs",
       heading: "Un accès anticipé, à prix réduit, pour toujours.",
-      body: "Joignez-vous tôt à l'alpha, dites-nous ce qui fonctionne et ce qui ne fonctionne pas, et gardez un prix plus bas pour de bon.",
+      body: "Joignez-vous tôt à la bêta, dites-nous ce qui fonctionne et ce qui ne fonctionne pas, et gardez un prix plus bas pour de bon.",
       cta: "Voir le programme",
     },
     faqHeading: "Questions sur les tarifs",
@@ -612,7 +612,7 @@ export const FR: SiteCopy = {
           "Oui. Vos données vivent sur votre ordinateur : annuler désactive seulement les fonctions infonuagiques liées à votre forfait. Cela ne supprime jamais ce qui se trouve sur votre machine.",
       },
       {
-        question: "Que se passe-t-il si l'alpha cesse d'être mise à jour ?",
+        question: "Que se passe-t-il si la bêta cesse d'être mise à jour ?",
         answer:
           "Vos données sont un fichier sur votre propre ordinateur et le code est ouvert : l'application continue de fonctionner avec ce que vous avez, et n'importe qui peut lire ou compiler le code.",
       },
@@ -668,7 +668,7 @@ export const FR: SiteCopy = {
       paragraphs: [
         "J'ai bâti mon propre budget pendant des années. Chaque fois que je parlais d'argent avec les gens autour de moi, je trouvais la même chose : on s'était tous bâti le nôtre, un tableur à la fois.",
         "Devenir responsable financièrement a changé ma vie pour le mieux. Je veux que tout le monde autour de moi ait ça, sans réinventer la roue. Alors j'apporte l'automatisation et les bonnes pratiques à tout le monde.",
-        "Je voulais un outil qui dit quoi faire ensuite, pas seulement ce qui s'est passé, sans remettre mon mot de passe bancaire à une entreprise. Nixus est en alpha, son code est ouvert, et je vais vous dire franchement ce qu'il ne fait pas encore. Si vous l'essayez, vous avez une ligne directe avec moi.",
+        "Je voulais un outil qui dit quoi faire ensuite, pas seulement ce qui s'est passé, sans remettre mon mot de passe bancaire à une entreprise. Nixus est en bêta, son code est ouvert, et je vais vous dire franchement ce qu'il ne fait pas encore. Si vous l'essayez, vous avez une ligne directe avec moi.",
       ],
     },
     promises: {

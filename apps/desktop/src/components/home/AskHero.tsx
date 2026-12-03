@@ -4,7 +4,9 @@ import { ArrowRight, Sparkles } from "lucide-react";
 import { Button, Card, Eyebrow, Input, Label } from "@nixus/shared";
 import { HOME_STARTER_KEYS } from "@/components/home/starters";
 import { HomeAccessNotice } from "@/components/home/HomeAccessNotice";
+import { HomeUpgradePitch } from "@/components/home/HomeUpgradePitch";
 import { useTypewriterPlaceholder } from "@/hooks/useTypewriterPlaceholder";
+import { useHomeAiUpgradeDismissal } from "@/lib/homeUpgradePrompt";
 import type { HomeComposerAccess } from "@/lib/types";
 
 /**
@@ -39,6 +41,7 @@ export function AskHero({
     [t]
   );
   const placeholder = useTypewriterPlaceholder(phrases, canAsk && !focused && draft === "");
+  const upgrade = useHomeAiUpgradeDismissal(access);
 
   /* No agent picker, by design: one prompt, and the backend works out which agent the ask
    * belongs to. The user should never have to know the roster exists. */
@@ -47,6 +50,25 @@ export function AskHero({
     onAsk(text);
     setDraft("");
   };
+
+  /* A plan that lacks Nixus Cloud AI gets no prompt at all — a field nobody can type in is a dead
+   * control. It gets the pitch instead, or, once waved away, just the upkeep row that works
+   * without AI. Every other locked state keeps the prompt and its explanatory notice below. */
+  if (access === "not_premium") {
+    if (!upgrade.dismissed) {
+      return <HomeUpgradePitch onDismiss={upgrade.dismiss}>{children}</HomeUpgradePitch>;
+    }
+    return (
+      <Card
+        tone="glass"
+        className="mb-section-gap gap-0 px-card-pad"
+        data-testid="home-upgrade-dismissed"
+      >
+        <Eyebrow>{t("home.quick.label")}</Eyebrow>
+        {children && <div className="mt-4">{children}</div>}
+      </Card>
+    );
+  }
 
   return (
     <Card

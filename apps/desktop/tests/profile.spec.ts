@@ -860,8 +860,16 @@ test.describe("profile entry point", () => {
   });
 });
 
-test.describe("account menu hosted-AI entitlement", () => {
-  const PREMIUM_ROW = "profile-menu-premium";
+test.describe("account menu plan tier", () => {
+  const TIER_ROW = "profile-menu-tier";
+
+  /* The plan named in the menu comes from the billing entitlement's tier label, and the gold avatar
+   * ring from the hosted-AI read. An Advance account has both, so most tests here state both. */
+  const ADVANCE_PLAN = {
+    established: true,
+    tier: "advance",
+    capabilities: ["hosted_ai", "household_net_worth", "multi_device_sync"],
+  };
 
   async function openAccountMenu(page: Page) {
     await page.goto("/");
@@ -869,25 +877,27 @@ test.describe("account menu hosted-AI entitlement", () => {
     await expect(page.getByTestId("profile-menu-panel")).toBeVisible();
   }
 
-  test("an eligible account shows the Premium label only", async ({
+  test("an Advance account shows its tier name and never the word Premium", async ({
     page,
   }) => {
     await setupTauriMock(page, {
       session: LOGGED_IN,
       activeProfile: CLOUD_PROFILE_SIGNED_IN,
       cloudAiPremium: { kind: "resolve", value: true },
+      billingEntitlement: ADVANCE_PLAN,
     });
     await openAccountMenu(page);
 
-    const row = page.getByTestId(PREMIUM_ROW);
+    const row = page.getByTestId(TIER_ROW);
     await expect(row).toBeVisible();
-    await expect(row).toHaveText("Premium");
+    await expect(row).toHaveText("Advance");
+    await expect(page.getByTestId("profile-menu-panel").getByText(/premium/i)).toHaveCount(0);
 
     // Beneath the identity it qualifies, not above it: an entitlement announced before the account
     // it belongs to reads as a property of the app.
     const emailIsFirst = await page.evaluate(() => {
       const email = document.querySelector('[data-testid="profile-menu-email"]');
-      const premium = document.querySelector('[data-testid="profile-menu-premium"]');
+      const premium = document.querySelector('[data-testid="profile-menu-tier"]');
       if (email === null || premium === null) return null;
       return Boolean(
         email.compareDocumentPosition(premium) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -896,25 +906,39 @@ test.describe("account menu hosted-AI entitlement", () => {
     expect(emailIsFirst).toBe(true);
   });
 
-  test("the badge uses the premium entitlement variant", async ({ page }) => {
-    // Amber is the specific mis-signal this placement rejects: it already means attention-required
-    // everywhere else in the product, and an entitlement demands nothing of the user.
-    await setupTauriMock(page, {
-      session: LOGGED_IN,
-      activeProfile: CLOUD_PROFILE_SIGNED_IN,
-      cloudAiPremium: { kind: "resolve", value: true },
+  // Each step up the ladder takes a richer colour from the existing palette. Amber is the specific
+  // mis-signal this placement rejects: it already means attention-required everywhere else in the
+  // product, and a plan demands nothing of the user.
+  for (const [tier, name, variant, capabilities] of [
+    ["free", "Free", "neutral", []],
+    ["classic", "Classic", "brand", ["household_net_worth", "multi_device_sync"]],
+    ["advance", "Advance", "advance", ADVANCE_PLAN.capabilities],
+  ] as const) {
+    test(`a ${tier} account is named ${name} and coloured ${variant}`, async ({ page }) => {
+      await setupTauriMock(page, {
+        session: LOGGED_IN,
+        activeProfile: CLOUD_PROFILE_SIGNED_IN,
+        cloudAiPremium: { kind: "resolve", value: tier === "advance" },
+        billingEntitlement: { established: true, tier, capabilities: [...capabilities] },
+      });
+      await openAccountMenu(page);
+
+      const badge = page.getByTestId(TIER_ROW).locator("[data-slot='badge']");
+      await expect(badge).toHaveText(name);
+      await expect(badge).toHaveAttribute("data-variant", variant);
+      await expect(page.getByTestId("profile-menu-trigger")).toHaveAttribute("data-tier", tier);
+      await expect(page.getByTestId("profile-menu-trigger")).toHaveAccessibleName(
+        new RegExp(`${name} plan`),
+      );
     });
-    await openAccountMenu(page);
+  }
 
-    const badge = page.getByTestId(PREMIUM_ROW).locator("[data-slot='badge']");
-    await expect(badge).toHaveAttribute("data-variant", "premium");
-  });
-
-  test("Premium belongs to the account control, not the wordmark", async ({ page }) => {
+  test("the plan belongs to the account control, not the wordmark", async ({ page }) => {
     await setupTauriMock(page, {
       session: LOGGED_IN,
       activeProfile: CLOUD_PROFILE_SIGNED_IN,
       cloudAiPremium: { kind: "resolve", value: true },
+      billingEntitlement: ADVANCE_PLAN,
     });
     await page.goto("/");
 
@@ -932,51 +956,42 @@ test.describe("account menu hosted-AI entitlement", () => {
 
     const trigger = page.getByTestId("profile-menu-trigger");
     await expect(trigger).toHaveAttribute("data-premium", "true");
-    await expect(trigger).toHaveAccessibleName(/Premium/);
+    await expect(trigger).toHaveAccessibleName(/Advance/);
   });
 
-  test("the account icon uses the premium token and the trigger border does not", async ({
+  test("the account ring is the Nixus gradient and the trigger border is untouched", async ({
     page,
   }) => {
     await setupTauriMock(page, {
       session: LOGGED_IN,
       activeProfile: CLOUD_PROFILE_SIGNED_IN,
       cloudAiPremium: { kind: "resolve", value: true },
+      billingEntitlement: ADVANCE_PLAN,
     });
     await openAccountMenu(page);
 
-    const colors = await page.evaluate(() => {
-      const root = getComputedStyle(document.documentElement);
-      const normalise = (value: string) => {
-        const probe = document.createElement("div");
-        probe.style.color = value;
-        document.body.append(probe);
-        const resolved = getComputedStyle(probe).color;
-        probe.remove();
-        return resolved;
-      };
+    const ring = page.locator(
+      '[data-testid="profile-menu-trigger"] [data-slot="avatar-ring"]',
+    );
+    await expect(ring).toHaveCount(1);
+    const styles = await page.evaluate(() => {
       const trigger = document.querySelector('[data-testid="profile-menu-trigger"]');
-      const icon = document.querySelector('[data-testid="profile-menu-icon"]');
-      const badge = document.querySelector('[data-testid="profile-menu-premium"] [data-slot="badge"]');
-      if (trigger === null || icon === null || badge === null) return null;
+      const ringNode = trigger?.querySelector('[data-slot="avatar-ring"]');
+      if (trigger === null || ringNode === null || ringNode === undefined) return null;
       return {
-        triggerBorder: getComputedStyle(trigger).borderColor,
-        icon: getComputedStyle(icon).color,
-        badgeBorder: getComputedStyle(badge).borderColor,
-        badgeText: getComputedStyle(badge).color,
-        premium: normalise(root.getPropertyValue("--premium-ink").trim()),
-        caution: normalise(root.getPropertyValue("--caution").trim()),
-        cautionInk: normalise(root.getPropertyValue("--caution-ink").trim()),
+        triggerBorder: getComputedStyle(trigger).borderTopColor,
+        ringImage: getComputedStyle(ringNode).backgroundImage,
+        ringPadding: getComputedStyle(ringNode).paddingTop,
       };
     });
 
-    expect(colors).not.toBeNull();
-    if (colors === null) return;
-    expect(colors.icon).toBe(colors.premium);
-    expect(colors.triggerBorder).not.toBe(colors.premium);
-    expect(colors.badgeBorder).toBe(colors.premium);
-    expect(colors.badgeText).toBe(colors.premium);
-    expect(colors.badgeText).not.toBe(colors.cautionInk);
+    expect(styles).not.toBeNull();
+    if (styles === null) return;
+    // A gradient, not a flat colour — and with width, which a colour-only check would miss.
+    expect(styles.ringImage).toContain("linear-gradient");
+    expect(styles.ringPadding).toBe("2px");
+    // The trigger keeps its ordinary transparent border, so the ring cannot be mistaken for focus.
+    expect(styles.triggerBorder).toBe("rgba(0, 0, 0, 0)");
   });
 
   test("the trigger and menu render from a single entitlement request", async ({ page }) => {
@@ -984,6 +999,7 @@ test.describe("account menu hosted-AI entitlement", () => {
       session: LOGGED_IN,
       activeProfile: CLOUD_PROFILE_SIGNED_IN,
       cloudAiPremium: { kind: "resolve", value: true },
+      billingEntitlement: ADVANCE_PLAN,
     });
     await openAccountMenu(page);
 
@@ -991,19 +1007,20 @@ test.describe("account menu hosted-AI entitlement", () => {
       "data-premium",
       "true",
     );
-    await expect(page.getByTestId(PREMIUM_ROW)).toBeVisible();
+    await expect(page.getByTestId(TIER_ROW)).toBeVisible();
 
     const commands = await readIpcCommands(page);
     expect(commands.filter((cmd) => cmd === "get_cloud_ai_premium")).toHaveLength(1);
   });
 
-  test("the premium row takes no keyboard focus and leaves the menu order unchanged", async ({
+  test("the tier row takes no keyboard focus and leaves the menu order unchanged", async ({
     page,
   }) => {
     await setupTauriMock(page, {
       session: LOGGED_IN,
       activeProfile: CLOUD_PROFILE_SIGNED_IN,
       cloudAiPremium: { kind: "resolve", value: true },
+      billingEntitlement: ADVANCE_PLAN,
     });
     await openAccountMenu(page);
 
@@ -1012,6 +1029,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     // user on a label.
     for (const testId of [
       "profile-menu-profile",
+      "profile-menu-manage-plan",
       "profile-menu-switch-profile",
       "profile-menu-sign-out",
       "profile-menu-profile",
@@ -1021,7 +1039,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     }
   });
 
-  test("an ineligible account makes no premium claim and gets no free-tier label", async ({
+  test("an account with no established entitlement makes no claim and gets no tier label", async ({
     page,
   }) => {
     await setupTauriMock(page, {
@@ -1031,7 +1049,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     });
     await openAccountMenu(page);
 
-    await expect(page.getByTestId(PREMIUM_ROW)).toHaveCount(0);
+    await expect(page.getByTestId(TIER_ROW)).toHaveCount(0);
     expect(
       await page.getByTestId("profile-menu-trigger").getAttribute("data-premium"),
     ).toBeNull();
@@ -1055,7 +1073,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     });
     await openAccountMenu(page);
 
-    await expect(page.getByTestId(PREMIUM_ROW)).toHaveCount(0);
+    await expect(page.getByTestId(TIER_ROW)).toHaveCount(0);
     expect(
       await page.getByTestId("profile-menu-trigger").getAttribute("data-premium"),
     ).toBeNull();
@@ -1066,7 +1084,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     await expect(toastCount(page)).toHaveCount(0);
   });
 
-  test("a slow status read never flashes a premium claim it has not confirmed", async ({
+  test("a slow hosted-AI read never flashes the gold ring it has not confirmed", async ({
     page,
   }) => {
     await setupTauriMock(page, {
@@ -1076,11 +1094,9 @@ test.describe("account menu hosted-AI entitlement", () => {
     });
     await openAccountMenu(page);
 
-    await expect(page.getByTestId(PREMIUM_ROW)).toHaveCount(0);
     expect(
       await page.getByTestId("profile-menu-trigger").getAttribute("data-premium"),
     ).toBeNull();
-    await expect(page.getByTestId(PREMIUM_ROW)).toBeVisible({ timeout: 5000 });
     await expect(page.getByTestId("profile-menu-trigger")).toHaveAttribute(
       "data-premium",
       "true",
@@ -1118,7 +1134,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     await openAccountMenu(page);
 
     await expect(page.getByTestId("profile-menu-cloud-status")).toBeVisible();
-    await expect(page.getByTestId(PREMIUM_ROW)).toHaveCount(0);
+    await expect(page.getByTestId(TIER_ROW)).toHaveCount(0);
     expect(await readIpcCommands(page)).not.toContain("get_cloud_ai_premium");
     // The capability read is gated identically, and for the identical reason: it resolves a
     // call-time Cognito token, so a profile with no account must never reach it (NFR7, AD-10).
@@ -1142,7 +1158,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     expect(
       await page.getByTestId("profile-menu-trigger").getAttribute("data-premium"),
     ).toBeNull();
-    await expect(page.getByTestId(PREMIUM_ROW)).toHaveCount(0);
+    await expect(page.getByTestId(TIER_ROW)).toHaveCount(0);
     await expect(page.getByText(/premium/i)).toHaveCount(0);
     expect(await readIpcCommands(page)).not.toContain("get_cloud_ai_premium");
     // The capability read is gated identically, and for the identical reason: it resolves a
@@ -1158,7 +1174,7 @@ test.describe("account menu hosted-AI entitlement", () => {
     });
     await openAccountMenu(page);
 
-    await expect(page.getByTestId(PREMIUM_ROW)).toHaveCount(0);
+    await expect(page.getByTestId(TIER_ROW)).toHaveCount(0);
     expect(
       await page.getByTestId("profile-menu-trigger").getAttribute("data-premium"),
     ).toBeNull();
@@ -1173,19 +1189,32 @@ test.describe("account menu hosted-AI entitlement", () => {
       session: LOGGED_IN,
       activeProfile: CLOUD_PROFILE_SIGNED_IN,
       cloudAiPremium: { kind: "resolve", value: true },
+      billingEntitlement: ADVANCE_PLAN,
       language: "fr",
     });
     await openAccountMenu(page);
 
-    // The FR label is deliberately the same word as EN — `Premium` is the established French term
-    // across this product — so the failure this catches is the key going missing from fr.json,
-    // which i18next renders as the bare `profile.premiumBadge` string.
-    const row = page.getByTestId(PREMIUM_ROW);
-    await expect(row).toHaveText("Premium");
+    // Classic and Advance are product names and read the same in both languages, so the failure
+    // this catches is a key going missing from fr.json, which i18next renders as the bare
+    // `profile.tier.advance` string.
+    const row = page.getByTestId(TIER_ROW);
+    await expect(row).toHaveText("Advance");
     await expect(row).not.toContainText("profile.");
     await expect(page.getByTestId("profile-menu-trigger")).toHaveAccessibleName(
-      /Premium/,
+      /forfait Advance/,
     );
+  });
+
+  test("in French the free tier is Gratuit", async ({ page }) => {
+    await setupTauriMock(page, {
+      session: LOGGED_IN,
+      activeProfile: CLOUD_PROFILE_SIGNED_IN,
+      billingEntitlement: { established: true, tier: "free", capabilities: [] },
+      language: "fr",
+    });
+    await openAccountMenu(page);
+
+    await expect(page.getByTestId(TIER_ROW)).toHaveText("Gratuit");
   });
 
   test("the row holds at the enforced minimum window without clipping the badge", async ({
@@ -1198,11 +1227,12 @@ test.describe("account menu hosted-AI entitlement", () => {
       session: LOGGED_IN,
       activeProfile: CLOUD_PROFILE_SIGNED_IN,
       cloudAiPremium: { kind: "resolve", value: true },
+      billingEntitlement: ADVANCE_PLAN,
       language: "fr",
     });
     await openAccountMenu(page);
 
-    const badge = page.getByTestId(PREMIUM_ROW).locator("[data-slot='badge']");
+    const badge = page.getByTestId(TIER_ROW).locator("[data-slot='badge']");
     await expect(badge).toBeVisible();
     const clipped = await badge.evaluate(
       (node) => node.scrollWidth > node.clientWidth + 1,
@@ -1226,7 +1256,7 @@ test.describe("account menu hosted-AI entitlement", () => {
  * Classic subscriber out of managing or cancelling their own subscription. */
 test.describe("account menu plan management", () => {
   const MANAGE = "profile-menu-manage-plan";
-  const PREMIUM_BADGE_ROW = "profile-menu-premium";
+  const TIER_BADGE_ROW = "profile-menu-tier";
 
   async function openAccountMenu(page: Page) {
     await page.goto("/");
@@ -1254,7 +1284,7 @@ test.describe("account menu plan management", () => {
     await openAccountMenu(page);
 
     await expect(page.getByTestId(MANAGE)).toBeVisible();
-    await expect(page.getByTestId(PREMIUM_BADGE_ROW)).toHaveCount(0);
+    await expect(page.getByTestId(TIER_BADGE_ROW)).toHaveText("Classic");
   });
 
   test("an Advance subscriber can reach it too", async ({ page }) => {
@@ -1300,11 +1330,11 @@ test.describe("account menu plan management", () => {
     await openAccountMenu(page);
 
     await expect(page.getByTestId(MANAGE)).toHaveCount(0);
-    await expect(page.getByTestId(PREMIUM_BADGE_ROW)).toHaveCount(0);
+    await expect(page.getByTestId(TIER_BADGE_ROW)).toHaveCount(0);
   });
 
-  /* An opaque label may be carried and displayed; it may never be rendered as a gate's reason, and
-   * nothing here reads it. Asserted so a future edit cannot quietly start printing the raw code. */
+  /* The tier is named from a closed lookup, so the raw opaque code is never echoed: only the
+   * localised plan name ("Classic") reaches the panel. The regex is case-sensitive on purpose. */
   test("the opaque tier code never reaches the panel as text", async ({ page }) => {
     await setupTauriMock(page, {
       session: LOGGED_IN,
@@ -1319,7 +1349,7 @@ test.describe("account menu plan management", () => {
 
     await expect(page.getByTestId(MANAGE)).toBeVisible();
     await expect(
-      page.getByTestId("profile-menu-panel").getByText("classic", { exact: false }),
+      page.getByTestId("profile-menu-panel").getByText(/classic/),
     ).toHaveCount(0);
   });
 });
@@ -2977,52 +3007,39 @@ test.describe("profile picture", () => {
     );
   });
 
-  test("a Premium account's picture carries a ring that resolves to --premium-ink", async ({
+  test("an Advance account's picture carries the Nixus gradient ring", async ({
     page,
   }) => {
-    // Given a Premium account with a picture
     await gotoProfile(page, {
       ...SIGNED_IN,
       avatar: SEEDED_AVATAR,
       cloudAiPremium: { kind: "resolve", value: true },
     });
 
-    // Then the ring colour is the entitlement token itself, not an approximation of it
-    const colors = await page.evaluate(() => {
-      const normalise = (value: string) => {
-        const probe = document.createElement("div");
-        probe.style.color = value;
-        document.body.append(probe);
-        const resolved = getComputedStyle(probe).color;
-        probe.remove();
-        return resolved;
-      };
-      const image = document.querySelector(
-        '[data-testid="profile-avatar-image"]',
-      );
-      if (image === null) return null;
-      const root = getComputedStyle(document.documentElement);
+    const ring = await page.evaluate(() => {
+      const image = document.querySelector('[data-testid="profile-avatar-image"]');
+      const wrapper = image?.closest('[data-slot="avatar-ring"]');
+      if (image === null || wrapper === null || wrapper === undefined) return null;
       return {
-        ring: getComputedStyle(image).borderColor,
-        ringWidth: getComputedStyle(image).borderTopWidth,
-        premium: normalise(root.getPropertyValue("--premium-ink").trim()),
-        caution: normalise(root.getPropertyValue("--caution").trim()),
+        image: getComputedStyle(wrapper).backgroundImage,
+        width: getComputedStyle(wrapper).paddingTop,
+        radius: getComputedStyle(wrapper).borderTopLeftRadius,
       };
     });
 
-    expect(colors).not.toBeNull();
-    if (colors === null) return;
-    expect(colors.ring).toBe(colors.premium);
-    expect(colors.ring).not.toBe(colors.caution);
-    // A colour with no width would be invisible, which is the failure a colour-only check misses.
-    expect(colors.ringWidth).not.toBe("0px");
+    expect(ring).not.toBeNull();
+    if (ring === null) return;
+    expect(ring.image).toContain("linear-gradient");
+    // A gradient with no width would be invisible, which is the failure a colour-only check misses.
+    expect(ring.width).not.toBe("0px");
+    expect(ring.radius).not.toBe("0px");
     await expect(page.getByTestId("profile-avatar-image")).toHaveAttribute(
       "data-premium",
       "true",
     );
   });
 
-  test("a non-Premium account's picture gets no gold ring on either surface", async ({
+  test("a non-Advance account's picture gets no ring on either surface", async ({
     page,
   }) => {
     await gotoProfile(page, {
@@ -3031,13 +3048,8 @@ test.describe("profile picture", () => {
       cloudAiPremium: { kind: "resolve", value: false },
     });
 
-    const widths = await page.evaluate(() => {
-      const image = document.querySelector(
-        '[data-testid="profile-avatar-image"]',
-      );
-      return image === null ? null : getComputedStyle(image).borderTopWidth;
-    });
-    expect(widths).toBe("0px");
+    await expect(page.getByTestId("profile-avatar-image")).toBeVisible();
+    await expect(page.locator('[data-slot="avatar-ring"]')).toHaveCount(0);
     expect(
       await page.getByTestId("profile-avatar-image").getAttribute("data-premium"),
     ).toBeNull();
@@ -3198,7 +3210,7 @@ test.describe("account trigger geometry", () => {
     });
   }
 
-  test("a Premium ring costs the picture no pixels", async ({ page }) => {
+  test("the ring costs the picture no pixels", async ({ page }) => {
     // Given the same account, entitled and not
     const measure = async (premium: boolean) => {
       await setupTauriMock(page, {

@@ -66,6 +66,8 @@ export function stripeSubscription(args: {
   readonly periodEnds: readonly number[];
   readonly product: Stripe.Product;
   readonly metadata?: Readonly<Record<string, string>>;
+  /** The items' Price interval; `month` when omitted, `null` for no recurrence. */
+  readonly interval?: string | null;
 }): Stripe.Subscription {
   return {
     id: args.id ?? "sub_test",
@@ -82,6 +84,7 @@ export function stripeSubscription(args: {
         price: stripePrice({
           id: `price_item_${index}`,
           lookupKey: "classic_monthly_cad",
+          interval: args.interval,
           product: args.product,
         }),
       })),

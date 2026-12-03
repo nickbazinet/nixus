@@ -105,10 +105,12 @@
   --neutral-bg: #EEF2F9;
   --neutral-ink: #545B70;
 
-  /* Entitlement — deliberately NOT the status family. A premium account is a
-   * durable fact, not something that went well (`good`) or needs attention
-   * (`caution`), so it owns a token and a distinctly yellower gold. Ink only:
-   * the entitlement never renders as a filled status pill. */
+  /* Entitlement — deliberately NOT the status family. Gold is the hosted-AI
+   * entitlement's own ink (avatar ring, settings banner): a durable fact, not
+   * something that went well (`good`) or needs attention (`caution`), so it
+   * owns a token and a distinctly yellower gold. Ink only: the entitlement
+   * never renders as a filled status pill. The plan badge ladder is separate:
+   * neutral (Free) -> brand (Classic) -> the button gradient (Advance). */
   --premium-ink: #8A6304;
 
   /* Charts — eight steps from the brand palette: Liberté blue, teal,

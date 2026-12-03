@@ -9,6 +9,7 @@ import {
   formatPlanAmount,
   formatPlanPrice,
   groupPlansByTier,
+  isCurrentPlan,
   listPriceFor,
   resolvePlanDeepLink,
   statusLabel,
@@ -127,6 +128,40 @@ describe("listPriceFor", () => {
     const classic = PLANS.find((plan) => plan.tier === "classic")!;
     const yearly = { ...classic, lookup_key: "classic_yearly_cad", interval: "year" as const };
     expect(listPriceFor([...PLANS, yearly], "classic")).toBeNull();
+  });
+});
+
+describe("isCurrentPlan", () => {
+  const classicMonthly = PLANS.find((plan) => plan.lookup_key === "classic_monthly_cad")!;
+  const classicYearly: PlanCatalogEntry = {
+    ...classicMonthly,
+    lookup_key: "classic_yearly_cad",
+    interval: "year",
+  };
+  const advanceMonthly = PLANS.find((plan) => plan.lookup_key === "advance_monthly_cad")!;
+  const advanceTrial = PLANS.find((plan) => plan.lookup_key === "advance_trial")!;
+
+  it("marks exactly the Price whose tier and interval are being paid", () => {
+    const paying = { tier: "classic", interval: "month" as const };
+    expect(isCurrentPlan(classicMonthly, paying)).toBe(true);
+    // Same tier, other interval: still a switch the subscriber may want.
+    expect(isCurrentPlan(classicYearly, paying)).toBe(false);
+    expect(isCurrentPlan(advanceMonthly, paying)).toBe(false);
+  });
+
+  it("marks the yearly Price for a yearly subscriber", () => {
+    const paying = { tier: "classic", interval: "year" as const };
+    expect(isCurrentPlan(classicYearly, paying)).toBe(true);
+    expect(isCurrentPlan(classicMonthly, paying)).toBe(false);
+  });
+
+  it("marks nothing when the interval is unknown or there is no subscription", () => {
+    expect(isCurrentPlan(classicMonthly, { tier: "classic", interval: null })).toBe(false);
+    expect(isCurrentPlan(classicMonthly, null)).toBe(false);
+  });
+
+  it("never marks a trial Price, which shares its tier and interval with the real one", () => {
+    expect(isCurrentPlan(advanceTrial, { tier: "advance", interval: "month" })).toBe(false);
   });
 });
 

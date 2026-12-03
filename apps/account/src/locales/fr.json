@@ -60,6 +60,8 @@
   "billing.plansUnavailable": "Nixus n'a pas pu charger la liste des forfaits. Rechargez la page sous peu.",
   "billing.choosePlan": "Choisir ce forfait",
   "billing.switchPlan": "Passer à ce forfait",
+  "billing.currentPlanBadge": "Actif",
+  "billing.currentPlanButton": "Forfait actuel",
   "billing.switchHint": "Vous avez un abonnement actif. Choisir un forfait ouvre le portail sécurisé de Stripe, où vous verrez exactement ce qui change — crédit ou frais inclus — avant de confirmer.",
   "billing.perMonth": "par mois",
   "billing.perYear": "par année",

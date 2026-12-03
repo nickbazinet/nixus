@@ -33,6 +33,7 @@ export interface StubAccount {
     tier: string;
     status: string;
     current_period_end: number | null;
+    interval: "month" | "year" | null;
   } | null;
 }
 
@@ -100,6 +101,7 @@ export const ADVANCE_ACCOUNT: StubAccount = {
     tier: "advance",
     status: "active",
     current_period_end: 1796083200,
+    interval: "month",
   },
 };
 
@@ -115,6 +117,7 @@ export const CLASSIC_ACCOUNT: StubAccount = {
     tier: "classic",
     status: "active",
     current_period_end: 1796083200,
+    interval: "month",
   },
 };
 
@@ -131,6 +134,7 @@ export const CANCELED_ACCOUNT: StubAccount = {
     tier: "advance",
     status: "canceled",
     current_period_end: 1796083200,
+    interval: "month",
   },
 };
 
@@ -147,6 +151,7 @@ export const TRIALING_ACCOUNT: StubAccount = {
     tier: "advance",
     status: "trialing",
     current_period_end: 1796083200,
+    interval: "month",
   },
 };
 
@@ -170,6 +175,7 @@ export const OVERRIDE_OVER_PAID_ACCOUNT: StubAccount = {
     tier: "classic",
     status: "active",
     current_period_end: 1797680175,
+    interval: "month",
   },
 };
 

@@ -105,6 +105,27 @@ export function lacksCapability(
   return entitlement.established && !entitlement.capabilities.includes(capability);
 }
 
+/** The plans a surface may NAME to the user, in ascending order of what they include. */
+export const PLAN_TIERS = ["free", "classic", "advance"] as const;
+
+export type PlanTier = (typeof PLAN_TIERS)[number];
+
+/**
+ * The plan to NAME to the user, for display only.
+ *
+ * A closed lookup rather than a comparison: no gate may call this, because a tier label is not a
+ * grant (AD-13) — a gate asks `holdsCapability` or `holdsPaidPlan`. What this answers is "which
+ * word and colour describe this account", and the safe answer to anything it does not recognise
+ * is silence: an unestablished entitlement carries no label, and a label the app was not built
+ * to name (a plan added in the dashboard before a release) renders nothing rather than a raw
+ * code or a guess.
+ */
+export function planTierOf(entitlement: BillingEntitlement): PlanTier | null {
+  if (!entitlement.established) return null;
+
+  return PLAN_TIERS.find((tier) => tier === entitlement.tier) ?? null;
+}
+
 /** The gate's answer before the query has resolved, so no caller has to spell the absence. */
 export function entitlementOrUnestablished(
   data: BillingEntitlement | undefined,

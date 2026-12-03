@@ -9,11 +9,13 @@ const PROFILE_PREFIX = "profile.";
 
 const REQUIRED_KEYS = [
   "profile.accountMenu",
-  "profile.accountMenuPremium",
+  "profile.accountMenuTier",
   "profile.loading",
   "profile.localAccountMenu",
   "profile.signedInAs",
-  "profile.premiumBadge",
+  "profile.tier.free",
+  "profile.tier.classic",
+  "profile.tier.advance",
   "profile.signOut",
   "profile.sessionExpired",
   "profile.sessionExpiredAction",
@@ -170,7 +172,11 @@ const AVATAR_REFUSAL_KEYS = [
   "profile.avatar.unprocessable",
 ] as const;
 
-const PREMIUM_COPY_KEYS = ["profile.premiumBadge"] as const;
+const TIER_COPY_KEYS = [
+  "profile.tier.free",
+  "profile.tier.classic",
+  "profile.tier.advance",
+] as const;
 
 /**
  * The bracket is a range label, not a monetary amount, and the currency is a separate field — a
@@ -190,7 +196,7 @@ const BRACKET_LABEL_KEYS = [
  */
 const ARIA_LABEL_KEYS = [
   "profile.accountMenu",
-  "profile.accountMenuPremium",
+  "profile.accountMenuTier",
   "profile.loading",
   "profile.localAccountMenu",
   "profile.sessionExpiredAction",
@@ -347,17 +353,26 @@ describe("profile menu i18n", () => {
     );
   });
 
-  it.each(PREMIUM_COPY_KEYS)("defines %s in both locales with a value", (key) => {
+  it.each(TIER_COPY_KEYS)("defines %s in both locales with a value", (key) => {
     expect(en[key], `${key} missing in en.json`).toBeTruthy();
     expect(fr[key], `${key} missing in fr.json`).toBeTruthy();
   });
 
-  it("keeps the Premium badge inside its copy ceiling", () => {
-    expect(en["profile.premiumBadge"].length).toBeLessThanOrEqual(20);
-    expect(fr["profile.premiumBadge"].length).toBeLessThanOrEqual(20);
+  it("keeps every tier label inside its copy ceiling", () => {
+    for (const key of TIER_COPY_KEYS) {
+      expect(en[key].length).toBeLessThanOrEqual(20);
+      expect(fr[key].length).toBeLessThanOrEqual(20);
+    }
   });
 
-  it.each(PREMIUM_COPY_KEYS)("makes no usage or quota claim in %s", (key) => {
+  it("names the three tiers distinctly within each locale", () => {
+    for (const locale of [en, fr]) {
+      const labels = TIER_COPY_KEYS.map((key) => locale[key]);
+      expect(new Set(labels).size).toBe(labels.length);
+    }
+  });
+
+  it.each(TIER_COPY_KEYS)("makes no usage or quota claim in %s", (key) => {
     // Request counts and limits are deliberately absent from the IPC boundary, so copy that implied
     // one could never be made true. Asserted rather than reviewed because a well-meaning "3 of 200
     // requests left" edit here reads as an improvement.
@@ -383,22 +398,26 @@ describe("profile menu i18n", () => {
     }
   });
 
-  it("keeps Premium account-owned rather than branding the sidebar", () => {
+  it("keeps the plan account-owned rather than branding the sidebar", () => {
     expect(en["sidebar.premium"]).toBeUndefined();
     expect(fr["sidebar.premium"]).toBeUndefined();
   });
 
-  it("ships only the approved Premium label copy", () => {
+  it("never labels an account Premium: the plan is named by its tier", () => {
     for (const [locale, name] of [
       [en, "en.json"],
       [fr, "fr.json"],
     ] as const) {
       const premiumKeys = profileKeys(locale).filter((key) =>
-        key.startsWith("profile.premium"),
+        key.toLowerCase().includes("premium"),
       );
-      expect(premiumKeys.sort(), `unexpected premium copy in ${name}`).toEqual([
-        "profile.premiumBadge",
-      ]);
+      expect(premiumKeys, `premium copy in ${name}`).toEqual([]);
+      for (const key of [...TIER_COPY_KEYS, "profile.accountMenuTier"] as const) {
+        expect(
+          locale[key].toLowerCase(),
+          `${key} says Premium in ${name}`,
+        ).not.toContain("premium");
+      }
     }
   });
 

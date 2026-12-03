@@ -330,6 +330,7 @@ function effectiveState(args: {
       status: record.status,
       current_period_end: record.current_period_end,
       monthly_request_limit: record.monthly_request_limit,
+      interval: null,
       malformed: false,
     },
     source: "admin",
@@ -377,6 +378,7 @@ function entitlementItem(args: {
     [attribute.stripeStatus]: recorded.status,
     [attribute.stripeCurrentPeriodEnd]: recorded.current_period_end,
     [attribute.stripeMonthlyRequestLimit]: recorded.monthly_request_limit,
+    [attribute.stripeInterval]: recorded.interval,
   };
 }
 

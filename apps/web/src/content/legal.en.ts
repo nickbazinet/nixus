@@ -9,7 +9,7 @@ import type { LegalDocument } from "./types";
 export const TERMS_EN: LegalDocument = {
   heading: "Terms of Service",
   intro:
-    "These terms govern your use of the Nixus desktop app and of the optional Nixus Cloud services. Nixus is alpha software provided as-is.",
+    "These terms govern your use of the Nixus desktop app and of the optional Nixus Cloud services. Nixus is beta software provided as-is.",
   sections: [
     {
       heading: "Acceptance",
@@ -37,7 +37,7 @@ export const TERMS_EN: LegalDocument = {
       paragraphs: [
         "Some Nixus Cloud features can keep a copy of your data in Nixus-operated cloud storage. They are available to eligible Nixus Cloud accounts and never apply to a local profile. The Privacy Policy explains how that copy is stored and who could technically read it.",
         "Sync is off for a local profile, which is the default way to use Nixus and needs no account. When you sign in with a Nixus Cloud account on a plan that includes sync, sync is turned on automatically for that Cloud profile and its records are copied to Nixus Cloud. You can turn it off for that profile at any time, and you can keep using a local profile instead.",
-        "These features are part of the alpha. Their availability is not guaranteed: they may be changed, interrupted, or withdrawn, and transfers may fail or be delayed. Nixus may suspend them for an account, including for abuse or excessive cost. If an account stops being eligible, they stop working, and the app keeps working with your local data.",
+        "These features are part of the beta. Their availability is not guaranteed: they may be changed, interrupted, or withdrawn, and transfers may fail or be delayed. Nixus may suspend them for an account, including for abuse or excessive cost. If an account stops being eligible, they stop working, and the app keeps working with your local data.",
       ],
     },
     {
@@ -96,7 +96,7 @@ export const TERMS_EN: LegalDocument = {
     {
       heading: "Warranty and liability",
       paragraphs: [
-        "Nixus is alpha and is provided \"as is\", without warranty of any kind. To the maximum extent permitted by law, Nixus and its author are not liable for any loss or damage arising from your use of the app, including data loss or decisions made from AI output.",
+        "Nixus is in beta and is provided \"as is\", without warranty of any kind. To the maximum extent permitted by law, Nixus and its author are not liable for any loss or damage arising from your use of the app, including data loss or decisions made from AI output.",
       ],
     },
     {

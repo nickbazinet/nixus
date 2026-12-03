@@ -1,8 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { Car, LayoutDashboard } from "lucide-react";
-import { SegmentedNav, SegmentedNavItem, focusRing } from "@nixus/shared";
-import { cn } from "@/lib/utils";
+import { SegmentedNav, SegmentedNavItem } from "@nixus/shared";
 import { DESTINATIONS, isDestinationActive } from "@/lib/navigation";
 import { householdDestinations } from "@/lib/householdScope";
 import { useInHouseholdView } from "@/hooks/useHousehold";
@@ -13,18 +12,8 @@ const carNavItems = [
   { to: "/car/garage", labelKey: "nav.maintenanceGarage", icon: Car },
 ] as const;
 
-// Four destinations, never more, as underlined tabs on a hairline rule: the active one is set in ink
-// and carries the brand-gradient bar. The bar is a pseudo-element overlapping the rule by 1px, so
-// activating a destination never shifts the row. Sub-surfaces sit beneath as soft pills.
-function destinationClass(active: boolean) {
-  return cn(
-    "relative -mb-px flex min-h-target-min items-center whitespace-nowrap px-5 pt-2 pb-3.5 font-display text-[17px] font-semibold no-underline transition-colors",
-    "after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:rounded-full",
-    active ? "text-ink after:bg-button-gradient" : "text-ink-dim hover:text-ink",
-    focusRing
-  );
-}
-
+// Four destinations, never more, as underlined tabs; sub-surfaces sit beneath as soft pills. Both
+// levels are the shared SegmentedNav, so the strip looks and scrolls the same as Car, AI and Settings.
 function FinanceNav() {
   const { t } = useTranslation();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -39,31 +28,23 @@ function FinanceNav() {
 
   return (
     <div className="mb-section-gap flex shrink-0 flex-col gap-4">
-      <nav
-        aria-label={t("nav.financeNav")}
-        // `overflow-y-hidden` because the tabs' -1px overlap of the rule would otherwise count as
-        // vertical overflow and paint a stray scrollbar thumb at the strip's right edge.
-        className="flex items-end gap-2 overflow-x-auto overflow-y-hidden border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {destinations.map((destination) => {
-          const isActive = isDestinationActive(destination, pathname);
-          return (
-            <Link
-              key={destination.to}
-              // Deep-link straight to the first sub-surface so the destination index redirect never
-              // has to run, which would otherwise show a frame of the wrong surface.
-              to={destination.children[0]?.to ?? destination.to}
-              // Router-derived `activeProps` cannot express this: the link points at the first
-              // sub-surface, so it would read as inactive on every sibling sub-surface while the
-              // underline says otherwise. Without it the active destination is sighted-only.
-              aria-current={isActive ? "page" : undefined}
-              className={destinationClass(isActive)}
-            >
-              {t(destination.labelKey)}
-            </Link>
-          );
-        })}
-      </nav>
+      <SegmentedNav aria-label={t("nav.financeNav")}>
+        {destinations.map((destination) => (
+          <SegmentedNavItem
+            key={destination.to}
+            // Router-derived `activeProps` cannot express this: the link points at the first
+            // sub-surface, so it would read as inactive on every sibling sub-surface while the
+            // underline says otherwise. `active` drives aria-current, so the active destination
+            // is not sighted-only.
+            active={isDestinationActive(destination, pathname)}
+            // Deep-link straight to the first sub-surface so the destination index redirect never
+            // has to run, which would otherwise show a frame of the wrong surface.
+            render={<Link to={destination.children[0]?.to ?? destination.to} />}
+          >
+            {t(destination.labelKey)}
+          </SegmentedNavItem>
+        ))}
+      </SegmentedNav>
 
       {subSurfaces.length > 0 && (
         <SegmentedNav

@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useTheme } from "next-themes";
-import { AppWindow, EyeOff, Palette } from "lucide-react";
+import { EyeOff, Palette } from "lucide-react";
 import { Switch } from "@nixus/shared";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 import { SettingRow, SettingsSection, SegmentedControl } from "./SettingRow";
@@ -76,18 +76,6 @@ export function GeneralSettings() {
             />
           }
           data-testid="setting-hide-amounts"
-        />
-      </SettingsSection>
-
-      {/* No toggle: nothing in the Rust side registers a tray or intercepts window close, so a
-        * switch here would promise behaviour that does not exist. The consequence is stated
-        * instead, because a user who quits and then wonders why nothing reminded her has been
-        * failed by the copy. */}
-      <SettingsSection heading={t("settings.sectionWindow")} icon={AppWindow}>
-        <SettingRow
-          title={t("settings.trayTitle")}
-          description={t("settings.trayDescription")}
-          data-testid="setting-tray"
         />
       </SettingsSection>
     </div>

@@ -10,6 +10,7 @@ import {
   type EntitlementSource,
   type EntitlementStatus,
   type EntitlementStripeState,
+  type PlanInterval,
 } from "@nixus/shared";
 import type Stripe from "stripe";
 
@@ -88,6 +89,12 @@ export interface DerivedEntitlement {
   readonly status: EntitlementStatus;
   readonly current_period_end: number | null;
   readonly monthly_request_limit: number | null;
+  /**
+   * The billing interval of the subscribed Price. Recorded only on the Stripe
+   * state, where it tells a client WHICH catalog entry is being paid; an
+   * effective state built from an override or a stored grant carries `null`.
+   */
+  readonly interval: PlanInterval | null;
   /** AD-6's paid-but-capability-less case reached this derivation. */
   readonly malformed: boolean;
 }
@@ -98,11 +105,13 @@ export const FREE_ENTITLEMENT: DerivedEntitlement = {
   status: "none",
   current_period_end: null,
   monthly_request_limit: null,
+  interval: null,
   malformed: false,
 };
 
 interface SubscriptionGrant {
   readonly tier: string;
+  readonly interval: PlanInterval | null;
   readonly capabilities: readonly BillingCapability[];
   readonly monthlyRequestLimit: number | null;
   readonly malformed: boolean;
@@ -115,6 +124,17 @@ interface SubscriptionGrant {
  * operations string and never a gate (AD-1) while a capability is the thing that
  * must not be silently dropped.
  */
+/**
+ * Stripe types `recurring.interval` as an open union, so a value the contract
+ * does not declare - `day`, `week`, or one Stripe adds later - is `null` here
+ * rather than invented into the closed one.
+ */
+function intervalOf(subscription: Stripe.Subscription): PlanInterval | null {
+  const interval: string | undefined =
+    subscription.items.data[0]?.price.recurring?.interval;
+  return interval === "month" || interval === "year" ? interval : null;
+}
+
 function grantOf(
   subscription: Stripe.Subscription,
   requestId: string,
@@ -128,11 +148,18 @@ function grantOf(
 
   const first = grants[0];
   if (first === undefined) {
-    return { tier: "", capabilities: [], monthlyRequestLimit: null, malformed: true };
+    return {
+      tier: "",
+      interval: null,
+      capabilities: [],
+      monthlyRequestLimit: null,
+      malformed: true,
+    };
   }
 
   return {
     tier: first.tier,
+    interval: intervalOf(subscription),
     capabilities: toBillingCapabilities(
       grants.flatMap((grant) => [...grant.capabilities]),
     ),
@@ -218,6 +245,7 @@ export function deriveEntitlement(args: {
           null,
         )
       : null,
+    interval: grants[0]!.interval,
     malformed,
   };
 }
@@ -251,6 +279,7 @@ export const ENTITLEMENT_ATTRIBUTES = {
   stripeStatus: "stripe_status",
   stripeCurrentPeriodEnd: "stripe_current_period_end",
   stripeMonthlyRequestLimit: "stripe_monthly_request_limit",
+  stripeInterval: "stripe_interval",
 } as const;
 
 export interface EntitlementRecord {
@@ -280,6 +309,14 @@ function readNumberOrNull(
 ): number | null {
   const value = item[name];
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function readInterval(
+  item: Record<string, unknown>,
+  name: string,
+): PlanInterval | null {
+  const value = item[name];
+  return value === "month" || value === "year" ? value : null;
 }
 
 function readSource(item: Record<string, unknown>): EntitlementSource {
@@ -342,6 +379,7 @@ export function toEntitlementRecord(
               item,
               ENTITLEMENT_ATTRIBUTES.stripeMonthlyRequestLimit,
             ),
+            interval: readInterval(item, ENTITLEMENT_ATTRIBUTES.stripeInterval),
             malformed: false,
           }
         : null,
@@ -373,6 +411,7 @@ function toStripeStateProjection(
         tier: state.tier,
         status: state.status,
         current_period_end: state.current_period_end,
+        interval: state.interval,
       };
 }
 

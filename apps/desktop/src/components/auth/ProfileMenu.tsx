@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ArrowLeftRight, CreditCard, LogIn, LogOut, User } from "lucide-react";
 import {
-  Badge,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -25,6 +24,7 @@ import {
 } from "@/hooks/useAuth";
 import { useUserAvatar } from "@/hooks/useProfile";
 import { AccountAvatar } from "@/components/auth/AccountAvatar";
+import { PlanTierBadge } from "@/components/auth/PlanTierBadge";
 import { useActiveProfile } from "@/hooks/useDatasets";
 import { deriveProfileSource } from "@/lib/profileSource";
 import { queryKeys } from "@/lib/constants";
@@ -33,6 +33,7 @@ import {
   billingMessageKey,
   billingNeedsSignIn,
   holdsPaidPlan,
+  planTierOf,
   useOpenBillingPortal,
 } from "@/lib/billing";
 
@@ -134,18 +135,17 @@ export function ProfileMenu() {
       ? session.data
       : null;
 
-  // One entitlement query drives both account-owned surfaces: the trigger's gold icon and the
-  // named badge inside its menu. The hook owns profile/session gating and costs no extra IPC.
-  //
-  // Still the HOSTED-AI question, deliberately: the gold icon and the Premium badge are claims
-  // about hosted AI, so `hosted_ai` is the right thing for them to test. What it is no longer
-  // allowed to decide is whether the account has a plan to manage — see below.
+  // The trigger's gold ring is a claim about hosted AI, so `hosted_ai` is the right thing for it to
+  // test. The hook owns profile/session gating and costs no extra IPC. What it is not allowed to
+  // decide is the plan named in the menu, or whether the account has a plan to manage.
   const isPremium = usePremiumEntitlement();
 
   // The CAPABILITY answer, which is a different question from the one above and the reason this
-  // menu now reads two: "has a paid plan" is "holds at least one capability", and a Classic
-  // subscriber holds `multi_device_sync` without ever holding `hosted_ai`.
+  // menu reads two: "has a paid plan" is "holds at least one capability", and a Classic
+  // subscriber holds `multi_device_sync` without ever holding `hosted_ai`. The plan NAMED in the
+  // menu (Free, Classic, Advance) comes from the same answer, as a display-only label.
   const entitlement = useBillingEntitlementState();
+  const planTier = planTierOf(entitlement);
 
   // The source key is DERIVED from the active-profile query rather than read through a command of
   // its own: this header is always mounted, so a new `invoke()` here would put every existing
@@ -214,6 +214,7 @@ export function ProfileMenu() {
     const displayName = account?.name?.trim() ?? "";
     const menuEmail = account?.email ?? cloudProfile.label;
     const showPremium = state === "logged-in" && isPremium;
+    const showTier = state === "logged-in" && planTier !== null;
 
     return (
       <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -229,13 +230,18 @@ export function ProfileMenu() {
                 "size-10",
                 state === "session-expired" && "text-caution-ink",
               )}
-              aria-label={t(
-                showPremium ? "profile.accountMenuPremium" : "profile.accountMenu",
-                { email: menuEmail },
-              )}
+              aria-label={
+                showTier
+                  ? t("profile.accountMenuTier", {
+                      email: menuEmail,
+                      tier: t(`profile.tier.${planTier}`),
+                    })
+                  : t("profile.accountMenu", { email: menuEmail })
+              }
               data-testid={TRIGGER_TESTID}
               data-auth-state={state}
               data-premium={showPremium ? "true" : undefined}
+              data-tier={showTier ? planTier : undefined}
               data-cloud-status={
                 cloudProfile.is_signed_in ? "signed-in" : "signed-out"
               }
@@ -300,16 +306,17 @@ export function ProfileMenu() {
                     {displayName}
                   </div>
                 ) : null}
-                {/* A plain element for the same reason the identity rows above are. Premium owns an
-                 * unfilled entitlement treatment, never `good` or `caution`: it is a durable account
-                 * fact, not a state that went well or needs attention. The word remains the carrier,
-                 * so forced colors lose nothing when the trigger's decorative icon colour is flattened. */}
-                {isPremium ? (
+                {/* A plain element for the same reason the identity rows above are. The plan is a
+                 * durable account fact, never `good` or `caution`, and it only renders once the
+                 * entitlement is ESTABLISHED: an unreachable server must not read as "Free". The
+                 * word remains the carrier, so forced colors lose nothing when the colour ramp is
+                 * flattened. */}
+                {planTier !== null ? (
                   <div
                     className="mt-1.5 flex items-center"
-                    data-testid="profile-menu-premium"
+                    data-testid="profile-menu-tier"
                   >
-                    <Badge variant="premium">{t("profile.premiumBadge")}</Badge>
+                    <PlanTierBadge tier={planTier} />
                   </div>
                 ) : null}
               </>

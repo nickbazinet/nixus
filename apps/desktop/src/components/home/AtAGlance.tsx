@@ -180,8 +180,11 @@ const QUICK_ACTION_CLASS = cn(
   "[&_svg]:size-4 [&_svg]:shrink-0"
 );
 
-/** The upkeep the app exists to make quick — one click from the first screen. */
-export function QuickActions() {
+/**
+ * The upkeep the app exists to make quick — one click from the first screen. The assistant link is
+ * the one entry that needs AI, so a plan without it leaves it off rather than lead to a dead end.
+ */
+export function QuickActions({ includeChat = true }: { includeChat?: boolean }) {
   const { t } = useTranslation();
   return (
     <nav
@@ -195,14 +198,16 @@ export function QuickActions() {
           {t(labelKey)}
         </Link>
       ))}
-      <Link
-        to="/ai/$agentId"
-        params={{ agentId: "budget-helper" }}
-        className={QUICK_ACTION_CLASS}
-      >
-        <Bot className="icon-gradient" strokeWidth={1.75} aria-hidden="true" />
-        {t("home.quick.chat")}
-      </Link>
+      {includeChat && (
+        <Link
+          to="/ai/$agentId"
+          params={{ agentId: "budget-helper" }}
+          className={QUICK_ACTION_CLASS}
+        >
+          <Bot className="icon-gradient" strokeWidth={1.75} aria-hidden="true" />
+          {t("home.quick.chat")}
+        </Link>
+      )}
     </nav>
   );
 }

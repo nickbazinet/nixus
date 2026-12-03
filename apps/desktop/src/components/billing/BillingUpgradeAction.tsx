@@ -29,11 +29,13 @@ export function BillingUpgradeAction({
   planLookupKey = ADVANCE_PLAN_LOOKUP_KEY,
   testId = "billing-upgrade",
   className,
+  size = "sm",
 }: {
   readonly labelKey: string;
   readonly planLookupKey?: string;
   readonly testId?: string;
   readonly className?: string;
+  readonly size?: "sm" | "default" | "lg";
 }) {
   const { t } = useTranslation();
   const checkout = useOpenBillingCheckout();
@@ -50,7 +52,7 @@ export function BillingUpgradeAction({
     <div className={cn("flex flex-col items-start gap-1", className)}>
       <Button
         variant="default"
-        size="sm"
+        size={size}
         disabled={checkout.isPending}
         onClick={() => {
           if (checkout.isPending) return;

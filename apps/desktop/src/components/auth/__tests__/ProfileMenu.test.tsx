@@ -93,7 +93,15 @@ vi.mock("@nixus/shared", async (importOriginal) => {
   return {
     ...actual,
     cn: (...parts: unknown[]) => parts.filter(Boolean).join(" "),
-    Badge: passthrough("span"),
+    Badge: ({
+      children,
+      variant,
+      ...props
+    }: Record<string, unknown> & { children?: React.ReactNode }) => (
+      <span data-slot="badge" data-variant={String(variant)} {...props}>
+        {children}
+      </span>
+    ),
     DropdownMenu: passthrough("div"),
     DropdownMenuContent: passthrough("div"),
     DropdownMenuGroup: passthrough("div"),
@@ -102,13 +110,19 @@ vi.mock("@nixus/shared", async (importOriginal) => {
     DropdownMenuSeparator: passthrough("div"),
     DropdownMenuTrigger: ({
       children,
-      render: _render,
+      render,
       ...props
-    }: Record<string, unknown> & { children?: React.ReactNode }) => (
-      <button type="button" {...props}>
-        {children}
-      </button>
-    ),
+    }: Record<string, unknown> & { children?: React.ReactNode; render?: unknown }) => {
+      const triggerProps =
+        render !== undefined && typeof render === "object" && render !== null
+          ? ((render as { props?: Record<string, unknown> }).props ?? {})
+          : {};
+      return (
+        <button type="button" {...triggerProps} {...props}>
+          {children}
+        </button>
+      );
+    },
     Button: ({
       children,
       render: _render,
@@ -200,7 +214,7 @@ describe("ProfileMenu plan management", () => {
   /**
    * Seeds the shared caches this menu derives everything from.
    *
-   * `entitled` is the HOSTED-AI boolean, which still drives the gold icon and the Premium badge.
+   * `entitled` is the HOSTED-AI boolean, which still drives the gold avatar ring.
    * `capabilities` is the capability answer, which is what plan management is gated on — a
    * different question, and the reason both are settable independently here. Omitting
    * `capabilities` leaves the answer UNESTABLISHED, which is the state a flaky connection
@@ -368,8 +382,8 @@ describe("ProfileMenu plan management", () => {
     expect(at(MANAGE)).toBeNull();
   });
 
-  /* An opaque label may be carried and displayed; it may never be compared, and nothing in this
-   * menu reads it. Pinned so a future edit cannot start printing the raw code. */
+  /* The label is named from a closed lookup, never echoed: the raw opaque code is not text anywhere
+   * in the menu, only the localised plan name is. */
   it("renders the opaque tier code nowhere", async () => {
     seed({
       profile: cloudProfile(true),
@@ -383,6 +397,63 @@ describe("ProfileMenu plan management", () => {
 
     expect(at(MANAGE)).not.toBeNull();
     expect(container.textContent).not.toContain("classic");
+  });
+
+  /* The ladder: each tier is named, and each steps up in colour — neutral, then brand, then the
+   * Nixus gradient. "Premium" is not a word this menu says. */
+  it.each([
+    ["free", [] as BillingCapability[], "neutral", EN["profile.tier.free"]],
+    ["classic", CLASSIC, "brand", EN["profile.tier.classic"]],
+    ["advance", ADVANCE, "advance", EN["profile.tier.advance"]],
+  ])("names a %s account by its tier and colours it %s", async (tier, capabilities, variant, label) => {
+    seed({
+      profile: cloudProfile(true),
+      session: loggedIn,
+      entitled: tier === "advance",
+      capabilities,
+      tier,
+    });
+    mount();
+    await settle();
+
+    const badge = at("profile-menu-tier")?.querySelector("[data-slot='badge']");
+    expect(badge?.textContent).toBe(label);
+    expect(badge?.getAttribute("data-variant")).toBe(variant);
+    expect(badge?.getAttribute("data-tier")).toBe(tier);
+    expect(container.textContent?.toLowerCase()).not.toContain("premium");
+    expect(at("profile-menu-trigger")?.getAttribute("aria-label")).toBe(
+      `Account menu for user@example.com, ${label} plan`,
+    );
+  });
+
+  /* "We do not know" is not "Free": a server that could not be reached must not demote a paying
+   * customer on screen. */
+  it("names no tier while the entitlement is unestablished", async () => {
+    seed({ profile: cloudProfile(true), session: loggedIn, entitled: true });
+    mount();
+    await settle();
+
+    expect(at("profile-menu-tier")).toBeNull();
+    expect(at("profile-menu-trigger")?.getAttribute("aria-label")).toBe(
+      "Account menu for user@example.com",
+    );
+  });
+
+  /* A plan added in the dashboard ahead of a release carries a label this build cannot name. Saying
+   * nothing is correct; printing the raw code or guessing a tier is not. */
+  it("names no tier for a label it was not built to name", async () => {
+    seed({
+      profile: cloudProfile(true),
+      session: loggedIn,
+      capabilities: CLASSIC,
+      tier: "enterprise",
+    });
+    mount();
+    await settle();
+
+    expect(at("profile-menu-tier")).toBeNull();
+    expect(container.textContent).not.toContain("enterprise");
+    expect(at(MANAGE)).not.toBeNull();
   });
 
   it("opens the Portal with no argument at all, and gets no URL back", async () => {

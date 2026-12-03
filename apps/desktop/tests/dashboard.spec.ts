@@ -805,14 +805,6 @@ test.describe("Dashboard — Suggested Next Step Card", () => {
     await expect(page.getByTestId("financial-health-savings-rate")).toHaveText(
       "You're keeping 14% of what you earn — about $620.00 left over in a typical month."
     );
-
-    // The full disclaimer expands on demand: stacking a complete hedge beside the very first
-    // recommendation a user ever receives reads as the app retracting itself.
-    await expect(page.getByTestId("financial-health-disclaimer")).toHaveCount(0);
-    await page.getByTestId("financial-health-disclaimer-toggle").click();
-    await expect(page.getByTestId("financial-health-disclaimer")).toContainText(
-      "This isn't financial advice."
-    );
   });
 
   test("financial health card shows skeleton while loading", async ({

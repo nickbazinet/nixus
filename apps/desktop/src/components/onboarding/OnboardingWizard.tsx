@@ -23,7 +23,6 @@ const STEPS = [
 const LIMITS = [
   { titleKey: "onboarding.limitLocal", bodyKey: "onboarding.limitLocalBody" },
   { titleKey: "onboarding.limitNoBank", bodyKey: "onboarding.limitNoBankBody" },
-  { titleKey: "onboarding.limitReminders", bodyKey: "onboarding.limitRemindersBody" },
   { titleKey: "onboarding.limitEarly", bodyKey: "onboarding.limitEarlyBody" },
 ];
 

@@ -64,8 +64,21 @@ describe("toEntitlementView", () => {
         tier: "advance",
         status: "active",
         currentPeriodEnd: 1796083200,
+        interval: "month",
       },
     });
+  });
+
+  it("reads the subscribed interval, and an unknown one as null", () => {
+    const withInterval = (interval: unknown): EntitlementResponse =>
+      ({
+        ...PAID,
+        stripe_state: { ...PAID.stripe_state, interval },
+      }) as unknown as EntitlementResponse;
+
+    expect(toEntitlementView(withInterval("year")).stripeState?.interval).toBe("year");
+    expect(toEntitlementView(withInterval("week")).stripeState?.interval).toBeNull();
+    expect(toEntitlementView(withInterval(undefined)).stripeState?.interval).toBeNull();
   });
 
   it("never carries the signed statement or its expiry", () => {

@@ -13,7 +13,7 @@ import { SiteFooter } from "../components/SiteFooter";
 import { SiteHeader } from "../components/SiteHeader";
 import { copyFor } from "@/content/index";
 import { LANG_TAG, localeFromPath, type Locale } from "@/lib/locale";
-import { pageFromPath, pagePath } from "@/lib/routes";
+import { pagePath } from "@/lib/routes";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -51,7 +51,7 @@ function useCloudflareAnalytics(): void {
   }, []);
 }
 
-/** Home-only strip above the header, in that language's home page. */
+/** Strip above the header, shown on every page in the page's language. */
 function AnnouncementBar({ locale }: { locale: Locale }) {
   const copy = copyFor(locale).shell.announcement;
   return (
@@ -110,7 +110,7 @@ function RootDocument() {
         >
           {copyFor(locale).shell.skipToMain}
         </a>
-        {pageFromPath(pathname) === "home" ? <AnnouncementBar locale={locale} /> : null}
+        <AnnouncementBar locale={locale} />
         <SiteHeader locale={locale} pathname={pathname} />
         <main id="main-content" tabIndex={-1} className="outline-none">
           <Outlet />

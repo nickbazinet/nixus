@@ -536,7 +536,7 @@ export function HomePage() {
             onAsk={ask}
             onRetry={() => void access.refetch()}
           >
-            <QuickActions />
+            <QuickActions includeChat={accessState !== "not_premium"} />
           </AskHero>
 
           <div className="grid grid-cols-1 gap-grid-gap @4xl:grid-cols-2">

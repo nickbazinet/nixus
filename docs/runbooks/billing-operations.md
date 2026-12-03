@@ -826,9 +826,14 @@ fields — collapsing any two of them is what caused the defect:
 | Is money **flowing now**? | a granting `stripe_state.status` |
 
 `stripe_state` is `null` when no Stripe state has ever converged, which is
-deliberately distinct from "Stripe says free". It carries three members only —
-adding `capabilities` would create a second grant alongside `capabilities[]`,
-so a contract test pins the key set.
+deliberately distinct from "Stripe says free". It carries four members only
+(`tier`, `status`, `current_period_end`, `interval`) — adding `capabilities`
+would create a second grant alongside `capabilities[]`, so a contract test pins
+the key set. `interval` (`month` / `year`) is what lets the account page mark
+the exact catalog Price being paid as the current plan; it is `null` on a state
+recorded before the field existed and fills in on the account's next webhook
+(re-send a `customer.subscription.updated` event from the Stripe Dashboard to
+fill it in sooner).
 
 > **Residual risk, accepted rather than closed.** An admin-overridden record
 > whose webhook has never converged has `stripe_state === null`, falls back to

@@ -45,6 +45,7 @@ export async function handleAdminOverride(args: {
     status: "none" as const,
     current_period_end: null,
     monthly_request_limit: request.monthlyRequestLimit,
+    interval: null,
     malformed: false,
   };
 

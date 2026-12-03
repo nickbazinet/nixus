@@ -1,7 +1,6 @@
-import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Compass, Info, Lightbulb } from "lucide-react";
+import { Compass, Lightbulb } from "lucide-react";
 import {
   Button,
   Card,
@@ -79,7 +78,6 @@ export function FinancialHealthCard() {
   const { t, i18n } = useTranslation();
   const { hidden } = useValuesHidden();
   const { data, isPending } = useFinancialHealthSummary();
-  const [disclaimerOpen, setDisclaimerOpen] = useState(false);
 
   if (isPending) {
     return <FinancialHealthSkeleton />;
@@ -131,7 +129,7 @@ export function FinancialHealthCard() {
       }
     >
       <div className="flex flex-col gap-3">
-        {emergencyFund && (
+        {emergencyFund && waterfall?.action_line_key !== "contribute_registered" && (
           <div className="flex max-w-xl flex-col gap-2">
             <p data-testid="financial-health-months">
               {t("financialHealth.card.cushionSentence", {
@@ -176,37 +174,6 @@ export function FinancialHealthCard() {
             {t("financialHealth.empty.noIncome")}
           </Link>
         )}
-
-        <p className="text-caption text-ink-dim" data-testid="financial-health-trailing-note">
-          {t("financialHealth.card.trailingNote")}
-        </p>
-
-        {/* Calibrated weight: a full disclaimer beside the very first recommendation a user ever
-            receives stacks two hedges in one session and reads as the app retracting itself. */}
-        <div className="flex flex-col gap-1.5">
-          <button
-            type="button"
-            onClick={() => setDisclaimerOpen((open) => !open)}
-            aria-expanded={disclaimerOpen}
-            className={cn(
-              "inline-flex w-fit min-h-target-min items-center gap-1 text-caption text-ink-dim hover:text-ink",
-              focusRing,
-            )}
-            data-testid="financial-health-disclaimer-toggle"
-          >
-            <Info className="size-3.5 shrink-0" aria-hidden="true" />
-            {t("financialHealth.card.disclaimerCompact")}
-            <ChevronDown
-              className={cn("size-3 transition-transform", disclaimerOpen && "rotate-180")}
-              aria-hidden="true"
-            />
-          </button>
-          {disclaimerOpen && (
-            <p className="text-caption text-ink-dim" data-testid="financial-health-disclaimer">
-              {t("financialHealth.disclaimerFull")}
-            </p>
-          )}
-        </div>
       </div>
     </InsightCallout>
   );

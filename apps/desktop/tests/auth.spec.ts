@@ -632,7 +632,7 @@ test.describe("header profile entry point", () => {
       "profile-menu-sign-out",
       "profile-menu-cloud-action",
       "profile-menu-cloud-status",
-      "profile-menu-premium",
+      "profile-menu-tier",
     ]) {
       await expect(page.getByTestId(absent), absent).toHaveCount(0);
     }

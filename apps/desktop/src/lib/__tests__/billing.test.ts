@@ -15,6 +15,7 @@ import {
   holdsCapability,
   holdsPaidPlan,
   lacksCapability,
+  planTierOf,
   type BillingEntitlement,
 } from "@/lib/billing";
 import { parseAppError, isBillingError } from "@/lib/appError";
@@ -207,6 +208,32 @@ describe("the capability gates", () => {
       false
     );
   });
+});
+
+describe("planTierOf", () => {
+  const answer = (
+    tier: string | null,
+    established = true,
+  ): BillingEntitlement => ({ established, tier, capabilities: [] });
+
+  it.each(["free", "classic", "advance"] as const)("names the %s plan", (tier) => {
+    expect(planTierOf(answer(tier))).toBe(tier);
+  });
+
+  /* A label from an unreachable server was never verified, so it names nothing — and "no answer"
+   * must not be demoted to "free". */
+  it("names nothing for an answer that was never established", () => {
+    expect(planTierOf(answer("advance", false))).toBeNull();
+    expect(planTierOf(entitlementOrUnestablished(undefined))).toBeNull();
+  });
+
+  /* A plan added before a release carries a label this build cannot name; silence beats a guess. */
+  it.each([null, "", "enterprise", "Advance", "premium"])(
+    "names nothing for the label %j",
+    (tier) => {
+      expect(planTierOf(answer(tier))).toBeNull();
+    },
+  );
 });
 
 /* The D11 guard, in code rather than in a merge checklist.

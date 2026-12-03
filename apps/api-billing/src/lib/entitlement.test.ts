@@ -191,6 +191,7 @@ describe("deriveEntitlement", () => {
       status: "none",
       current_period_end: null,
       monthly_request_limit: null,
+      interval: null,
       malformed: false,
     });
   });
@@ -213,8 +214,30 @@ describe("deriveEntitlement", () => {
       status: "active",
       current_period_end: PERIOD_END,
       monthly_request_limit: 1000,
+      interval: "month",
       malformed: false,
     });
+  });
+
+  it.each([
+    ["month", "month"],
+    ["year", "year"],
+    ["week", null],
+    [null, null],
+  ])("reads the billing interval %s as %s", (priceInterval, expected) => {
+    expect(
+      deriveEntitlement({
+        requestId: REQUEST_ID,
+        subscriptions: [
+          stripeSubscription({
+            status: "active",
+            periodEnds: [PERIOD_END],
+            product: CLASSIC,
+            interval: priceInterval,
+          }),
+        ],
+      }).interval,
+    ).toBe(expected);
   });
 
   /* Each of AD-16's terminal states. The tier LABEL survives for display and
@@ -440,6 +463,7 @@ describe("the stored record and the wire projection", () => {
       stripe_status: "active",
       stripe_current_period_end: PERIOD_END,
       stripe_monthly_request_limit: null,
+      stripe_interval: "year",
     });
 
     expect(record.stripe_state).toEqual({
@@ -448,8 +472,19 @@ describe("the stored record and the wire projection", () => {
       status: "active",
       current_period_end: PERIOD_END,
       monthly_request_limit: null,
+      interval: "year",
       malformed: false,
     });
+  });
+
+  it("reads a Stripe state recorded before the interval existed as an unknown interval", () => {
+    const record = toEntitlementRecord({
+      stripe_tier: "classic",
+      stripe_status: "active",
+      stripe_current_period_end: PERIOD_END,
+    });
+
+    expect(record.stripe_state?.interval).toBeNull();
   });
 
   it("projects the wire response, with a null version only for a free answer", () => {
@@ -476,7 +511,7 @@ describe("the stored record and the wire projection", () => {
     });
   });
 
-  it("projects the recorded Stripe state as exactly three members", () => {
+  it("projects the recorded Stripe state as exactly four members", () => {
     const response = toEntitlementResponse({
       state: FREE_ENTITLEMENT,
       source: "admin",
@@ -489,6 +524,7 @@ describe("the stored record and the wire projection", () => {
         status: "active",
         current_period_end: PERIOD_END,
         monthly_request_limit: 25,
+        interval: "month",
         malformed: false,
       },
     });
@@ -499,6 +535,7 @@ describe("the stored record and the wire projection", () => {
       tier: "classic",
       status: "active",
       current_period_end: PERIOD_END,
+      interval: "month",
     });
   });
 
@@ -510,6 +547,7 @@ describe("the stored record and the wire projection", () => {
         status: "none",
         current_period_end: null,
         monthly_request_limit: 2000,
+        interval: null,
         malformed: false,
       },
       source: "admin",
@@ -522,6 +560,7 @@ describe("the stored record and the wire projection", () => {
         status: "active",
         current_period_end: PERIOD_END,
         monthly_request_limit: null,
+        interval: null,
         malformed: false,
       },
     });

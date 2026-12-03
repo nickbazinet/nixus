@@ -1102,7 +1102,10 @@ function ErrorScreen({
                 {t("import.notConfiguredBody")}
               </p>
               <div className="mt-5 flex flex-wrap items-center gap-3">
-                <Button render={<Link to="/settings" />} data-testid="open-settings-link">
+                <Button
+                  render={<Link to="/settings/ai-provider" search={{ section: "reading" }} />}
+                  data-testid="open-settings-link"
+                >
                   {t("import.setUpReading")}
                 </Button>
                 <Button

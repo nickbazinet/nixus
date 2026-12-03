@@ -858,19 +858,51 @@ test.describe("Home dashboard — pre-built sections", () => {
     await expect(input).toHaveAttribute("placeholder", "Ask Nixus about your money, your car, or to build a view…");
   });
 
-  test("a non-premium hero says why and the rest of Home stays live", async ({ page }) => {
+  test("a non-premium hero pitches the missing capability and the rest of Home stays live", async ({ page }) => {
     await setupHomeMock(page, { access: "not_premium", overview: true });
     await page.goto("/home");
-    await expect(page.getByTestId("home-ask-input")).toBeDisabled();
-    // Billing AD-12: the hint names the CAPABILITY the plan lacks and routes to an
+    // No prompt to type into: the panel is a pitch, not a disabled field.
+    await expect(page.getByTestId("home-ask-input")).toHaveCount(0);
+    // Billing AD-12: the pitch names the CAPABILITY the plan lacks and routes to an
     // upgrade. Asserting the absence of "premium" alongside the presence of the
     // capability is what keeps this from drifting back to telling a paying Classic
     // subscriber they need premium.
-    const hint = page.getByTestId("home-ask-hint");
-    await expect(hint).toContainText("Nixus Cloud AI");
-    await expect(hint).not.toContainText(/premium/i);
+    const pitch = page.getByTestId("home-upgrade-pitch");
+    await expect(pitch).toContainText("Nixus Cloud AI");
+    await expect(pitch).not.toContainText(/premium/i);
+    await expect(page.getByTestId("home-locked-upgrade")).toHaveText("Add Nixus Cloud AI to my plan");
+    await expect(page.getByTestId("home-upgrade-own-key")).toBeVisible();
+    // The assistant link needs AI, so it is not offered; the upkeep links remain.
+    await expect(page.getByTestId("home-quick-actions").getByRole("link")).toHaveCount(3);
     await expect(page.getByTestId("home-attention-item")).toHaveCount(4);
     await expect(page.getByTestId("home-recommended-title")).not.toHaveText("Build your first AI widget");
+  });
+
+  test("dismissing the upgrade pitch hides it for good, keeping the upkeep links", async ({ page }) => {
+    await setupHomeMock(page, { access: "not_premium", overview: true });
+    await page.goto("/home");
+    await page.getByTestId("home-upgrade-dismiss").click();
+
+    await expect(page.getByTestId("home-upgrade-pitch")).toHaveCount(0);
+    await expect(page.getByTestId("home-upgrade-dismissed")).toBeVisible();
+    await expect(page.getByTestId("home-quick-actions").getByRole("link")).toHaveCount(3);
+
+    await page.reload();
+    await expect(page.getByTestId("home-attention-item")).toHaveCount(4);
+    await expect(page.getByTestId("home-upgrade-pitch")).toHaveCount(0);
+    await expect(page.getByTestId("home-upgrade-dismissed")).toBeVisible();
+  });
+
+  test("a plan that now includes the AI clears the dismissal and shows the prompt", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("home.aiUpgrade.dismissed", "true"));
+    await setupHomeMock(page, { access: "available" });
+    await page.goto("/home");
+
+    await expect(page.getByTestId("home-ask-input")).toBeEnabled();
+    await expect(page.getByTestId("home-upgrade-pitch")).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem("home.aiUpgrade.dismissed")))
+      .toBeNull();
   });
 
   test("quick actions go straight to the upkeep screens", async ({ page }) => {

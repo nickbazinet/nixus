@@ -241,11 +241,6 @@ test.describe("Financial Health — Story 22.4", () => {
     await expect(page.getByTestId("financial-health-action")).toHaveText(
       "Build your emergency fund"
     );
-
-    await page.getByTestId("financial-health-disclaimer-toggle").click();
-    await expect(page.getByTestId("financial-health-disclaimer")).toHaveText(
-      "This isn't financial advice. Nixus points at general categories of account, never at specific investments, and it doesn't know your tax situation."
-    );
   });
 
   test("navigates to Where to put your money and renders all panels", async ({

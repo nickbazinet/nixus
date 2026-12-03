@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { ArrowLeftRight } from "lucide-react";
+import { ArrowLeftRight, Info } from "lucide-react";
 import {
   Badge,
   Card,
@@ -10,6 +10,10 @@ import {
   Meter,
   Money,
   Skeleton,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
   focusRing,
 } from "@nixus/shared";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
@@ -131,7 +135,29 @@ export function CashFlowSummaryCard({
 
         <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-t border-line pt-4">
           <div className="flex flex-col gap-1.5">
-            <span className="text-label text-ink-dim">{t("dashboard.v2.netThisMonth")}</span>
+            {/* A spreadsheet user's most practised habit is reading a running balance, so an
+                unqualified net figure gets read as one: the caveat rides on the label. */}
+            <TooltipProvider delay={0}>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      tabIndex={0}
+                      role="note"
+                      aria-label={`${t("dashboard.v2.netThisMonth")}. ${t("dashboard.cashFlowNetCaption")}`}
+                      className={cn("inline-flex w-fit items-center gap-1 rounded-md", focusRing)}
+                      data-testid="cash-flow-net-caveat"
+                    />
+                  }
+                >
+                  <span className="text-label text-ink-dim" aria-hidden="true">
+                    {t("dashboard.v2.netThisMonth")}
+                  </span>
+                  <Info className="size-3.5 text-ink-dim" aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipContent>{t("dashboard.cashFlowNetCaption")}</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
             {/* The colour on a shortfall is never the only signal. */}
             <Badge variant={isShortfall ? "over" : "good"}>
               {isShortfall ? t("dashboard.cashFlowShortfall") : t("dashboard.cashFlowLeftOver")}
@@ -145,12 +171,6 @@ export function CashFlowSummaryCard({
             {...maskProps}
           />
         </div>
-
-        {/* A spreadsheet user's most practised habit is reading a running balance, so an
-            unqualified net figure gets read as one. */}
-        <p className="text-caption text-ink-dim" data-testid="cash-flow-net-caveat">
-          {t("dashboard.cashFlowNetCaption")}
-        </p>
 
         <Link
           to="/spending/income"

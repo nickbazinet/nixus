@@ -41,7 +41,7 @@ The approved core message is:
 >
 > In return, we’re looking for honest feedback—not just praise.
 
-The primary CTA is **Join the Founding Users Program**. Supporting language should remain personal and direct, consistent with a founder-led pre-alpha product rather than a broad marketing campaign.
+The primary CTA is **Join the Founding Users Program**. Supporting language should remain personal and direct, consistent with a founder-led beta product rather than a broad marketing campaign.
 
 French copy must communicate the same meaning naturally rather than translating mechanically. “Founding User” terminology may remain recognizably tied to the named program while the surrounding copy is idiomatic French.
 

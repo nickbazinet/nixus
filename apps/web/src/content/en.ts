@@ -10,7 +10,7 @@ export const EN: SiteCopy = {
   shell: {
     skipToMain: "Skip to main content",
     announcement: {
-      text: "Alpha: Founding Users get early access and a discounted price, forever.",
+      text: "Beta: Founding Users get early access and a discounted price, forever.",
       cta: "See the program",
     },
     header: {
@@ -539,7 +539,7 @@ export const EN: SiteCopy = {
     founding: {
       kicker: "Founding Users",
       heading: "Early access, at a discounted price, forever.",
-      body: "Join the alpha early, share what works and what does not, and keep a lower price for good.",
+      body: "Join the beta early, share what works and what does not, and keep a lower price for good.",
       cta: "See the program",
     },
     faqHeading: "Pricing questions",
@@ -590,7 +590,7 @@ export const EN: SiteCopy = {
           "Yes. Your records live on your computer, so cancelling only turns off the cloud features tied to your plan. It never deletes what is on your machine.",
       },
       {
-        question: "What happens if the alpha stops being updated?",
+        question: "What happens if the beta stops being updated?",
         answer:
           "Your data is a file on your own computer and the code is open source, so the app keeps working with what you have, and anyone can read or build the code.",
       },
@@ -646,7 +646,7 @@ export const EN: SiteCopy = {
       paragraphs: [
         "I have built my own budget for years. Every time I talked money with the people around me, I found the same thing: we had all built it ourselves, one spreadsheet at a time.",
         "Getting financially responsible changed my life for the better. I want everyone around me to have that, without reinventing the wheel. So I am bringing automation and best practices to everybody.",
-        "I wanted a tool that tells you what to do next, not just what happened, without handing a company your bank password. Nixus is in alpha, it is open source, and I will tell you plainly what it cannot do yet. If you try it, you get a direct line to me.",
+        "I wanted a tool that tells you what to do next, not just what happened, without handing a company your bank password. Nixus is in beta, it is open source, and I will tell you plainly what it cannot do yet. If you try it, you get a direct line to me.",
       ],
     },
     promises: {
