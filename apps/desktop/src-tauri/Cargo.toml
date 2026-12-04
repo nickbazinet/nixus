@@ -37,8 +37,8 @@ tauri-plugin-process = "2"
 tauri-plugin-deep-link = "2"
 tempfile = "3"
 base64 = "0.22"
-aws-config = "1.9.0"
-aws-sdk-bedrockruntime = "1.127.0"
+aws-config = "1.13.4"
+aws-sdk-bedrockruntime = "1.158.0"
 # Pinned exactly: the sync object-store adapter reads HTTP status codes and error
 # codes off SdkError to distinguish 200/304/404/409/412/403, which is a contract
 # with this SDK's error surface rather than a public API a caret range protects.
@@ -48,7 +48,7 @@ aws-sdk-s3 = "=1.152.0"
 # faults on this revision's typed error variants (AD-7), not on a public API a caret
 # range would protect.
 aws-sdk-cognitoidentity = "=1.116.0"
-tokio = { version = "1.50.0", features = ["full"] }
+tokio = { version = "1.54.1", features = ["full"] }
 regex = "1"
 keyring = "4"
 keyring-core = "1"
@@ -75,7 +75,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # Snapshot and (Milestone 2) segment payload compression. The compression LEVEL is frozen in
 # `sync/snapshot.rs` and pinned by a test, because the object format version is what a reader uses
 # to decide it can read the bytes at all (AD-8).
-zstd = "0.14.2"
+zstd = "0.14.5"
 # The hybrid logical clock (AD-4). A caret range on purpose, unlike the AWS SDKs: what
 # `sync/clock.rs` depends on is `NTP64`/`Timestamp`/`ID` and the HLC update algorithm, which
 # are this crate's public API, not an error surface. Default features are kept: `std` is
@@ -89,7 +89,7 @@ uhlc = "0.9.0"
 # random identity of a surrogate row, `v5` derives the deterministic identity of a natural-key or
 # template-generated row, which is what makes two computers creating "the same" row land on one row
 # rather than two. Pinned to the Stack table's version.
-uuid = { version = "1.28.0", features = ["v4", "v5"] }
+uuid = { version = "1.29.3", features = ["v4", "v5"] }
 
 [dev-dependencies]
 # The S3 adapter's error mapping is unit-tested with no network at all: these stub the
@@ -105,7 +105,7 @@ aws-sdk-cognitoidentity = { version = "=1.116.0", features = ["test-util"] }
 aws-smithy-runtime-api = "1"
 # `#[tokio::test(start_paused = true)]`, which is what lets the throttled-transfer test assert an
 # exact duration instead of sleeping for real.
-tokio = { version = "1.50.0", features = ["full", "test-util"] }
+tokio = { version = "1.54.1", features = ["full", "test-util"] }
 # The seed stream and case-count plumbing of the N-replica convergence simulator (AD-19).
 # `sync/sim` derives a whole scenario from one `u64`, so proptest supplies the seeds and the
 # configuration and nothing else; `failure_persistence` is turned off there because a
