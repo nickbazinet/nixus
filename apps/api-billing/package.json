@@ -16,12 +16,12 @@
     "sam:build": "sam build"
   },
   "dependencies": {
-    "@aws-sdk/client-cloudformation": "3.1118.0",
-    "@aws-sdk/client-cloudwatch": "3.1118.0",
-    "@aws-sdk/client-dynamodb": "^3.1118.0",
-    "@aws-sdk/client-kms": "3.1118.0",
-    "@aws-sdk/client-ssm": "3.1118.0",
-    "@aws-sdk/lib-dynamodb": "^3.1118.0",
+    "@aws-sdk/client-cloudformation": "3.1184.0",
+    "@aws-sdk/client-cloudwatch": "3.1184.0",
+    "@aws-sdk/client-dynamodb": "^3.1184.0",
+    "@aws-sdk/client-kms": "3.1184.0",
+    "@aws-sdk/client-ssm": "3.1184.0",
+    "@aws-sdk/lib-dynamodb": "^3.1184.0",
     "@nixus/shared": "workspace:*",
     "stripe": "^23.1.0"
   },

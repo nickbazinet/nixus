@@ -16,9 +16,9 @@
     "sam:build": "sam build"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.1118.0",
-    "@aws-sdk/client-dynamodb": "^3.1118.0",
-    "@aws-sdk/lib-dynamodb": "^3.1118.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1184.0",
+    "@aws-sdk/client-dynamodb": "^3.1184.0",
+    "@aws-sdk/lib-dynamodb": "^3.1184.0",
     "@nixus/shared": "workspace:*"
   },
   "devDependencies": {

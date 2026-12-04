@@ -19,9 +19,9 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1118.0",
-    "@aws-sdk/client-ssm": "^3.1118.0",
-    "@aws-sdk/lib-dynamodb": "^3.1118.0",
+    "@aws-sdk/client-dynamodb": "^3.1184.0",
+    "@aws-sdk/client-ssm": "^3.1184.0",
+    "@aws-sdk/lib-dynamodb": "^3.1184.0",
     "@fontsource-variable/nunito": "^5.3.0",
     "@fontsource/poppins": "^5.3.0",
     "@nixus/shared": "workspace:*",
