@@ -9,90 +9,45 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as ProfileRouteImport } from './routes/profile'
-import { Route as PickerRouteImport } from './routes/picker'
-import { Route as OnboardingRouteImport } from './routes/onboarding'
-import { Route as MaintenanceRouteImport } from './routes/maintenance'
-import { Route as InsightsRouteImport } from './routes/insights'
-import { Route as ImportRouteImport } from './routes/import'
-import { Route as HomeRouteImport } from './routes/home'
-import { Route as ChatRouteImport } from './routes/chat'
-import { Route as CarRouteImport } from './routes/car'
-import { Route as AiRouteImport } from './routes/ai'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as WealthIndexRouteImport } from './routes/wealth.index'
-import { Route as SpendingIndexRouteImport } from './routes/spending.index'
-import { Route as SettingsIndexRouteImport } from './routes/settings.index'
-import { Route as InsightsIndexRouteImport } from './routes/insights.index'
-import { Route as CarIndexRouteImport } from './routes/car.index'
+import { Route as AiRouteImport } from './routes/ai'
+import { Route as CarRouteImport } from './routes/car'
+import { Route as ChatRouteImport } from './routes/chat'
+import { Route as HomeRouteImport } from './routes/home'
+import { Route as ImportRouteImport } from './routes/import'
+import { Route as InsightsRouteImport } from './routes/insights'
+import { Route as MaintenanceRouteImport } from './routes/maintenance'
+import { Route as OnboardingRouteImport } from './routes/onboarding'
+import { Route as PickerRouteImport } from './routes/picker'
+import { Route as ProfileRouteImport } from './routes/profile'
+import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as AiIndexRouteImport } from './routes/ai.index'
-import { Route as WealthWhereToPutYourMoneyRouteImport } from './routes/wealth.where-to-put-your-money'
-import { Route as WealthProjectsRouteImport } from './routes/wealth.projects'
-import { Route as WealthNetWorthRouteImport } from './routes/wealth.net-worth'
-import { Route as WealthAssetsRouteImport } from './routes/wealth.assets'
-import { Route as WealthAccountsRouteImport } from './routes/wealth.accounts'
-import { Route as SpendingTransactionsRouteImport } from './routes/spending.transactions'
-import { Route as SpendingRecurringRouteImport } from './routes/spending.recurring'
-import { Route as SpendingIncomeRouteImport } from './routes/spending.income'
-import { Route as SpendingBudgetRouteImport } from './routes/spending.budget'
-import { Route as SettingsHouseholdRouteImport } from './routes/settings.household'
-import { Route as SettingsAiProviderRouteImport } from './routes/settings.ai-provider'
-import { Route as InsightsYearSummaryRouteImport } from './routes/insights.year-summary'
-import { Route as InsightsTrendsRouteImport } from './routes/insights.trends'
-import { Route as InsightsRetirementRouteImport } from './routes/insights.retirement'
-import { Route as InsightsProjectionRouteImport } from './routes/insights.projection'
-import { Route as CarGarageRouteImport } from './routes/car.garage'
 import { Route as AiAgentIdRouteImport } from './routes/ai.$agentId'
+import { Route as CarIndexRouteImport } from './routes/car.index'
+import { Route as CarGarageRouteImport } from './routes/car.garage'
+import { Route as InsightsIndexRouteImport } from './routes/insights.index'
+import { Route as InsightsProjectionRouteImport } from './routes/insights.projection'
+import { Route as InsightsRetirementRouteImport } from './routes/insights.retirement'
+import { Route as InsightsTrendsRouteImport } from './routes/insights.trends'
+import { Route as InsightsYearSummaryRouteImport } from './routes/insights.year-summary'
+import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsAiProviderRouteImport } from './routes/settings.ai-provider'
+import { Route as SettingsHouseholdRouteImport } from './routes/settings.household'
+import { Route as SpendingIndexRouteImport } from './routes/spending.index'
+import { Route as SpendingBudgetRouteImport } from './routes/spending.budget'
+import { Route as SpendingIncomeRouteImport } from './routes/spending.income'
+import { Route as SpendingRecurringRouteImport } from './routes/spending.recurring'
+import { Route as SpendingTransactionsRouteImport } from './routes/spending.transactions'
+import { Route as WealthIndexRouteImport } from './routes/wealth.index'
+import { Route as WealthAccountsRouteImport } from './routes/wealth.accounts'
+import { Route as WealthAssetsRouteImport } from './routes/wealth.assets'
+import { Route as WealthNetWorthRouteImport } from './routes/wealth.net-worth'
+import { Route as WealthProjectsRouteImport } from './routes/wealth.projects'
+import { Route as WealthWhereToPutYourMoneyRouteImport } from './routes/wealth.where-to-put-your-money'
 
-const SettingsRoute = SettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ProfileRoute = ProfileRouteImport.update({
-  id: '/profile',
-  path: '/profile',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PickerRoute = PickerRouteImport.update({
-  id: '/picker',
-  path: '/picker',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const OnboardingRoute = OnboardingRouteImport.update({
-  id: '/onboarding',
-  path: '/onboarding',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const MaintenanceRoute = MaintenanceRouteImport.update({
-  id: '/maintenance',
-  path: '/maintenance',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InsightsRoute = InsightsRouteImport.update({
-  id: '/insights',
-  path: '/insights',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ImportRoute = ImportRouteImport.update({
-  id: '/import',
-  path: '/import',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const HomeRoute = HomeRouteImport.update({
-  id: '/home',
-  path: '/home',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ChatRoute = ChatRouteImport.update({
-  id: '/chat',
-  path: '/chat',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CarRoute = CarRouteImport.update({
-  id: '/car',
-  path: '/car',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AiRoute = AiRouteImport.update({
@@ -100,110 +55,79 @@ const AiRoute = AiRouteImport.update({
   path: '/ai',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const CarRoute = CarRouteImport.update({
+  id: '/car',
+  path: '/car',
   getParentRoute: () => rootRouteImport,
 } as any)
-const WealthIndexRoute = WealthIndexRouteImport.update({
-  id: '/wealth/',
-  path: '/wealth/',
+const ChatRoute = ChatRouteImport.update({
+  id: '/chat',
+  path: '/chat',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SpendingIndexRoute = SpendingIndexRouteImport.update({
-  id: '/spending/',
-  path: '/spending/',
+const HomeRoute = HomeRouteImport.update({
+  id: '/home',
+  path: '/home',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SettingsIndexRoute = SettingsIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => SettingsRoute,
+const ImportRoute = ImportRouteImport.update({
+  id: '/import',
+  path: '/import',
+  getParentRoute: () => rootRouteImport,
 } as any)
-const InsightsIndexRoute = InsightsIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => InsightsRoute,
+const InsightsRoute = InsightsRouteImport.update({
+  id: '/insights',
+  path: '/insights',
+  getParentRoute: () => rootRouteImport,
 } as any)
-const CarIndexRoute = CarIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => CarRoute,
+const MaintenanceRoute = MaintenanceRouteImport.update({
+  id: '/maintenance',
+  path: '/maintenance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OnboardingRoute = OnboardingRouteImport.update({
+  id: '/onboarding',
+  path: '/onboarding',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PickerRoute = PickerRouteImport.update({
+  id: '/picker',
+  path: '/picker',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProfileRoute = ProfileRouteImport.update({
+  id: '/profile',
+  path: '/profile',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const AiIndexRoute = AiIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => AiRoute,
 } as any)
-const WealthWhereToPutYourMoneyRoute =
-  WealthWhereToPutYourMoneyRouteImport.update({
-    id: '/wealth/where-to-put-your-money',
-    path: '/wealth/where-to-put-your-money',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const WealthProjectsRoute = WealthProjectsRouteImport.update({
-  id: '/wealth/projects',
-  path: '/wealth/projects',
-  getParentRoute: () => rootRouteImport,
+const AiAgentIdRoute = AiAgentIdRouteImport.update({
+  id: '/$agentId',
+  path: '/$agentId',
+  getParentRoute: () => AiRoute,
 } as any)
-const WealthNetWorthRoute = WealthNetWorthRouteImport.update({
-  id: '/wealth/net-worth',
-  path: '/wealth/net-worth',
-  getParentRoute: () => rootRouteImport,
+const CarIndexRoute = CarIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => CarRoute,
 } as any)
-const WealthAssetsRoute = WealthAssetsRouteImport.update({
-  id: '/wealth/assets',
-  path: '/wealth/assets',
-  getParentRoute: () => rootRouteImport,
+const CarGarageRoute = CarGarageRouteImport.update({
+  id: '/garage',
+  path: '/garage',
+  getParentRoute: () => CarRoute,
 } as any)
-const WealthAccountsRoute = WealthAccountsRouteImport.update({
-  id: '/wealth/accounts',
-  path: '/wealth/accounts',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SpendingTransactionsRoute = SpendingTransactionsRouteImport.update({
-  id: '/spending/transactions',
-  path: '/spending/transactions',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SpendingRecurringRoute = SpendingRecurringRouteImport.update({
-  id: '/spending/recurring',
-  path: '/spending/recurring',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SpendingIncomeRoute = SpendingIncomeRouteImport.update({
-  id: '/spending/income',
-  path: '/spending/income',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SpendingBudgetRoute = SpendingBudgetRouteImport.update({
-  id: '/spending/budget',
-  path: '/spending/budget',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SettingsHouseholdRoute = SettingsHouseholdRouteImport.update({
-  id: '/household',
-  path: '/household',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsAiProviderRoute = SettingsAiProviderRouteImport.update({
-  id: '/ai-provider',
-  path: '/ai-provider',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const InsightsYearSummaryRoute = InsightsYearSummaryRouteImport.update({
-  id: '/year-summary',
-  path: '/year-summary',
-  getParentRoute: () => InsightsRoute,
-} as any)
-const InsightsTrendsRoute = InsightsTrendsRouteImport.update({
-  id: '/trends',
-  path: '/trends',
-  getParentRoute: () => InsightsRoute,
-} as any)
-const InsightsRetirementRoute = InsightsRetirementRouteImport.update({
-  id: '/retirement',
-  path: '/retirement',
+const InsightsIndexRoute = InsightsIndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => InsightsRoute,
 } as any)
 const InsightsProjectionRoute = InsightsProjectionRouteImport.update({
@@ -211,16 +135,92 @@ const InsightsProjectionRoute = InsightsProjectionRouteImport.update({
   path: '/projection',
   getParentRoute: () => InsightsRoute,
 } as any)
-const CarGarageRoute = CarGarageRouteImport.update({
-  id: '/garage',
-  path: '/garage',
-  getParentRoute: () => CarRoute,
+const InsightsRetirementRoute = InsightsRetirementRouteImport.update({
+  id: '/retirement',
+  path: '/retirement',
+  getParentRoute: () => InsightsRoute,
 } as any)
-const AiAgentIdRoute = AiAgentIdRouteImport.update({
-  id: '/$agentId',
-  path: '/$agentId',
-  getParentRoute: () => AiRoute,
+const InsightsTrendsRoute = InsightsTrendsRouteImport.update({
+  id: '/trends',
+  path: '/trends',
+  getParentRoute: () => InsightsRoute,
 } as any)
+const InsightsYearSummaryRoute = InsightsYearSummaryRouteImport.update({
+  id: '/year-summary',
+  path: '/year-summary',
+  getParentRoute: () => InsightsRoute,
+} as any)
+const SettingsIndexRoute = SettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsAiProviderRoute = SettingsAiProviderRouteImport.update({
+  id: '/ai-provider',
+  path: '/ai-provider',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsHouseholdRoute = SettingsHouseholdRouteImport.update({
+  id: '/household',
+  path: '/household',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SpendingIndexRoute = SpendingIndexRouteImport.update({
+  id: '/spending/',
+  path: '/spending/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SpendingBudgetRoute = SpendingBudgetRouteImport.update({
+  id: '/spending/budget',
+  path: '/spending/budget',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SpendingIncomeRoute = SpendingIncomeRouteImport.update({
+  id: '/spending/income',
+  path: '/spending/income',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SpendingRecurringRoute = SpendingRecurringRouteImport.update({
+  id: '/spending/recurring',
+  path: '/spending/recurring',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SpendingTransactionsRoute = SpendingTransactionsRouteImport.update({
+  id: '/spending/transactions',
+  path: '/spending/transactions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WealthIndexRoute = WealthIndexRouteImport.update({
+  id: '/wealth/',
+  path: '/wealth/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WealthAccountsRoute = WealthAccountsRouteImport.update({
+  id: '/wealth/accounts',
+  path: '/wealth/accounts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WealthAssetsRoute = WealthAssetsRouteImport.update({
+  id: '/wealth/assets',
+  path: '/wealth/assets',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WealthNetWorthRoute = WealthNetWorthRouteImport.update({
+  id: '/wealth/net-worth',
+  path: '/wealth/net-worth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WealthProjectsRoute = WealthProjectsRouteImport.update({
+  id: '/wealth/projects',
+  path: '/wealth/projects',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WealthWhereToPutYourMoneyRoute =
+  WealthWhereToPutYourMoneyRouteImport.update({
+    id: '/wealth/where-to-put-your-money',
+    path: '/wealth/where-to-put-your-money',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -468,74 +468,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/settings': {
-      id: '/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/profile': {
-      id: '/profile'
-      path: '/profile'
-      fullPath: '/profile'
-      preLoaderRoute: typeof ProfileRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/picker': {
-      id: '/picker'
-      path: '/picker'
-      fullPath: '/picker'
-      preLoaderRoute: typeof PickerRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/onboarding': {
-      id: '/onboarding'
-      path: '/onboarding'
-      fullPath: '/onboarding'
-      preLoaderRoute: typeof OnboardingRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/maintenance': {
-      id: '/maintenance'
-      path: '/maintenance'
-      fullPath: '/maintenance'
-      preLoaderRoute: typeof MaintenanceRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/insights': {
-      id: '/insights'
-      path: '/insights'
-      fullPath: '/insights'
-      preLoaderRoute: typeof InsightsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/import': {
-      id: '/import'
-      path: '/import'
-      fullPath: '/import'
-      preLoaderRoute: typeof ImportRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/home': {
-      id: '/home'
-      path: '/home'
-      fullPath: '/home'
-      preLoaderRoute: typeof HomeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/chat': {
-      id: '/chat'
-      path: '/chat'
-      fullPath: '/chat'
-      preLoaderRoute: typeof ChatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/car': {
-      id: '/car'
-      path: '/car'
-      fullPath: '/car'
-      preLoaderRoute: typeof CarRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ai': {
@@ -545,47 +482,75 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AiRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/car': {
+      id: '/car'
+      path: '/car'
+      fullPath: '/car'
+      preLoaderRoute: typeof CarRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/wealth/': {
-      id: '/wealth/'
-      path: '/wealth'
-      fullPath: '/wealth/'
-      preLoaderRoute: typeof WealthIndexRouteImport
+    '/chat': {
+      id: '/chat'
+      path: '/chat'
+      fullPath: '/chat'
+      preLoaderRoute: typeof ChatRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/spending/': {
-      id: '/spending/'
-      path: '/spending'
-      fullPath: '/spending/'
-      preLoaderRoute: typeof SpendingIndexRouteImport
+    '/home': {
+      id: '/home'
+      path: '/home'
+      fullPath: '/home'
+      preLoaderRoute: typeof HomeRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/settings/': {
-      id: '/settings/'
-      path: '/'
-      fullPath: '/settings/'
-      preLoaderRoute: typeof SettingsIndexRouteImport
-      parentRoute: typeof SettingsRoute
+    '/import': {
+      id: '/import'
+      path: '/import'
+      fullPath: '/import'
+      preLoaderRoute: typeof ImportRouteImport
+      parentRoute: typeof rootRouteImport
     }
-    '/insights/': {
-      id: '/insights/'
-      path: '/'
-      fullPath: '/insights/'
-      preLoaderRoute: typeof InsightsIndexRouteImport
-      parentRoute: typeof InsightsRoute
+    '/insights': {
+      id: '/insights'
+      path: '/insights'
+      fullPath: '/insights'
+      preLoaderRoute: typeof InsightsRouteImport
+      parentRoute: typeof rootRouteImport
     }
-    '/car/': {
-      id: '/car/'
-      path: '/'
-      fullPath: '/car/'
-      preLoaderRoute: typeof CarIndexRouteImport
-      parentRoute: typeof CarRoute
+    '/maintenance': {
+      id: '/maintenance'
+      path: '/maintenance'
+      fullPath: '/maintenance'
+      preLoaderRoute: typeof MaintenanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/onboarding': {
+      id: '/onboarding'
+      path: '/onboarding'
+      fullPath: '/onboarding'
+      preLoaderRoute: typeof OnboardingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/picker': {
+      id: '/picker'
+      path: '/picker'
+      fullPath: '/picker'
+      preLoaderRoute: typeof PickerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/profile': {
+      id: '/profile'
+      path: '/profile'
+      fullPath: '/profile'
+      preLoaderRoute: typeof ProfileRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/ai/': {
       id: '/ai/'
@@ -594,102 +559,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AiIndexRouteImport
       parentRoute: typeof AiRoute
     }
-    '/wealth/where-to-put-your-money': {
-      id: '/wealth/where-to-put-your-money'
-      path: '/wealth/where-to-put-your-money'
-      fullPath: '/wealth/where-to-put-your-money'
-      preLoaderRoute: typeof WealthWhereToPutYourMoneyRouteImport
-      parentRoute: typeof rootRouteImport
+    '/ai/$agentId': {
+      id: '/ai/$agentId'
+      path: '/$agentId'
+      fullPath: '/ai/$agentId'
+      preLoaderRoute: typeof AiAgentIdRouteImport
+      parentRoute: typeof AiRoute
     }
-    '/wealth/projects': {
-      id: '/wealth/projects'
-      path: '/wealth/projects'
-      fullPath: '/wealth/projects'
-      preLoaderRoute: typeof WealthProjectsRouteImport
-      parentRoute: typeof rootRouteImport
+    '/car/': {
+      id: '/car/'
+      path: '/'
+      fullPath: '/car/'
+      preLoaderRoute: typeof CarIndexRouteImport
+      parentRoute: typeof CarRoute
     }
-    '/wealth/net-worth': {
-      id: '/wealth/net-worth'
-      path: '/wealth/net-worth'
-      fullPath: '/wealth/net-worth'
-      preLoaderRoute: typeof WealthNetWorthRouteImport
-      parentRoute: typeof rootRouteImport
+    '/car/garage': {
+      id: '/car/garage'
+      path: '/garage'
+      fullPath: '/car/garage'
+      preLoaderRoute: typeof CarGarageRouteImport
+      parentRoute: typeof CarRoute
     }
-    '/wealth/assets': {
-      id: '/wealth/assets'
-      path: '/wealth/assets'
-      fullPath: '/wealth/assets'
-      preLoaderRoute: typeof WealthAssetsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/wealth/accounts': {
-      id: '/wealth/accounts'
-      path: '/wealth/accounts'
-      fullPath: '/wealth/accounts'
-      preLoaderRoute: typeof WealthAccountsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/spending/transactions': {
-      id: '/spending/transactions'
-      path: '/spending/transactions'
-      fullPath: '/spending/transactions'
-      preLoaderRoute: typeof SpendingTransactionsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/spending/recurring': {
-      id: '/spending/recurring'
-      path: '/spending/recurring'
-      fullPath: '/spending/recurring'
-      preLoaderRoute: typeof SpendingRecurringRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/spending/income': {
-      id: '/spending/income'
-      path: '/spending/income'
-      fullPath: '/spending/income'
-      preLoaderRoute: typeof SpendingIncomeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/spending/budget': {
-      id: '/spending/budget'
-      path: '/spending/budget'
-      fullPath: '/spending/budget'
-      preLoaderRoute: typeof SpendingBudgetRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/settings/household': {
-      id: '/settings/household'
-      path: '/household'
-      fullPath: '/settings/household'
-      preLoaderRoute: typeof SettingsHouseholdRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/ai-provider': {
-      id: '/settings/ai-provider'
-      path: '/ai-provider'
-      fullPath: '/settings/ai-provider'
-      preLoaderRoute: typeof SettingsAiProviderRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/insights/year-summary': {
-      id: '/insights/year-summary'
-      path: '/year-summary'
-      fullPath: '/insights/year-summary'
-      preLoaderRoute: typeof InsightsYearSummaryRouteImport
-      parentRoute: typeof InsightsRoute
-    }
-    '/insights/trends': {
-      id: '/insights/trends'
-      path: '/trends'
-      fullPath: '/insights/trends'
-      preLoaderRoute: typeof InsightsTrendsRouteImport
-      parentRoute: typeof InsightsRoute
-    }
-    '/insights/retirement': {
-      id: '/insights/retirement'
-      path: '/retirement'
-      fullPath: '/insights/retirement'
-      preLoaderRoute: typeof InsightsRetirementRouteImport
+    '/insights/': {
+      id: '/insights/'
+      path: '/'
+      fullPath: '/insights/'
+      preLoaderRoute: typeof InsightsIndexRouteImport
       parentRoute: typeof InsightsRoute
     }
     '/insights/projection': {
@@ -699,19 +594,124 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InsightsProjectionRouteImport
       parentRoute: typeof InsightsRoute
     }
-    '/car/garage': {
-      id: '/car/garage'
-      path: '/garage'
-      fullPath: '/car/garage'
-      preLoaderRoute: typeof CarGarageRouteImport
-      parentRoute: typeof CarRoute
+    '/insights/retirement': {
+      id: '/insights/retirement'
+      path: '/retirement'
+      fullPath: '/insights/retirement'
+      preLoaderRoute: typeof InsightsRetirementRouteImport
+      parentRoute: typeof InsightsRoute
     }
-    '/ai/$agentId': {
-      id: '/ai/$agentId'
-      path: '/$agentId'
-      fullPath: '/ai/$agentId'
-      preLoaderRoute: typeof AiAgentIdRouteImport
-      parentRoute: typeof AiRoute
+    '/insights/trends': {
+      id: '/insights/trends'
+      path: '/trends'
+      fullPath: '/insights/trends'
+      preLoaderRoute: typeof InsightsTrendsRouteImport
+      parentRoute: typeof InsightsRoute
+    }
+    '/insights/year-summary': {
+      id: '/insights/year-summary'
+      path: '/year-summary'
+      fullPath: '/insights/year-summary'
+      preLoaderRoute: typeof InsightsYearSummaryRouteImport
+      parentRoute: typeof InsightsRoute
+    }
+    '/settings/': {
+      id: '/settings/'
+      path: '/'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/ai-provider': {
+      id: '/settings/ai-provider'
+      path: '/ai-provider'
+      fullPath: '/settings/ai-provider'
+      preLoaderRoute: typeof SettingsAiProviderRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/household': {
+      id: '/settings/household'
+      path: '/household'
+      fullPath: '/settings/household'
+      preLoaderRoute: typeof SettingsHouseholdRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/spending/': {
+      id: '/spending/'
+      path: '/spending'
+      fullPath: '/spending/'
+      preLoaderRoute: typeof SpendingIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/spending/budget': {
+      id: '/spending/budget'
+      path: '/spending/budget'
+      fullPath: '/spending/budget'
+      preLoaderRoute: typeof SpendingBudgetRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/spending/income': {
+      id: '/spending/income'
+      path: '/spending/income'
+      fullPath: '/spending/income'
+      preLoaderRoute: typeof SpendingIncomeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/spending/recurring': {
+      id: '/spending/recurring'
+      path: '/spending/recurring'
+      fullPath: '/spending/recurring'
+      preLoaderRoute: typeof SpendingRecurringRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/spending/transactions': {
+      id: '/spending/transactions'
+      path: '/spending/transactions'
+      fullPath: '/spending/transactions'
+      preLoaderRoute: typeof SpendingTransactionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wealth/': {
+      id: '/wealth/'
+      path: '/wealth'
+      fullPath: '/wealth/'
+      preLoaderRoute: typeof WealthIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wealth/accounts': {
+      id: '/wealth/accounts'
+      path: '/wealth/accounts'
+      fullPath: '/wealth/accounts'
+      preLoaderRoute: typeof WealthAccountsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wealth/assets': {
+      id: '/wealth/assets'
+      path: '/wealth/assets'
+      fullPath: '/wealth/assets'
+      preLoaderRoute: typeof WealthAssetsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wealth/net-worth': {
+      id: '/wealth/net-worth'
+      path: '/wealth/net-worth'
+      fullPath: '/wealth/net-worth'
+      preLoaderRoute: typeof WealthNetWorthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wealth/projects': {
+      id: '/wealth/projects'
+      path: '/wealth/projects'
+      fullPath: '/wealth/projects'
+      preLoaderRoute: typeof WealthProjectsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wealth/where-to-put-your-money': {
+      id: '/wealth/where-to-put-your-money'
+      path: '/wealth/where-to-put-your-money'
+      fullPath: '/wealth/where-to-put-your-money'
+      preLoaderRoute: typeof WealthWhereToPutYourMoneyRouteImport
+      parentRoute: typeof rootRouteImport
     }
   }
 }
