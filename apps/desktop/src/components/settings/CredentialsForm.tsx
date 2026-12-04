@@ -174,7 +174,7 @@ export function CredentialsForm() {
           title={t("settings.providerLegend")}
           description={t("settings.providerDescription")}
         />
-        <div className="px-card-pad pb-card-pad">
+        <div className="px-card-pad py-card-pad">
           <ProviderSelector value={selectedProvider} onChange={handleProviderChange} />
         </div>
 

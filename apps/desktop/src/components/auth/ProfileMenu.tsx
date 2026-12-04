@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { ArrowLeftRight, CreditCard, LogIn, LogOut, User } from "lucide-react";
+import { ArrowLeftRight, CreditCard, LogIn, LogOut, User, Users } from "lucide-react";
 import {
   Button,
   DropdownMenu,
@@ -331,6 +331,17 @@ export function ProfileMenu() {
             >
               <User aria-hidden="true" />
               {t("profile.menuItem")}
+            </DropdownMenuItem>
+          ) : null}
+
+          {account !== null && planTier === "advance" ? (
+            <DropdownMenuItem
+              render={
+                <Link to="/settings/household" data-testid="profile-menu-household" />
+              }
+            >
+              <Users aria-hidden="true" />
+              {t("household.settingsNav")}
             </DropdownMenuItem>
           ) : null}
 

@@ -1029,6 +1029,7 @@ test.describe("account menu plan tier", () => {
     // user on a label.
     for (const testId of [
       "profile-menu-profile",
+      "profile-menu-household",
       "profile-menu-manage-plan",
       "profile-menu-switch-profile",
       "profile-menu-sign-out",

@@ -312,6 +312,38 @@ describe("ProfileMenu plan management", () => {
     expect(at(MANAGE)?.textContent).toBe(EN["billing.managePlan"]);
   });
 
+  it("offers the Household entry to an Advance account only", async () => {
+    seed({
+      profile: cloudProfile(true),
+      session: loggedIn,
+      entitled: true,
+      capabilities: ADVANCE,
+      tier: "advance",
+    });
+    mount();
+    await settle();
+
+    expect(at("profile-menu-household")?.textContent).toBe(EN["household.settingsNav"]);
+
+    act(() => root.unmount());
+    queryClient.clear();
+    act(() => {
+      root = createRoot(container);
+    });
+
+    seed({
+      profile: cloudProfile(true),
+      session: loggedIn,
+      entitled: false,
+      capabilities: CLASSIC,
+      tier: "classic",
+    });
+    mount();
+    await settle();
+
+    expect(at("profile-menu-household")).toBeNull();
+  });
+
   /* The gate is the capability LIST, never a tier and never the hosted-AI boolean: a verified
    * account that holds nothing has no plan to manage and the Portal would refuse it, so offering
    * the row would be a dead end. */

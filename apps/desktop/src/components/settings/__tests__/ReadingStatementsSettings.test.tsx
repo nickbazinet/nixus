@@ -248,6 +248,21 @@ describe("ReadingStatementsSettings upgrade invite", () => {
 
     expect(at(UPGRADE)).toBeNull();
     expect(at(PREMIUM_BANNER)).not.toBeNull();
+    expect(at(PREMIUM_BANNER)?.className).toContain("bg-button-gradient");
+    expect(container.textContent).not.toContain(EN["settings.readingReassuranceTitle"]);
+  });
+
+  it("keeps the reassurance for an account without hosted AI", async () => {
+    seed({
+      profile: cloudProfile(true),
+      session: loggedIn,
+      entitled: false,
+      capabilities: CLASSIC,
+    });
+    mount();
+    await settle();
+
+    expect(container.textContent).toContain(EN["settings.readingReassuranceTitle"]);
   });
 
   /* THE invariant. An entitlement that could not be established is not "not entitled": it is "we

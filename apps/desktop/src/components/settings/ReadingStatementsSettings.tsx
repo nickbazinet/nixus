@@ -1,5 +1,4 @@
 import { useTranslation } from "react-i18next";
-import { Send } from "lucide-react";
 import { Alert, AlertTitle, AlertDescription } from "@nixus/shared";
 import {
   useBillingEntitlementState,
@@ -9,7 +8,6 @@ import { useActiveProfile } from "@/hooks/useDatasets";
 import { BillingUpgradeAction } from "@/components/billing/BillingUpgradeAction";
 import { HOSTED_AI_CAPABILITY, lacksCapability } from "@/lib/billing";
 import { CredentialsForm } from "./CredentialsForm";
-import { SettingRow, SettingsSection } from "./SettingRow";
 
 export function ReadingStatementsSettings() {
   const { t } = useTranslation();
@@ -42,17 +40,19 @@ export function ReadingStatementsSettings() {
       data-testid="settings-reading-statements"
     >
       {isPremium && (
-        /* Gold, not green: the design system reserves green (`good`) for budget status and gives
-         * the premium entitlement its own `premium-ink` token, matching the profile badge. */
+        /* The Nixus gradient with a white label, exactly as the Advance badge in the profile menu
+         * wears it: this banner is the same plan, stated on the page it unlocks. */
         <Alert
           variant="info"
-          className="border-premium-ink bg-[color-mix(in_srgb,var(--premium-ink)_12%,transparent)]"
+          className="bg-button-gradient text-brand-on"
           data-testid="settings-reading-premium-banner"
         >
-          <AlertTitle className="text-premium-ink">
+          <AlertTitle className="text-brand-on">
             {t("settings.readingPremiumTitle")}
           </AlertTitle>
-          <AlertDescription>{t("settings.readingPremiumBody")}</AlertDescription>
+          <AlertDescription className="text-brand-on">
+            {t("settings.readingPremiumBody")}
+          </AlertDescription>
         </Alert>
       )}
 
@@ -71,45 +71,16 @@ export function ReadingStatementsSettings() {
         </Alert>
       )}
 
-      <Alert variant="info">
-        <AlertTitle>{t("settings.readingReassuranceTitle")}</AlertTitle>
-        <AlertDescription>{t("settings.readingReassuranceBody")}</AlertDescription>
-      </Alert>
+      {/* Nothing to reassure an Advance member about: hosted reading is already on, so the
+        * "works without this" note would answer a question they are not asking. */}
+      {!isPremium && (
+        <Alert variant="info">
+          <AlertTitle>{t("settings.readingReassuranceTitle")}</AlertTitle>
+          <AlertDescription>{t("settings.readingReassuranceBody")}</AlertDescription>
+        </Alert>
+      )}
 
       <CredentialsForm />
-
-      {/* Required UI, not optional reassurance: the product's whole positioning is local-first, so
-        * a user who hands over an API key is owed an exact statement of what leaves the machine.
-        * One row per AI surface, because what they send differs — an import carries the statement
-        * and the names it is filed under, a chat turn carries a summary of the user's finances, and
-        * the Home composer carries no figures at all. A single row cannot be true for all three. */}
-      <SettingsSection heading={t("settings.sectionWhatGetsSent")} icon={Send}>
-        <SettingRow
-          title={t("settings.whatGetsSentTitle")}
-          description={t("settings.whatGetsSentBody")}
-          data-testid="setting-what-gets-sent"
-        />
-        <SettingRow
-          title={t("settings.whatGetsSentChatTitle")}
-          description={t("settings.whatGetsSentChatBody")}
-          data-testid="setting-what-gets-sent-chat"
-        />
-        <SettingRow
-          title={t("settings.whatGetsSentInsightsTitle")}
-          description={t("settings.whatGetsSentInsightsBody")}
-          data-testid="setting-what-gets-sent-insights"
-        />
-        <SettingRow
-          title={t("settings.whatGetsSentHostedTitle")}
-          description={t("settings.whatGetsSentHostedBody")}
-          data-testid="setting-what-gets-sent-hosted"
-        />
-        <SettingRow
-          title={t("settings.rememberMerchantsTitle")}
-          description={t("settings.rememberMerchantsBody")}
-          data-testid="setting-remember-merchants"
-        />
-      </SettingsSection>
     </div>
   );
 }
