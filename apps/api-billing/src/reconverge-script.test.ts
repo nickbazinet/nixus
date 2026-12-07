@@ -7,12 +7,13 @@ import {
   ENTITLEMENT_ATTRIBUTE_NAMES,
   ENTITLEMENT_SORT_KEY as SCRIPT_ENTITLEMENT_SORT_KEY,
   REQUIRED_REGION,
-  TARGET_CAPABILITY,
   UUID_PATTERN as SCRIPT_UUID_PATTERN,
   VERSION_ATTRIBUTE as SCRIPT_VERSION_ATTRIBUTE,
   reconverge,
+  requireCapability,
   requireRegion,
   requireTable,
+  requireTiers,
   type CatalogPlanView,
   type EntitlementTable,
   type PlannedUpdate,
@@ -47,6 +48,9 @@ const PLANS: CatalogPlanView[] = [
     capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
   },
 ];
+
+const INSIGHTS_ALL = { capability: "insights", tiers: ["classic", "advance"] } as const;
+const INSIGHTS_ADVANCE = { capability: "insights", tiers: ["advance"] } as const;
 
 type Item = Record<string, unknown>;
 
@@ -140,8 +144,19 @@ describe("the script's literals are the storage boundary's", () => {
     }
   });
 
-  it("converges onto the insights capability", () => {
-    expect(TARGET_CAPABILITY).toBe("insights");
+  it("takes the capability from a required, validated argument", () => {
+    expect(requireCapability(["--capability=insights"])).toBe("insights");
+    expect(requireCapability(["--capability=hosted_ai"])).toBe("hosted_ai");
+    expect(() => requireCapability([])).toThrow(/--capability/);
+    expect(() => requireCapability(["--capability="])).toThrow(/--capability/);
+    expect(() => requireCapability(["--capability=not_a_thing"])).toThrow(/not a known/);
+  });
+
+  it("takes the tiers from a required, validated argument", () => {
+    expect(requireTiers(["--tiers=classic,advance"])).toEqual(["classic", "advance"]);
+    expect(requireTiers(["--tiers=advance"])).toEqual(["advance"]);
+    expect(() => requireTiers([])).toThrow(/--tiers/);
+    expect(() => requireTiers(["--tiers=gold"])).toThrow(/unknown tier/);
   });
 });
 
@@ -150,7 +165,7 @@ describe("a dry run", () => {
     const table = seed();
     const before = structuredClone([...table.items.values()]);
 
-    const summary = await reconverge({ table, plans: PLANS, apply: false, now: NOW });
+    const summary = await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: false, now: NOW });
 
     expect(table.writes).toBe(0);
     expect([...table.items.values()]).toEqual(before);
@@ -166,7 +181,7 @@ describe("a dry run", () => {
 
   it("counts an unusable partition key and leaves it alone", async () => {
     const table = new MemoryTable([{ pk: "USER#not-a-sub", sk: "ENTITLEMENT", tier: "classic" }]);
-    const summary = await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    const summary = await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
     expect(summary.skipped_unusable_key).toBe(1);
     expect(table.writes).toBe(0);
   });
@@ -175,7 +190,7 @@ describe("a dry run", () => {
 describe("--apply", () => {
   it("recomputes a stripe Classic and a stripe Advance record from the catalog", async () => {
     const table = seed();
-    await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
 
     const classic = table.items.get(`USER#${SUBS.classic}`)!;
     expect(classic.capabilities).toEqual(["household_net_worth", "insights", "multi_device_sync"]);
@@ -191,7 +206,7 @@ describe("--apply", () => {
 
   it("adds insights to a live admin override and keeps its expiry", async () => {
     const table = seed();
-    await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
 
     const override = table.items.get(`USER#${SUBS.override}`)!;
     expect(override.capabilities).toEqual([
@@ -213,7 +228,7 @@ describe("--apply", () => {
 
   it("adds insights to an Epic G backfill record and keeps its expiry", async () => {
     const table = seed();
-    await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
 
     const backfill = table.items.get(`USER#${SUBS.backfill}`)!;
     expect(backfill.capabilities).toContain("insights");
@@ -224,7 +239,7 @@ describe("--apply", () => {
   it("leaves a free record untouched", async () => {
     const table = seed();
     const before = structuredClone(table.items.get(`USER#${SUBS.free}`));
-    await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
     expect(table.items.get(`USER#${SUBS.free}`)).toEqual(before);
   });
 
@@ -232,7 +247,7 @@ describe("--apply", () => {
     const table = seed();
     table.raceOn = `USER#${SUBS.classic}`;
 
-    const summary = await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    const summary = await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
 
     expect(summary.skipped_version).toBe(1);
     expect(summary.updated).toBe(1);
@@ -242,17 +257,17 @@ describe("--apply", () => {
 
   it("is a no-op the second time", async () => {
     const table = seed();
-    await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
     const writesAfterFirst = table.writes;
     const snapshot = structuredClone([...table.items.values()]);
 
-    const second = await reconverge({ table, plans: PLANS, apply: true, now: NOW });
+    const second = await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
 
     expect(table.writes).toBe(writesAfterFirst);
     expect([...table.items.values()]).toEqual(snapshot);
     expect(second).toMatchObject({ paid: 4, already_granted: 4, updated: 0, admin_updated: 0 });
 
-    const dry = await reconverge({ table, plans: PLANS, apply: false, now: NOW });
+    const dry = await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: false, now: NOW });
     expect(dry.would_update + dry.admin_would_update).toBe(0);
   });
 
@@ -263,7 +278,7 @@ describe("--apply", () => {
     ];
     const table = seed();
     await expect(
-      reconverge({ table, plans: wrongClassic, apply: true, now: NOW }),
+      reconverge({ table, plans: wrongClassic, ...INSIGHTS_ALL, apply: true, now: NOW }),
     ).rejects.toThrow(/would remove multi_device_sync/);
     expect(table.writes).toBe(0);
   });
@@ -273,9 +288,93 @@ describe("--apply", () => {
       { tier: "classic", capabilities: ["household_net_worth", "multi_device_sync"] },
     ];
     const table = seed();
-    await expect(reconverge({ table, plans: stale, apply: true, now: NOW })).rejects.toThrow(
+    await expect(reconverge({ table, plans: stale, ...INSIGHTS_ALL, apply: true, now: NOW })).rejects.toThrow(
       /refusing to --apply/,
     );
+    expect(table.writes).toBe(0);
+  });
+});
+
+describe("an Advance-only run (--tiers=advance)", () => {
+  const ADVANCE_ONLY_PLANS: CatalogPlanView[] = [
+    { tier: "classic", capabilities: OLD_CLASSIC },
+    { tier: "classic", capabilities: OLD_CLASSIC },
+    {
+      tier: "advance",
+      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    },
+  ];
+  const CLASSIC_ADMIN = "b7f1c2d3-7055-4c26-8000-abcdef123407";
+
+  function seedWithClassicAdmin(): MemoryTable {
+    const table = seed();
+    table.items.set(
+      `USER#${CLASSIC_ADMIN}`,
+      entitlement(CLASSIC_ADMIN, {
+        tier: "classic",
+        capabilities: OLD_CLASSIC,
+        status: "none",
+        source: "admin",
+        admin_expires_at: 1_900_000_000,
+      }),
+    );
+    return table;
+  }
+
+  it("applies even though the Classic plans do not list the capability", async () => {
+    const table = seedWithClassicAdmin();
+    const summary = await reconverge({
+      table,
+      plans: ADVANCE_ONLY_PLANS,
+      ...INSIGHTS_ADVANCE,
+      apply: true,
+      now: NOW,
+    });
+    expect(summary.updated).toBe(1);
+    expect(summary.admin_updated).toBe(2);
+    expect(table.items.get(`USER#${SUBS.advance}`)!.capabilities).toContain("insights");
+    expect(table.items.get(`USER#${SUBS.override}`)!.capabilities).toContain("insights");
+  });
+
+  it("never adds the capability to a Classic record, stripe or admin", async () => {
+    const table = seedWithClassicAdmin();
+    const classicBefore = structuredClone([
+      table.items.get(`USER#${SUBS.classic}`),
+      table.items.get(`USER#${CLASSIC_ADMIN}`),
+    ]);
+    await reconverge({
+      table,
+      plans: ADVANCE_ONLY_PLANS,
+      ...INSIGHTS_ADVANCE,
+      apply: true,
+      now: NOW,
+    });
+    expect([
+      table.items.get(`USER#${SUBS.classic}`),
+      table.items.get(`USER#${CLASSIC_ADMIN}`),
+    ]).toEqual(classicBefore);
+
+    const dry = await reconverge({
+      table,
+      plans: ADVANCE_ONLY_PLANS,
+      ...INSIGHTS_ADVANCE,
+      apply: false,
+      now: NOW,
+    });
+    expect(dry.would_update + dry.admin_would_update).toBe(0);
+  });
+
+  it("still refuses when an Advance plan lacks the capability", async () => {
+    const table = seed();
+    await expect(
+      reconverge({
+        table,
+        plans: [{ tier: "advance", capabilities: OLD_ADVANCE }],
+        ...INSIGHTS_ADVANCE,
+        apply: true,
+        now: NOW,
+      }),
+    ).rejects.toThrow(/refusing to --apply/);
     expect(table.writes).toBe(0);
   });
 });

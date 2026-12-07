@@ -278,8 +278,10 @@ name the deployed authority cannot parse.
 3. **Run the §3 check** with `REQUIRED_CAPABILITY=insights` and the stack output
    `ApiEndpoint`. It must print `OK insights` for all five lookup keys.
 4. **Reconverge existing records** with `apps/api-billing/scripts/reconverge-entitlements.ts`
-   (AWS profile `temp`). Dry run first, then `--apply`. `--apply` refuses to run unless the
-   published catalog lists the capability on every plan, and refuses when the catalog would
+   (AWS profile `temp`). `--capability=<name>` and `--tiers=<tier,tier>` are both required:
+   `classic,advance` for a Classic feature (Classic includes Advance), `advance` for an
+   Advance-only one. Only records of those tiers gain the capability. Dry run first, then `--apply`. `--apply` refuses to run unless the
+   published catalog lists the capability on every plan of the `--tiers` you pass, and refuses when the catalog would
    REMOVE a capability a subscriber holds (a wrongly edited Product), so a stripe-sourced record
    can never be recomputed without it or lose another:
 
@@ -290,8 +292,10 @@ name the deployed authority cannot parse.
 
    export AWS_PROFILE=temp AWS_REGION=us-east-1
    node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts \
+     --capability=<name> --tiers=<classic,advance|advance> \
      --table="${BILLING_TABLE}" --plans-endpoint="${BILLING_API_ENDPOINT}"           # dry run
    node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts \
+     --capability=<name> --tiers=<classic,advance|advance> \
      --table="${BILLING_TABLE}" --plans-endpoint="${BILLING_API_ENDPOINT}" --apply   # write
    ```
 

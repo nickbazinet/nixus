@@ -1,5 +1,5 @@
 /**
- * Insights on Classic (IG-4) - reconverge existing entitlement records.
+ * Reconverge existing entitlement records onto a capability (first used for Insights, IG-4).
  *
  * Adding a capability to a tier in Stripe only reaches a subscriber on their next
  * webhook event, which for a yearly plan can be a year away. This script gives every
@@ -23,10 +23,14 @@
  *
  *   AWS_PROFILE=temp AWS_REGION=us-east-1 \
  *     node --experimental-strip-types apps/api-billing/scripts/reconverge-entitlements.ts \
+ *       --capability=<name> --tiers=<tier,tier> \
  *       --table=<BillingTableName> --plans-endpoint=<ApiEndpoint>
  *
- *   Add --apply to write. `--apply` refuses to run unless every published plan lists the
- *   target capability: otherwise a Stripe-sourced record would be recomputed WITHOUT it.
+ *   `--capability` (a name in the closed union) and `--tiers` (`classic,advance` or `advance`)
+ *   are both required. Only records of those tiers may gain the capability.
+ *
+ *   Add --apply to write. `--apply` refuses to run unless every published plan of those tiers
+ *   lists the capability: otherwise a Stripe-sourced record would be recomputed WITHOUT it.
  *
  * The table name is an explicit argument, read back from the deployed stack output
  * `BillingTableName` by the operator, never baked in.
@@ -42,6 +46,7 @@ import {
 // Imported by path, not through the `@nixus/shared` barrel: that barrel re-exports the React
 // UI surface, which cannot load in a plain Node process running this script.
 import {
+  isBillingCapability,
   toBillingCapabilities,
   type BillingCapability,
 } from "../../../packages/shared/src/types/billing.ts";
@@ -52,8 +57,8 @@ import {
 
 export const REQUIRED_REGION = "us-east-1";
 
-/** The capability this run converges existing records onto. */
-export const TARGET_CAPABILITY: BillingCapability = "insights";
+/** The paid tiers a run may be scoped to. */
+export const PAID_TIERS = ["classic", "advance"] as const;
 
 export const USER_PARTITION_KEY_PREFIX = "USER#";
 export const ENTITLEMENT_SORT_KEY = "ENTITLEMENT";
@@ -96,12 +101,14 @@ export function catalogByTier(plans: readonly CatalogPlanView[]): CatalogByTier 
   );
 }
 
-/** Every published plan lists the target capability: the precondition of `--apply`. */
-export function catalogListsTarget(plans: readonly CatalogPlanView[]): boolean {
-  return (
-    plans.length > 0 &&
-    plans.every((plan) => plan.capabilities.includes(TARGET_CAPABILITY))
-  );
+/** Every published plan of the target tiers lists the capability: the precondition of `--apply`. */
+export function catalogListsTarget(
+  plans: readonly CatalogPlanView[],
+  capability: BillingCapability,
+  tiers: readonly string[],
+): boolean {
+  const scoped = plans.filter((plan) => tiers.includes(plan.tier));
+  return scoped.length > 0 && scoped.every((plan) => plan.capabilities.includes(capability));
 }
 
 export function subFromUserPartitionKey(pk: unknown): string | null {
@@ -135,6 +142,7 @@ export interface PlannedUpdate {
 export type Classification =
   | { readonly kind: "unusable_key" }
   | { readonly kind: "not_paid" }
+  | { readonly kind: "out_of_scope" }
   | { readonly kind: "other_source" }
   | { readonly kind: "already_granted" }
   | { readonly kind: "update"; readonly update: PlannedUpdate };
@@ -147,6 +155,8 @@ export type Classification =
 export function classify(
   item: Record<string, unknown>,
   catalog: CatalogByTier,
+  capability: BillingCapability,
+  tiers: readonly string[],
 ): Classification {
   const sub = subFromUserPartitionKey(item.pk);
   if (sub === null) return { kind: "unusable_key" };
@@ -156,6 +166,7 @@ export function classify(
 
   const tier = item[ENTITLEMENT_ATTRIBUTE_NAMES.tier];
   const stored = capabilitiesOf(item[ENTITLEMENT_ATTRIBUTE_NAMES.capabilities]);
+  const inScope = typeof tier === "string" && tiers.includes(tier);
   const storedStripe = item[ENTITLEMENT_ATTRIBUTE_NAMES.stripeCapabilities];
   const rawVersion = item[VERSION_ATTRIBUTE];
   const expectedVersion =
@@ -164,6 +175,7 @@ export function classify(
   if (source === "stripe") {
     const published = typeof tier === "string" ? catalog.get(tier) : undefined;
     if (published === undefined || published.length === 0) return { kind: "not_paid" };
+    if (!inScope) return { kind: "out_of_scope" };
 
     const stripeCapabilities =
       storedStripe === undefined ? null : capabilitiesOf(storedStripe);
@@ -186,14 +198,15 @@ export function classify(
 
   // source = admin: only a record that already grants a paid capability set gains it.
   if (stored.length === 0) return { kind: "not_paid" };
+  if (!inScope) return { kind: "out_of_scope" };
 
   const storedAdminStripe =
     storedStripe === undefined ? null : capabilitiesOf(storedStripe);
-  const needsPrimary = !stored.includes(TARGET_CAPABILITY);
+  const needsPrimary = !stored.includes(capability);
   const needsStripe =
     storedAdminStripe !== null &&
     storedAdminStripe.length > 0 &&
-    !storedAdminStripe.includes(TARGET_CAPABILITY);
+    !storedAdminStripe.includes(capability);
   if (!needsPrimary && !needsStripe) return { kind: "already_granted" };
 
   return {
@@ -202,10 +215,10 @@ export function classify(
       sub,
       source,
       expectedVersion,
-      capabilities: toBillingCapabilities([...stored, TARGET_CAPABILITY]),
+      capabilities: toBillingCapabilities([...stored, capability]),
       stripeCapabilities:
         storedAdminStripe !== null && storedAdminStripe.length > 0
-          ? toBillingCapabilities([...storedAdminStripe, TARGET_CAPABILITY])
+          ? toBillingCapabilities([...storedAdminStripe, capability])
           : null,
     },
   };
@@ -277,18 +290,20 @@ export interface EntitlementTable {
 export async function reconverge(args: {
   readonly table: EntitlementTable;
   readonly plans: readonly CatalogPlanView[];
+  readonly capability: BillingCapability;
+  readonly tiers: readonly string[];
   readonly apply: boolean;
   readonly now: Date;
   readonly log?: (line: string) => void;
 }): Promise<ReconvergeSummary> {
-  const { table, plans, apply, now } = args;
+  const { table, plans, capability, tiers, apply, now } = args;
   const log = args.log ?? (() => undefined);
   const catalog = catalogByTier(plans);
   const summary = emptySummary();
 
-  if (apply && !catalogListsTarget(plans)) {
+  if (apply && !catalogListsTarget(plans, capability, tiers)) {
     throw new Error(
-      `refusing to --apply: the published catalog does not list ${TARGET_CAPABILITY} on every plan, so stripe-sourced records would be recomputed without it`,
+      `refusing to --apply: the published catalog does not list ${capability} on every ${tiers.join("/")} plan, so stripe-sourced records would be recomputed without it`,
     );
   }
 
@@ -296,7 +311,7 @@ export async function reconverge(args: {
     // A reconverge adds a capability. A catalog that would also TAKE ONE AWAY (a Product edited
     // wrongly in Stripe) is a different decision, and one a live subscriber pays for.
     for await (const item of table.scanEntitlements()) {
-      const verdict = classify(item, catalog);
+      const verdict = classify(item, catalog, capability, tiers);
       if (verdict.kind !== "update") continue;
       const current = capabilitiesOf(item[ENTITLEMENT_ATTRIBUTE_NAMES.capabilities]);
       const removed = current.filter((name) => !verdict.update.capabilities.includes(name));
@@ -310,7 +325,7 @@ export async function reconverge(args: {
 
   for await (const item of table.scanEntitlements()) {
     summary.scanned += 1;
-    const verdict = classify(item, catalog);
+    const verdict = classify(item, catalog, capability, tiers);
 
     if (verdict.kind === "unusable_key") {
       summary.skipped_unusable_key += 1;
@@ -321,7 +336,7 @@ export async function reconverge(args: {
       summary.skipped_other_source += 1;
       continue;
     }
-    if (verdict.kind === "not_paid") continue;
+    if (verdict.kind === "not_paid" || verdict.kind === "out_of_scope") continue;
 
     summary.paid += 1;
     if (verdict.kind === "already_granted") {
@@ -370,6 +385,30 @@ export function argValue(argv: readonly string[], name: string): string | undefi
   const found = argv.find((entry) => entry.startsWith(prefix));
   const value = found?.slice(prefix.length);
   return value === undefined || value.length === 0 ? undefined : value;
+}
+
+export function requireCapability(argv: readonly string[]): BillingCapability {
+  const value = argValue(argv, "capability");
+  if (value === undefined) {
+    throw new Error("--capability=<name> is required (a name in BILLING_CAPABILITIES)");
+  }
+  if (!isBillingCapability(value)) {
+    throw new Error(`--capability=${value} is not a known billing capability`);
+  }
+  return value;
+}
+
+export function requireTiers(argv: readonly string[]): readonly string[] {
+  const value = argValue(argv, "tiers");
+  if (value === undefined) {
+    throw new Error("--tiers=<tier,tier> is required (for example classic,advance, or advance)");
+  }
+  const tiers = [...new Set(value.split(",").map((tier) => tier.trim()))];
+  const unknown = tiers.filter((tier) => !(PAID_TIERS as readonly string[]).includes(tier));
+  if (unknown.length > 0) {
+    throw new Error(`--tiers has unknown tier(s) ${unknown.join(",")}; use ${PAID_TIERS.join(",")}`);
+  }
+  return tiers;
 }
 
 export function requireRegion(): string {
@@ -481,6 +520,8 @@ async function fetchPlans(endpoint: string): Promise<CatalogPlanView[]> {
 
 async function main(): Promise<void> {
   const region = requireRegion();
+  const capability = requireCapability(process.argv);
+  const tiers = requireTiers(process.argv);
   const tableName = requireTable(process.argv);
   const endpoint = argValue(process.argv, "plans-endpoint") ?? process.env.BILLING_API_ENDPOINT;
   if (endpoint === undefined) {
@@ -495,9 +536,9 @@ async function main(): Promise<void> {
 
   process.stdout.write(
     [
-      `Entitlement reconverge (Insights IG-4) - region=${region} ${apply ? "APPLY" : "DRY RUN (pass --apply to write)"}`,
+      `Entitlement reconverge - region=${region} ${apply ? "APPLY" : "DRY RUN (pass --apply to write)"}`,
       `  table       ${tableName}`,
-      `  target      ${TARGET_CAPABILITY}`,
+      `  target      ${capability} on ${tiers.join(",")}`,
       `  catalog     ${plans.map((plan) => `${plan.tier}:${[...plan.capabilities].sort().join("+")}`).join(" ")}`,
       "",
     ].join("\n"),
@@ -506,6 +547,8 @@ async function main(): Promise<void> {
   const summary = await reconverge({
     table: dynamoTable(documents, tableName),
     plans,
+    capability,
+    tiers,
     apply,
     now: new Date(),
     log: (line) => process.stdout.write(`${line}\n`),
