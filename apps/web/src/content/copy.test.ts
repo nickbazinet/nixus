@@ -153,7 +153,7 @@ describe("Insights is a Classic feature (Insights IG-11)", () => {
     expect(insights?.values).toEqual({ free: false, classic: true, advance: true });
 
     const cloudGroup = groups.find((group) => group.rows.some((row) => row === insights));
-    expect(cloudGroup?.rows.length).toBe(3);
+    expect(cloudGroup?.rows.length).toBe(4);
     expect(cloudGroup?.rows.every((row) => (row.values as { free: unknown }).free === false)).toBe(true);
   });
 
@@ -162,6 +162,29 @@ describe("Insights is a Classic feature (Insights IG-11)", () => {
       const { free, classic } = copyFor(locale).pricing.plans;
       expect(classic.features.some((feature) => /^(Insights|Analyses)/.test(feature))).toBe(true);
       expect(free.features.some((feature) => /^(Insights|Analyses)/.test(feature))).toBe(false);
+    }
+  });
+});
+
+describe("The Car module is a Classic feature", () => {
+  /* The garage moved from Free to Classic and Advance, so the compare row says `free: false` in
+   * both languages and sits in the Cloud group, and only the paid cards list it. */
+  it.each(["en", "fr"] as const)("is not included in Free in the %s compare table", (locale) => {
+    const groups = copyFor(locale).pricing.compare.groups;
+    const rows = groups.flatMap((group) => group.rows);
+    const car = rows.find((row) => /^(Car module|Module Voiture)/.test(row.label));
+
+    expect(car?.values).toEqual({ free: false, classic: true, advance: true });
+
+    const cloudGroup = groups.find((group) => group.rows.some((row) => row === car));
+    expect(cloudGroup?.rows.every((row) => (row.values as { free: unknown }).free === false)).toBe(true);
+  });
+
+  it("is a bullet on the Classic card and not on the Free card", () => {
+    for (const locale of ["en", "fr"] as const) {
+      const { free, classic } = copyFor(locale).pricing.plans;
+      expect(classic.features.some((feature) => /^(Car module|Module Voiture)/.test(feature))).toBe(true);
+      expect(free.features.some((feature) => /Garage|Car module|Voiture/.test(feature))).toBe(false);
     }
   });
 });

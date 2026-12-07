@@ -350,7 +350,7 @@ export const FR: SiteCopy = {
         },
         {
           title: "Un garage pour chaque véhicule",
-          body: "Gardez plusieurs véhicules, avec les calendriers d'entretien, l'historique complet et des alertes avant les échéances.",
+          body: "Avec Classic, gardez plusieurs véhicules, avec les calendriers d'entretien, l'historique complet et des alertes avant les échéances.",
         },
         {
           title: "Posez des questions sur votre argent",
@@ -388,7 +388,7 @@ export const FR: SiteCopy = {
     },
     closing: {
       heading: "Essayez-le sur votre propre relevé",
-      body: "Gratuit sur votre ordinateur, sans compte. Les analyses sont comprises dans NixusCloud Classic, et l'import de relevés par l'IA fait partie de NixusCloud Advance, qui commence par 7 jours gratuits — une carte est exigée, et vous pouvez annuler avant la fin de l'essai.",
+      body: "Gratuit sur votre ordinateur, sans compte. Les analyses et le module Voiture sont compris dans NixusCloud Classic, et l'import de relevés par l'IA fait partie de NixusCloud Advance, qui commence par 7 jours gratuits — une carte est exigée, et vous pouvez annuler avant la fin de l'essai.",
       cta: "Télécharger Nixus",
     },
   },
@@ -400,7 +400,7 @@ export const FR: SiteCopy = {
       accent: "Les capacités infonuagiques",
       tail: ", quand vous le voulez.",
     },
-    lead: "Utiliser Nixus sur votre ordinateur ne coûte rien et ne demande aucun compte. NixusCloud Classic ajoute les analyses et la vue du ménage, Advance ajoute l'IA, et Advance commence par 7 jours gratuits.",
+    lead: "Utiliser Nixus sur votre ordinateur ne coûte rien et ne demande aucun compte. NixusCloud Classic ajoute les analyses, le module Voiture et la vue du ménage, Advance ajoute l'IA, et Advance commence par 7 jours gratuits.",
     taxNote:
       "Les prix sont en dollars canadiens, taxes comprises. À l'extérieur du Canada, le paiement affiche le prix dans votre propre devise. Les paiements sont traités par Stripe.",
     plans: {
@@ -412,7 +412,7 @@ export const FR: SiteCopy = {
         features: [
           "Budgets et historique de valeur nette",
           "Suivi du CELI, du REER et du CELIAPP",
-          "Prochaines actions et Garage",
+          "Prochaines actions",
         ],
       },
       classic: {
@@ -423,6 +423,7 @@ export const FR: SiteCopy = {
         features: [
           "Tout ce qu'il y a dans Gratuit",
           "Analyses : tendances, projections et retraite",
+          "Module Voiture : garage, historique d'entretien et alertes d'échéance",
           "Ménage : valeur nette, comptes et budget partagés",
         ],
       },
@@ -451,7 +452,7 @@ export const FR: SiteCopy = {
     downloadCta: "Télécharger Nixus",
     compare: {
       heading: "Comparer les forfaits",
-      lead: "Tout ce qu'il vous faut pour suivre votre argent est gratuit sur votre ordinateur. Les forfaits infonuagiques ajoutent les analyses et la vue du ménage, une IA qui répond à partir de vos propres chiffres, et des tableaux de bord bâtis à votre façon.",
+      lead: "Tout ce qu'il vous faut pour suivre votre argent est gratuit sur votre ordinateur. Les forfaits infonuagiques ajoutent les analyses, le module Voiture et la vue du ménage, une IA qui répond à partir de vos propres chiffres, et des tableaux de bord bâtis à votre façon.",
       caption: "Fonctionnalités comprises dans chaque forfait Nixus",
       featureColumn: "Fonctionnalité",
       included: "Compris",
@@ -489,11 +490,6 @@ export const FR: SiteCopy = {
               hint: "Une courte liste priorisée chaque fois que vous ouvrez l'application.",
               values: { free: true, classic: true, advance: true },
             },
-            {
-              label: "Garage avec alertes d'entretien",
-              hint: "Plusieurs véhicules, historique d'entretien et alertes d'échéance.",
-              values: { free: true, classic: true, advance: true },
-            },
           ],
         },
         {
@@ -511,6 +507,11 @@ export const FR: SiteCopy = {
             {
               label: "Analyses, projections et planification de la retraite",
               hint: "Tendances de dépenses, bilan de l'année, projections de valeur nette et retraite.",
+              values: { free: false, classic: true, advance: true },
+            },
+            {
+              label: "Module Voiture : garage avec alertes d'entretien",
+              hint: "Plusieurs véhicules, historique d'entretien et alertes d'échéance.",
               values: { free: false, classic: true, advance: true },
             },
           ],
@@ -575,7 +576,7 @@ export const FR: SiteCopy = {
       {
         question: "Nixus sur mon ordinateur est-il vraiment gratuit ?",
         answer:
-          "Oui. Les budgets, le flux de trésorerie, l'historique de valeur nette, les comptes enregistrés, les objectifs d'épargne, les prochaines actions et le Garage fonctionnent tous sur votre ordinateur sans frais, sans limite de temps et sans carte. Ce n'est pas un essai qui finit par expirer. Les analyses (tendances de dépenses, bilan de l'année, projections et retraite) sont comprises dans NixusCloud Classic et Advance. L'essai gratuit de 7 jours est autre chose : il vous laisse essayer les fonctions payantes de NixusCloud Advance avant de les payer.",
+          "Oui. Les budgets, le flux de trésorerie, l'historique de valeur nette, les comptes enregistrés, les objectifs d'épargne et les prochaines actions fonctionnent tous sur votre ordinateur sans frais, sans limite de temps et sans carte. Ce n'est pas un essai qui finit par expirer. Les analyses (tendances de dépenses, bilan de l'année, projections et retraite) et le module Voiture (garage, historique d'entretien et alertes) sont compris dans NixusCloud Classic et Advance. L'essai gratuit de 7 jours est autre chose : il vous laisse essayer les fonctions payantes de NixusCloud Advance avant de les payer.",
       },
       {
         question: "Comment fonctionne l'essai gratuit ?",
@@ -652,7 +653,7 @@ export const FR: SiteCopy = {
         },
         {
           title: "Automatiser le reste de la vie",
-          body: "L'argent est un début. Le Garage suit déjà l'entretien des véhicules, et d'autres suivront.",
+          body: "L'argent est un début. Le module Voiture suit déjà l'entretien des véhicules, et d'autres suivront.",
         },
         {
           title: "Se servir de la technologie pour y arriver",

@@ -335,7 +335,7 @@ export const EN: SiteCopy = {
         },
         {
           title: "A garage for every vehicle",
-          body: "Keep several vehicles, with service schedules, full history and alerts before maintenance is due.",
+          body: "With Classic, keep several vehicles, with service schedules, full history and alerts before maintenance is due.",
         },
         {
           title: "Ask about your money",
@@ -373,7 +373,7 @@ export const EN: SiteCopy = {
     },
     closing: {
       heading: "Try it on your own statement",
-      body: "Free on your computer, no account needed. Insights come with NixusCloud Classic, and AI statement import is part of NixusCloud Advance, which starts with 7 days free — a card is required, and you can cancel before the trial ends.",
+      body: "Free on your computer, no account needed. Insights and the Car module come with NixusCloud Classic, and AI statement import is part of NixusCloud Advance, which starts with 7 days free — a card is required, and you can cancel before the trial ends.",
       cta: "Download Nixus",
     },
   },
@@ -381,7 +381,7 @@ export const EN: SiteCopy = {
   pricing: {
     kicker: "Pricing",
     heading: { first: "Free on your computer.", accent: "Cloud Capabilities", tail: " when you want it." },
-    lead: "Using Nixus on your computer costs nothing and needs no account. NixusCloud Classic adds Insights and household views, Advance adds AI, and Advance starts with 7 days free.",
+    lead: "Using Nixus on your computer costs nothing and needs no account. NixusCloud Classic adds Insights, the Car module and household views, Advance adds AI, and Advance starts with 7 days free.",
     taxNote:
       "Prices are in Canadian dollars and tax is included. Outside Canada, checkout shows the price in your own currency. Payments are handled by Stripe.",
     plans: {
@@ -393,7 +393,7 @@ export const EN: SiteCopy = {
         features: [
           "Budgets and net worth history",
           "TFSA, RRSP and FHSA tracking",
-          "Next actions and Garage",
+          "Next actions",
         ],
       },
       classic: {
@@ -404,6 +404,7 @@ export const EN: SiteCopy = {
         features: [
           "Everything in Free",
           "Insights: spending trends, forecasts and retirement",
+          "Car module: garage, service history and due-date alerts",
           "Household: shared net worth, accounts and budget",
         ],
       },
@@ -432,7 +433,7 @@ export const EN: SiteCopy = {
     downloadCta: "Download Nixus",
     compare: {
       heading: "Compare the plans",
-      lead: "Everything you need to track your money is free on your computer. Cloud plans add Insights and the household view, AI that answers from your own numbers, and dashboards built your way.",
+      lead: "Everything you need to track your money is free on your computer. Cloud plans add Insights, the Car module and the household view, AI that answers from your own numbers, and dashboards built your way.",
       caption: "Features included in each Nixus plan",
       featureColumn: "Feature",
       included: "Included",
@@ -470,11 +471,6 @@ export const EN: SiteCopy = {
               hint: "A short, prioritized list each time you open the app.",
               values: { free: true, classic: true, advance: true },
             },
-            {
-              label: "Garage with service alerts",
-              hint: "Multiple vehicles, service history and due-date alerts.",
-              values: { free: true, classic: true, advance: true },
-            },
           ],
         },
         {
@@ -492,6 +488,11 @@ export const EN: SiteCopy = {
             {
               label: "Insights, forecasts and retirement planning",
               hint: "Spending trends, a year in review, net worth projections and retirement.",
+              values: { free: false, classic: true, advance: true },
+            },
+            {
+              label: "Car module: garage with service alerts",
+              hint: "Multiple vehicles, service history and due-date alerts.",
               values: { free: false, classic: true, advance: true },
             },
           ],
@@ -556,7 +557,7 @@ export const EN: SiteCopy = {
       {
         question: "Is Nixus on my computer really free?",
         answer:
-          "Yes. Budgets, cash flow, net worth history, registered accounts, savings goals, next actions and Garage all work on your computer at no cost, with no time limit and no card. It is not a trial that runs out. Insights (spending trends, year in review, projections and retirement) come with NixusCloud Classic and Advance. The 7-day free trial is a separate thing: it lets you try the paid NixusCloud Advance features before you pay for them.",
+          "Yes. Budgets, cash flow, net worth history, registered accounts, savings goals and next actions all work on your computer at no cost, with no time limit and no card. It is not a trial that runs out. Insights (spending trends, year in review, projections and retirement) and the Car module (garage, service history and alerts) come with NixusCloud Classic and Advance. The 7-day free trial is a separate thing: it lets you try the paid NixusCloud Advance features before you pay for them.",
       },
       {
         question: "How does the free trial work?",
@@ -633,7 +634,7 @@ export const EN: SiteCopy = {
         },
         {
           title: "Automate the rest of life",
-          body: "Money is the start. Garage already tracks vehicle upkeep, and more will follow.",
+          body: "Money is the start. The Car module already tracks vehicle upkeep, and more will follow.",
         },
         {
           title: "Use technology to do it",
