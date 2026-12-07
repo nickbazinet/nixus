@@ -319,6 +319,9 @@ name the deployed authority cannot parse.
 | 2026-12-03 | dry run after Classic metadata fixed, catalog `OK insights` x5 | 13 | 8 | 0 | 2 | 6 | 0 | 0 | 0 | 0 |
 | 2026-12-03 | `--apply` | 13 | 8 | 0 | 0 | 0 | 2 | 6 | 0 | 0 |
 | 2026-12-03 | dry run after apply (must be 0 to update) | 13 | 8 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 2026-12-07 | `car_module`: dry run after the contract deploy and the Stripe edit, catalog `OK car_module` x5 | 13 | 8 | 0 | 2 | 6 | 0 | 0 | 0 | 0 |
+| 2026-12-07 | `car_module`: `--apply` | 13 | 8 | 0 | 0 | 0 | 2 | 6 | 0 | 0 |
+| 2026-12-07 | `car_module`: dry run after apply (must be 0 to update) | 13 | 8 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 ---
 
