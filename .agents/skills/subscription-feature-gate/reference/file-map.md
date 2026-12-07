@@ -72,12 +72,12 @@ was done, run `git show <sha>`. Line numbers drift, so search for the symbol ins
   - §8: backfill conventions.
 - `apps/api-billing/src/billing-runbook.test.ts` pins §3a wording.
 - `apps/api-billing/scripts/reconverge-entitlements.ts`, with `src/reconverge-script.test.ts`:
+  - Requires `--capability=<name>` and `--tiers=<tier,tier>`.
   - Reads `GET /plans` and needs no Stripe key.
   - Dry run by default; `--apply` writes.
   - Clears `statement` so the read path re-signs it.
   - Writes are conditional on `version`.
-  - Refuses to apply if the catalog lacks the capability, or would remove one.
-  - `TARGET_CAPABILITY` is hard-coded to `insights` today, so parametrise it on reuse.
+  - Refuses to apply if a plan of the `--tiers` lacks the capability, or the catalog would remove one.
 - Stack outputs:
   `aws cloudformation describe-stacks --stack-name nixus-billing --profile temp --region us-east-1 --query "Stacks[0].Outputs"`
   gives `ApiEndpoint` (`https://api.nixusapp.com/v1/billing`) and `BillingTableName`
@@ -91,12 +91,14 @@ was done, run `git show <sha>`. Line numbers drift, so search for the symbol ins
 - `src/hooks/useAuth.ts`: `useBillingEntitlementStatus()` returns
   `{ entitlement, resolving, sessionLoggedIn }`, built on the private
   `useBillingEntitlementChain`.
-- `src/lib/insightsAccess.ts` + `src/lib/__tests__/insightsAccess.test.ts`: the pure six-state
-  function. Generalise it into `capabilityAccess.ts`.
-- `src/hooks/useInsightsAccess.ts`: the only reader. Generalise it into `useCapabilityAccess`.
+- `src/lib/capabilityAccess.ts` (+ `__tests__/capabilityAccess.test.ts`): the pure six-state
+  function. Reuse it.
+- `src/hooks/useCapabilityAccess.ts`: the generic reader. Reuse it.
+- `src/components/billing/CapabilityGate.tsx`: gates a section inside a free page.
+- `src/lib/insightsAccess.ts`, `src/hooks/useInsightsAccess.ts`: one-line Insights wrappers.
 - `src/routes/insights.tsx`: the layout route that wraps `<Outlet/>` in the gate.
   `src/routeTree.gen.ts` is regenerated.
-- `src/components/insights/InsightsGate.tsx`: skeleton, then children or locked page.
+- `src/components/insights/InsightsGate.tsx`: `CapabilityGate` with a skeleton and the locked page.
 - `src/components/insights/InsightsLockedPage.tsx`: a CTA per state. Uses `useSignIn`
   (Migrate/Login), `BillingUpgradeAction` and focus invalidation.
 - `src/components/insights/InsightsPreview.tsx`: a static, `aria-hidden` preview.
@@ -107,8 +109,10 @@ was done, run `git show <sha>`. Line numbers drift, so search for the symbol ins
   `src/components/household/HouseholdRouteGuard.tsx`.
 
 **Rust**
+- `src-tauri/src/commands/capability_gate.rs`: `require(capability, refusal)` and
+  `premium_required(message)`. Reuse them.
 - `src-tauri/src/commands/insights_gate.rs`:
-  - `require_insights()` and `insights_refusal()`;
+  - `require_insights()` and `insights_refusal()`, thin wrappers over it;
   - a source-guard test listing the gated commands (each `async`, first statement is the check,
     CRLF normalised);
   - an ungated-shared-command test.
@@ -120,8 +124,9 @@ was done, run `git show <sha>`. Line numbers drift, so search for the symbol ins
   `apps/api-household/src/lib/entitlement.ts` (`household_net_worth`).
 
 **Tests**
-- `tests/support/insights.ts`: `grantInsights(page, { grant })`, which wraps the spec's own mock.
-  Generalise it into `grantCapabilities`.
+- `tests/support/capabilities.ts`: `grantCapabilities(page, { capabilities, tier, standalone? })`,
+  which wraps the spec's own mock. Reuse it.
+- `tests/support/insights.ts`: `grantInsights(page, { grant })`, a wrapper over it.
 - `tests/support/insightsMock.ts`: a stateful mock with `NO_PLAN`, `FREE_PLAN`, `CLASSIC_PLAN`,
   `ADVANCE_PLAN`, `GATED_DATA_COMMANDS` and the invoke log.
 - `tests/insights-gate.spec.ts`: one test per state, plus "no gated invoke while locked".
