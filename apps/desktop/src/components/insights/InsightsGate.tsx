@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Card, Skeleton } from "@nixus/shared";
 import { InsightsLockedPage } from "@/components/insights/InsightsLockedPage";
 import { PageHeader } from "@/components/shared/PageHeader";
-import { useInsightsAccess } from "@/hooks/useInsightsAccess";
+import { CapabilityGate } from "@/components/billing/CapabilityGate";
+import { INSIGHTS_CAPABILITY } from "@/lib/billing";
 
 /**
  * The one gate on the Insights destination (Insights IG-6). It renders the locked page INSTEAD of
@@ -11,12 +12,15 @@ import { useInsightsAccess } from "@/hooks/useInsightsAccess";
  * profile never mounts them and never reads its Insights data (IG-7).
  */
 export function InsightsGate({ children }: { children: ReactNode }) {
-  const access = useInsightsAccess();
-
-  if (access === "resolving") return <InsightsGateSkeleton />;
-  if (access === "granted") return <>{children}</>;
-
-  return <InsightsLockedPage state={access} />;
+  return (
+    <CapabilityGate
+      capability={INSIGHTS_CAPABILITY}
+      skeleton={<InsightsGateSkeleton />}
+      fallback={(state) => <InsightsLockedPage state={state} />}
+    >
+      {children}
+    </CapabilityGate>
+  );
 }
 
 /** Shown while the profile or the plan is still resolving, so no locked page ever flashes. */
