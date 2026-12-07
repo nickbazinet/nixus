@@ -117,7 +117,7 @@ try {
 run(
   `git add apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/Cargo.lock`,
 );
-run(`git commit -m "chore: bump version to ${newVersion}"`);
+run(`git commit -s -m "chore: bump version to ${newVersion}"`);
 run(`git tag ${tag}`);
 
 console.log(`\nCommitted and tagged ${tag}. Pushing...`);
