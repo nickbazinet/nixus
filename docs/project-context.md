@@ -215,6 +215,7 @@ Insights (Spending trends, Year summary, Projection, Retirement) requires the bi
 - **The Insights gate reads `insights` only through `useInsightsAccess`** (backed by the pure `insightsAccessOf`). Never compare `tier`, never reuse `holdsPaidPlan`, and only the `upgrade` state may render a Checkout control.
 - **Playwright specs that open `/insights/*` must call `grantInsights()`** (`apps/desktop/tests/support/insights.ts`); otherwise they land on the locked page.
 - **Insights-only Rust commands start with the capability check**, before taking `DbState`. `get_yearly_summary` stays ungated because Today, Home and Net worth share it.
+- **Putting another feature behind a plan** follows the same pattern: use the `subscription-feature-gate` skill (`.agents/skills/subscription-feature-gate/`).
 
 ## Code Organization Patterns
 

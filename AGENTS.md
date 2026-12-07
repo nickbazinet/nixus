@@ -42,4 +42,5 @@ Project skills live in `.agents/skills/`:
 
 - `dev-standards` — quality gates; run before starting any feature, bugfix or refactor.
 - `version-bump` — bump the app version across every required file.
+- `subscription-feature-gate` — put a feature behind a paid plan (Classic or Advance) end to end: capability, Stripe, existing subscribers, desktop gate, Rust check, account and marketing sites.
 - `bmad-*` — [BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD) planning and build workflows. They read configuration from `_bmad/` and write output to `_bmad-output/`, which is local only and not tracked. Run `bmad-help` to see what is available.
