@@ -35,7 +35,7 @@ jobs:
       NIXUS_APPLE_API_ISSUER: f1f2b689-f93d-454d-bf03-9ea41dfc6db4
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -98,7 +98,7 @@ jobs:
           echo "No libclang.dylib found under $developer" >&2
           exit 1
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
@@ -108,11 +108,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 26
           cache: pnpm
@@ -121,7 +121,7 @@ jobs:
 
       - name: Authenticate to Azure with the GitHub OIDC token
         if: matrix.platform == 'windows-latest'
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
