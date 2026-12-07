@@ -6,6 +6,7 @@ pub mod backup;
 pub mod billing;
 pub mod budget;
 pub mod budget_template;
+pub mod capability_gate;
 pub mod chat;
 pub mod cloud_ai;
 pub mod cloud_link;

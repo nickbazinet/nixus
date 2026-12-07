@@ -1,4 +1,4 @@
-//! The Rust half of the Insights gate (Insights IG-8): defence in depth behind the destination
+//! The Insights wrappers over `capability_gate` (Insights IG-8): defence in depth behind the destination
 //! gate in the webview, so a patched webview cannot read Insights data.
 //!
 //! Every Insights-only command starts with `require_insights().await?`, **before** it takes the
@@ -10,32 +10,25 @@
 //! `get_yearly_summary` is deliberately not gated: Today, Home and Net worth share it and stay
 //! free. Only the Year summary *page* is gated, at the destination.
 
-use crate::entitlements::{self, INSIGHTS};
+use super::capability_gate;
+use crate::entitlements::INSIGHTS;
 use crate::error::AppError;
 
 /// The one refusal every gated command answers, naming the capability and never a plan (billing
 /// AD-12). Recoverable because buying or re-verifying a plan repairs it.
 pub fn insights_refusal() -> AppError {
-    AppError::Billing {
-        code: "premium_required".to_string(),
-        message: "Insights is included with Nixus Cloud Classic and Advance.".to_string(),
-        recoverable: true,
-    }
+    capability_gate::premium_required("Insights is included with Nixus Cloud Classic and Advance.")
 }
 
 pub async fn require_insights() -> Result<(), AppError> {
-    if entitlements::account_capabilities().await.grants(INSIGHTS) {
-        Ok(())
-    } else {
-        Err(insights_refusal())
-    }
+    capability_gate::require(INSIGHTS, insights_refusal).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::entitlements::{
-        EntitlementAnswer, StatedEntitlement, HOSTED_AI, HOUSEHOLD_NET_WORTH, MULTI_DEVICE_SYNC,
+        StatedEntitlement, HOSTED_AI, HOUSEHOLD_NET_WORTH, MULTI_DEVICE_SYNC,
     };
 
     /// The `#[tauri::command]` functions need a `State<DbState>` that no unit test can build, so
@@ -120,30 +113,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_statement_without_insights_is_refused() {
-        let _stated = StatedEntitlement::verified(
-            &[HOSTED_AI, HOUSEHOLD_NET_WORTH, MULTI_DEVICE_SYNC],
-            Some("advance"),
-        );
+    async fn the_wrappers_refuse_without_insights_and_pass_with_it() {
+        {
+            let _stated = StatedEntitlement::verified(
+                &[HOSTED_AI, HOUSEHOLD_NET_WORTH, MULTI_DEVICE_SYNC],
+                Some("advance"),
+            );
+            assert!(matches!(
+                require_insights().await,
+                Err(AppError::Billing { code, .. }) if code == "premium_required"
+            ));
+        }
 
-        assert!(matches!(
-            require_insights().await,
-            Err(AppError::Billing { code, .. }) if code == "premium_required"
-        ));
-    }
-
-    #[tokio::test]
-    async fn an_unestablished_entitlement_is_refused() {
-        let stated = StatedEntitlement::verified(&[INSIGHTS], None);
-        stated.restate(EntitlementAnswer::Unestablished, None);
-
-        assert!(require_insights().await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_statement_with_insights_passes() {
         let _stated = StatedEntitlement::verified(&[INSIGHTS], Some("classic"));
-
         assert!(require_insights().await.is_ok());
     }
 }
