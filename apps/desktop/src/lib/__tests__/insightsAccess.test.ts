@@ -17,7 +17,7 @@ const CLOUD: ActiveProfile = {
 const CLASSIC: BillingEntitlement = {
   established: true,
   tier: "classic",
-  capabilities: ["household_net_worth", "insights", "multi_device_sync"],
+  capabilities: ["car_module", "household_net_worth", "insights", "multi_device_sync"],
 };
 const FREE: BillingEntitlement = { established: true, tier: "free", capabilities: [] };
 const UNESTABLISHED: BillingEntitlement = { established: false, tier: null, capabilities: [] };

@@ -644,8 +644,8 @@ mod tests {
     // --- the capability answer --------------------------------------------------------------
 
     use crate::entitlements::{
-        AccountCapabilities, EntitlementAnswer, StatedEntitlement, HOSTED_AI, HOUSEHOLD_NET_WORTH,
-        INSIGHTS, MULTI_DEVICE_SYNC,
+        AccountCapabilities, EntitlementAnswer, StatedEntitlement, CAR_MODULE, HOSTED_AI,
+        HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC,
     };
 
     fn verified(
@@ -736,7 +736,13 @@ mod tests {
     #[test]
     fn a_verified_grant_is_established_and_carries_its_sorted_names_and_tier() {
         let view = BillingEntitlementView::of(&verified(
-            &[MULTI_DEVICE_SYNC, HOSTED_AI, HOUSEHOLD_NET_WORTH, INSIGHTS],
+            &[
+                CAR_MODULE,
+                MULTI_DEVICE_SYNC,
+                HOSTED_AI,
+                HOUSEHOLD_NET_WORTH,
+                INSIGHTS,
+            ],
             "advance",
         ));
 
@@ -745,6 +751,7 @@ mod tests {
         assert_eq!(
             view.capabilities,
             vec![
+                "car_module",
                 "hosted_ai",
                 "household_net_worth",
                 "insights",
@@ -763,14 +770,19 @@ mod tests {
     #[test]
     fn a_classic_shaped_grant_yields_a_non_empty_capability_list_without_hosted_ai() {
         let view = BillingEntitlementView::of(&verified(
-            &[HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC],
+            &[CAR_MODULE, HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC],
             "classic",
         ));
 
         assert!(view.established);
         assert_eq!(
             view.capabilities,
-            vec!["household_net_worth", "insights", "multi_device_sync"]
+            vec![
+                "car_module",
+                "household_net_worth",
+                "insights",
+                "multi_device_sync"
+            ]
         );
         assert!(!view.capabilities.is_empty(), "this account has a plan");
         assert!(!view.capabilities.contains(&"hosted_ai".to_string()));

@@ -8,7 +8,7 @@
         "currency": "CAD",
         "interval": "month",
         "display_order": 1,
-        "capabilities": ["household_net_worth", "insights", "multi_device_sync"],
+        "capabilities": ["car_module", "household_net_worth", "insights", "multi_device_sync"],
         "monthly_request_limit": null,
         "trial_period_days": null
       },
@@ -20,6 +20,7 @@
         "interval": "month",
         "display_order": 2,
         "capabilities": [
+          "car_module",
           "hosted_ai",
           "household_net_worth",
           "insights",
@@ -36,6 +37,7 @@
         "interval": "month",
         "display_order": 2,
         "capabilities": [
+          "car_module",
           "hosted_ai",
           "household_net_worth",
           "insights",
@@ -49,7 +51,7 @@
   },
   "entitlement_paid": {
     "tier": "advance",
-    "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    "capabilities": ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     "status": "active",
     "current_period_end": 1796083200,
     "monthly_request_limit": 1000,
@@ -78,7 +80,7 @@
   },
   "entitlement_admin_override_over_paid": {
     "tier": "advance",
-    "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    "capabilities": ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     "status": "none",
     "current_period_end": null,
     "monthly_request_limit": 2000,
@@ -96,7 +98,7 @@
   "statement_claims_paid": {
     "sub": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
     "tier": "advance",
-    "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    "capabilities": ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     "monthly_request_limit": 1000,
     "iat": 1795003200,
     "exp": 1795089600,
@@ -133,7 +135,7 @@
   "admin_override_request": {
     "sub": "9b2c4a16-7d58-4f1e-bc33-2a6f0e5d7c91",
     "tier": "advance",
-    "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    "capabilities": ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     "monthly_request_limit": 1000,
     "admin_expires_at": 1797595200,
     "reason": "support_grant_ticket_4821",
@@ -141,7 +143,7 @@
   },
   "admin_override_response": {
     "tier": "advance",
-    "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    "capabilities": ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     "status": "none",
     "current_period_end": null,
     "monthly_request_limit": 1000,

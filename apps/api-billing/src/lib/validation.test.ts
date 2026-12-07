@@ -204,6 +204,7 @@ describe("validateAdminOverrideRequest", () => {
           "multi_device_sync",
           "household_net_worth",
           "insights",
+          "car_module",
         ],
       }).capabilities,
     ).toEqual([...BILLING_CAPABILITIES]);

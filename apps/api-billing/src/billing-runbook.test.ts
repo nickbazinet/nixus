@@ -515,8 +515,8 @@ describe("§3a adding a capability to an existing tier", () => {
   });
 
   it("gives the exact live strings for Classic and Advance and runs dry before --apply", () => {
-    expect(SECTION).toContain("household_net_worth,insights,multi_device_sync");
-    expect(SECTION).toContain("hosted_ai,household_net_worth,insights,multi_device_sync");
+    expect(SECTION).toContain("car_module,household_net_worth,insights,multi_device_sync");
+    expect(SECTION).toContain("car_module,hosted_ai,household_net_worth,insights,multi_device_sync");
     expect(SECTION.indexOf("# dry run")).toBeLessThan(SECTION.indexOf("--apply   # write"));
     expect(SECTION).toContain("AWS_PROFILE=temp");
   });
@@ -524,7 +524,7 @@ describe("§3a adding a capability to an existing tier", () => {
   it("lists all four capabilities in the §5 admin-override example body", () => {
     const override = sectionOf("## 5. The admin override", "## 6.");
     expect(override).toContain(
-      '"capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"]',
+      '"capabilities": ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"]',
     );
   });
 });

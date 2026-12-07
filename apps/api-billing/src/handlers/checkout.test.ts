@@ -46,7 +46,7 @@ const CLASSIC = stripeProduct({
   id: "prod_classic",
   metadata: {
     nixus_tier: "classic",
-    nixus_capabilities: "multi_device_sync,household_net_worth,insights",
+    nixus_capabilities: "car_module,multi_device_sync,household_net_worth,insights",
   },
 });
 
@@ -475,6 +475,7 @@ describe("AD-18: a live subscriber is routed to the portal", () => {
         sk: "ENTITLEMENT",
         tier: "advance",
         capabilities: [
+          "car_module",
           "hosted_ai",
           "household_net_worth",
           "insights",
@@ -484,7 +485,7 @@ describe("AD-18: a live subscriber is routed to the portal", () => {
         source: "admin",
         admin_expires_at: NOW_SECONDS + 86_400,
         stripe_tier: "classic",
-        stripe_capabilities: ["household_net_worth", "insights", "multi_device_sync"],
+        stripe_capabilities: ["car_module", "household_net_worth", "insights", "multi_device_sync"],
         stripe_status: "active",
         statement: "NXS1.a.b",
         version: 3,
@@ -706,7 +707,7 @@ describe("a Price the catalog publishes with a free trial", () => {
     id: "prod_advance",
     metadata: {
       nixus_tier: "advance",
-      nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth,insights",
+      nixus_capabilities: "car_module,hosted_ai,multi_device_sync,household_net_worth,insights",
       nixus_monthly_request_limit: "1000",
     },
   });

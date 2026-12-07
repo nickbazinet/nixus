@@ -20,6 +20,7 @@ import { FakeDocumentClient } from "./testing/fake-dynamo.ts";
 const SUB = "b7f1c2d3-0000-4000-8000-abcdef123456";
 
 const ADVANCE: readonly BillingCapability[] = [
+  "car_module",
   "hosted_ai",
   "household_net_worth",
   "insights",
@@ -27,6 +28,7 @@ const ADVANCE: readonly BillingCapability[] = [
 ];
 
 const CLASSIC: readonly BillingCapability[] = [
+  "car_module",
   "household_net_worth",
   "insights",
   "multi_device_sync",
@@ -62,7 +64,7 @@ describe("parseBillingEntitlement fails closed", () => {
 
   it("reads a well-formed Advance record", () => {
     expect(parseBillingEntitlement(entitlementItem())).toEqual({
-      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+      capabilities: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
       monthly_request_limit: 1000,
       version: 1,
     });
@@ -172,7 +174,7 @@ describe("the billing entitlement read", () => {
     client.queueItem(entitlementItem());
 
     await expect(getBillingEntitlement(SUB)).resolves.toEqual({
-      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+      capabilities: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
       monthly_request_limit: 1000,
       version: 1,
     });

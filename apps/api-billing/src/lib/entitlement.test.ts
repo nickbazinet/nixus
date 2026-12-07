@@ -32,7 +32,7 @@ const ADVANCE = stripeProduct({
   id: "prod_advance",
   metadata: {
     nixus_tier: "advance",
-    nixus_capabilities: "hosted_ai,multi_device_sync,household_net_worth,insights",
+    nixus_capabilities: "car_module,hosted_ai,multi_device_sync,household_net_worth,insights",
     nixus_monthly_request_limit: "1000",
   },
 });
@@ -41,7 +41,7 @@ const CLASSIC = stripeProduct({
   id: "prod_classic",
   metadata: {
     nixus_tier: "classic",
-    nixus_capabilities: "multi_device_sync,household_net_worth,insights",
+    nixus_capabilities: "car_module,multi_device_sync,household_net_worth,insights",
   },
 });
 
@@ -210,7 +210,7 @@ describe("deriveEntitlement", () => {
       }),
     ).toEqual({
       tier: "advance",
-      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+      capabilities: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
       status: "active",
       current_period_end: PERIOD_END,
       monthly_request_limit: 1000,
@@ -280,6 +280,7 @@ describe("deriveEntitlement", () => {
     });
 
     expect(derived.capabilities).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",
@@ -299,7 +300,7 @@ describe("deriveEntitlement", () => {
           }),
         ],
       }).capabilities,
-    ).toEqual(["household_net_worth", "insights", "multi_device_sync"]);
+    ).toEqual(["car_module", "household_net_worth", "insights", "multi_device_sync"]);
   });
 
   /* AD-6's paid-but-capability-less entitlement: the subscription IS recorded
@@ -346,6 +347,7 @@ describe("deriveEntitlement", () => {
     });
 
     expect(derived.capabilities).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",
@@ -380,6 +382,7 @@ describe("deriveEntitlement", () => {
 
     expect(derived.tier).toBe("classic");
     expect(derived.capabilities).toEqual([
+      "car_module",
       "household_net_worth",
       "insights",
       "multi_device_sync",

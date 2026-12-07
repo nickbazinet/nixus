@@ -51,7 +51,7 @@ const CLASSIC = stripeProduct({
   id: "prod_classic",
   metadata: {
     nixus_tier: "classic",
-    nixus_capabilities: "multi_device_sync,household_net_worth,insights",
+    nixus_capabilities: "car_module,multi_device_sync,household_net_worth,insights",
   },
 });
 
@@ -151,7 +151,7 @@ describe("AD-3 the unauthenticated route set is closed and exactly two", () => {
           currency: "CAD",
           interval: "month",
           display_order: 1,
-          capabilities: ["household_net_worth", "insights", "multi_device_sync"],
+          capabilities: ["car_module", "household_net_worth", "insights", "multi_device_sync"],
           monthly_request_limit: null,
           trial_period_days: null,
         },

@@ -180,6 +180,7 @@ describe("the statement format is exactly what the contract declares", () => {
         "multi_device_sync",
         "household_net_worth",
         "insights",
+        "car_module",
       ],
       monthlyRequestLimit: null,
       currentPeriodEnd: null,
@@ -187,6 +188,7 @@ describe("the statement format is exactly what the contract declares", () => {
     });
 
     expect(claims.capabilities).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",

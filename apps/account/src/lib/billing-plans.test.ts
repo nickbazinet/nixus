@@ -209,7 +209,7 @@ describe("tierDisplayName", () => {
 });
 
 describe("capabilityLabel and statusLabel", () => {
-  it.each(["hosted_ai", "household_net_worth", "insights", "multi_device_sync"] as const)(
+  it.each(["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"] as const)(
     "labels the capability %s in both locales",
     (capability) => {
       expect(capabilityLabel(EN.t, capability)).not.toContain("billing.capability");

@@ -88,6 +88,7 @@
   "billing.tier.classic": "Classic",
   "billing.tier.advance": "Advance",
   "billing.tier.unknown": "Forfait Nixus Cloud",
+  "billing.capability.car_module": "Suivi de l’auto : garage, entretien et historique de service",
   "billing.capability.hosted_ai": "Fonctions d'IA exécutées par Nixus",
   "billing.capability.household_net_worth": "Valeur nette du ménage",
   "billing.capability.insights": "Tendances de dépenses, projections et planification de la retraite",

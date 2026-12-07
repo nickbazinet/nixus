@@ -667,6 +667,7 @@ describe("billing contract: closed unions", () => {
     expect(capabilities).toEqual([...capabilities].sort());
     expect(new Set(capabilities).size).toBe(capabilities.length);
     expect(capabilities).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",
@@ -775,8 +776,8 @@ const CAPABILITY_CASES: readonly {
   { name: "an empty array", input: [], expected: [] },
   {
     name: "every known name in reverse order",
-    input: ["multi_device_sync", "insights", "household_net_worth", "hosted_ai"],
-    expected: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    input: ["multi_device_sync", "insights", "household_net_worth", "hosted_ai", "car_module"],
+    expected: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
   },
   {
     name: "non-string entries",
@@ -916,6 +917,7 @@ describe("billing contract: shape checks", () => {
 
 describe("billing contract: capability gating", () => {
   const classic: readonly BillingCapability[] = [
+    "car_module",
     "household_net_worth",
     "insights",
     "multi_device_sync",
@@ -1039,11 +1041,13 @@ describe("billing contract: plan catalog fixture", () => {
   it("grants Classic its three capabilities and Advance all four", () => {
     const [classic, advance] = catalog.plans;
     expect(classic.capabilities).toEqual([
+      "car_module",
       "household_net_worth",
       "insights",
       "multi_device_sync",
     ]);
     expect(advance.capabilities).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",
@@ -1069,6 +1073,7 @@ describe("billing contract: entitlement fixtures", () => {
   it("carries a paid entitlement with a period, a quota and a stored version", () => {
     expect(paid.status).toBe("active");
     expect(paid.capabilities).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",

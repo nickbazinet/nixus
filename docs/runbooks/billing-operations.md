@@ -273,8 +273,8 @@ name the deployed authority cannot parse.
    must all know the name. Wait for `billing-ci.yml` and `account-ci.yml` to go green.
 2. **Owner edits the live Product `nixus_capabilities` in Stripe** (live mode, Dashboard
    only; the field is **replaced**, not merged, so paste the full value). For Insights:
-   - Classic: `household_net_worth,insights,multi_device_sync`
-   - Advance: `hosted_ai,household_net_worth,insights,multi_device_sync`
+   - Classic: `car_module,household_net_worth,insights,multi_device_sync`
+   - Advance: `car_module,hosted_ai,household_net_worth,insights,multi_device_sync`
 3. **Run the §3 check** with `REQUIRED_CAPABILITY=insights` and the stack output
    `ApiEndpoint`. It must print `OK insights` for all five lookup keys.
 4. **Reconverge existing records** with `apps/api-billing/scripts/reconverge-entitlements.ts`
@@ -444,7 +444,7 @@ import json, os
 print(json.dumps({
     "sub": os.environ["TARGET_SUB"],
     "tier": os.environ["OVERRIDE_TIER"],
-    "capabilities": ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    "capabilities": ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     "monthly_request_limit": 1000,
     "admin_expires_at": int(os.environ["EXPIRES_AT"]),
     "reason": os.environ["OVERRIDE_REASON"],

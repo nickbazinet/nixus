@@ -218,6 +218,7 @@ describe("the derived ENTITLEMENT item", () => {
    * Advance. Classic would silently remove the only thing they were given. */
   it("grants the Advance capability set, sorted, with hosted_ai present", () => {
     expect(item[ENTITLEMENT_ATTRIBUTES.capabilities]).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",
@@ -280,6 +281,7 @@ describe("the derived ENTITLEMENT item", () => {
     const record = toEntitlementRecord(item);
 
     expect(record.capabilities).toEqual([
+      "car_module",
       "hosted_ai",
       "household_net_worth",
       "insights",

@@ -25,9 +25,10 @@
  *
  * A capability may be granted before any code consumes it, which this contract explicitly
  * permits. Every member has a consumer today: `insights` gates the Insights destination on the
- * desktop (Classic and above).
+ * desktop (Classic and above), and `car_module` gates the Car module (Classic and above).
  */
 export const BILLING_CAPABILITIES = [
+  "car_module",
   "hosted_ai",
   "household_net_worth",
   "insights",

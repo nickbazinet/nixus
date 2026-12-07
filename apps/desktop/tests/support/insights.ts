@@ -4,8 +4,8 @@ import { grantCapabilities } from "./capabilities";
 export type InsightsGrant = "classic" | "advance";
 
 const CAPABILITIES: Record<InsightsGrant, string[]> = {
-  classic: ["household_net_worth", "insights", "multi_device_sync"],
-  advance: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+  classic: ["car_module", "household_net_worth", "insights", "multi_device_sync"],
+  advance: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
 };
 
 /**

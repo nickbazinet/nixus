@@ -41,11 +41,11 @@ const OLD_CLASSIC = ["household_net_worth", "multi_device_sync"];
 const OLD_ADVANCE = ["hosted_ai", "household_net_worth", "multi_device_sync"];
 
 const PLANS: CatalogPlanView[] = [
-  { tier: "classic", capabilities: ["household_net_worth", "insights", "multi_device_sync"] },
-  { tier: "classic", capabilities: ["household_net_worth", "insights", "multi_device_sync"] },
+  { tier: "classic", capabilities: ["car_module", "household_net_worth", "insights", "multi_device_sync"] },
+  { tier: "classic", capabilities: ["car_module", "household_net_worth", "insights", "multi_device_sync"] },
   {
     tier: "advance",
-    capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+    capabilities: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
   },
 ];
 
@@ -193,12 +193,12 @@ describe("--apply", () => {
     await reconverge({ table, plans: PLANS, ...INSIGHTS_ALL, apply: true, now: NOW });
 
     const classic = table.items.get(`USER#${SUBS.classic}`)!;
-    expect(classic.capabilities).toEqual(["household_net_worth", "insights", "multi_device_sync"]);
+    expect(classic.capabilities).toEqual(["car_module", "household_net_worth", "insights", "multi_device_sync"]);
     expect(classic.statement).toBe("");
     expect(classic.version).toBe(5);
 
     const advance = table.items.get(`USER#${SUBS.advance}`)!;
-    const advanceNames = ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"];
+    const advanceNames = ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"];
     expect(advance.capabilities).toEqual(advanceNames);
     expect(advance.stripe_capabilities).toEqual(advanceNames);
     expect(advance.statement).toBe("");
@@ -301,7 +301,7 @@ describe("an Advance-only run (--tiers=advance)", () => {
     { tier: "classic", capabilities: OLD_CLASSIC },
     {
       tier: "advance",
-      capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+      capabilities: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
     },
   ];
   const CLASSIC_ADMIN = "b7f1c2d3-7055-4c26-8000-abcdef123407";

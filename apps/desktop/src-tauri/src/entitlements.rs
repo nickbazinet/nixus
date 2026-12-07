@@ -64,6 +64,9 @@ impl Serialize for Capability {
     }
 }
 
+/// The Car module: the garage, vehicles, maintenance tasks and service history, and every
+/// surface built on them. Granted by Classic and every higher tier.
+pub const CAR_MODULE: Capability = Capability("car_module");
 /// Hosted AI through Nixus infrastructure.
 pub const HOSTED_AI: Capability = Capability("hosted_ai");
 /// Household net worth: sharing a household ledger (Epics 36-40).
@@ -74,12 +77,17 @@ pub const INSIGHTS: Capability = Capability("insights");
 /// Multi-device sync (SPEC CAP-1, sync AD-14).
 pub const MULTI_DEVICE_SYNC: Capability = Capability("multi_device_sync");
 
-pub const CAPABILITY_COUNT: usize = 4;
+pub const CAPABILITY_COUNT: usize = 5;
 
 /// The closed union, mirroring `BILLING_CAPABILITIES`. Sorted, and pinned sorted by a test so
 /// two representations of the same grant cannot differ by ordering.
-pub const CAPABILITIES: [Capability; CAPABILITY_COUNT] =
-    [HOSTED_AI, HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC];
+pub const CAPABILITIES: [Capability; CAPABILITY_COUNT] = [
+    CAR_MODULE,
+    HOSTED_AI,
+    HOUSEHOLD_NET_WORTH,
+    INSIGHTS,
+    MULTI_DEVICE_SYNC,
+];
 
 /// The statement's format marker. Not a JWT on purpose: there is no negotiable algorithm, so
 /// there is no algorithm-confusion surface and no JOSE stack to carry (AD-9).
@@ -646,7 +654,13 @@ mod tests {
         EntitlementStatementClaims {
             sub: SUBJECT.to_string(),
             tier: "advance".to_string(),
-            capabilities: vec![HOSTED_AI, HOUSEHOLD_NET_WORTH, INSIGHTS, MULTI_DEVICE_SYNC],
+            capabilities: vec![
+                CAR_MODULE,
+                HOSTED_AI,
+                HOUSEHOLD_NET_WORTH,
+                INSIGHTS,
+                MULTI_DEVICE_SYNC,
+            ],
             monthly_request_limit: Some(500),
             iat: NOW - 60,
             exp: NOW - 60 + ENTITLEMENT_STATEMENT_TTL_SECONDS,
@@ -991,6 +1005,7 @@ mod tests {
 
     #[test]
     fn the_capability_names_are_the_ones_the_spec_pins() {
+        assert_eq!(CAR_MODULE.name(), "car_module");
         assert_eq!(HOSTED_AI.name(), "hosted_ai");
         assert_eq!(HOUSEHOLD_NET_WORTH.name(), "household_net_worth");
         assert_eq!(INSIGHTS.name(), "insights");
@@ -1386,7 +1401,7 @@ mod tests {
     #[tokio::test]
     async fn the_surface_read_carries_the_tier_the_gate_drops() {
         let stated = StatedEntitlement::verified(
-            &[MULTI_DEVICE_SYNC, HOUSEHOLD_NET_WORTH, INSIGHTS],
+            &[MULTI_DEVICE_SYNC, HOUSEHOLD_NET_WORTH, INSIGHTS, CAR_MODULE],
             Some("classic"),
         );
 
@@ -1396,7 +1411,12 @@ mod tests {
         assert_eq!(surface.tier.as_deref(), Some("classic"));
         assert_eq!(
             surface.capability_names(),
-            vec!["household_net_worth", "insights", "multi_device_sync"],
+            vec![
+                "car_module",
+                "household_net_worth",
+                "insights",
+                "multi_device_sync"
+            ],
             "declared-union order, which is sorted"
         );
         assert_eq!(
@@ -1404,7 +1424,8 @@ mod tests {
             AccountCapabilities::from_capabilities(&[
                 MULTI_DEVICE_SYNC,
                 HOUSEHOLD_NET_WORTH,
-                INSIGHTS
+                INSIGHTS,
+                CAR_MODULE
             ]),
             "the gate reads the same grant from the same source"
         );

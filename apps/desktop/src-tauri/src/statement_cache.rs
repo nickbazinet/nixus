@@ -484,6 +484,7 @@ mod tests {
         statement_for(
             SUBJECT_A,
             &[
+                "car_module",
                 "hosted_ai",
                 "household_net_worth",
                 "insights",
@@ -496,7 +497,12 @@ mod tests {
     fn classic_statement() -> String {
         statement_for(
             SUBJECT_A,
-            &["household_net_worth", "insights", "multi_device_sync"],
+            &[
+                "car_module",
+                "household_net_worth",
+                "insights",
+                "multi_device_sync",
+            ],
         )
     }
 

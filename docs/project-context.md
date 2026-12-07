@@ -217,6 +217,16 @@ Insights (Spending trends, Year summary, Projection, Retirement) requires the bi
 - **Insights-only Rust commands start with the capability check**, before taking `DbState`. `get_yearly_summary` stays ungated because Today, Home and Net worth share it.
 - **Putting another feature behind a plan** follows the same pattern: use the `subscription-feature-gate` skill (`.agents/skills/subscription-feature-gate/`).
 
+### 15. The Car Module Is A Capability-Gated Feature
+
+The Car module (the `/car` destination: garage, vehicles, maintenance tasks, service history, and every surface built on them) requires the billing capability `car_module` (Classic and Advance). It was free before; at release it is a hard cut: nothing is deleted, saved vehicles and service logs return on upgrade, and no "this moved" notice is shown.
+
+- **The Car gate reads `car_module` only through `useCarModuleAccess`** (a thin wrapper over `useCapabilityAccess`). Never compare `tier`, and only the `upgrade` state may render a Checkout control. "Couldn't verify" (`unverified`) never sells.
+- **Every surface that reads car data is gated, not only `/car`.** The `/car` layout route renders the locked page instead of its children, and the Home attention list, the Home car recommendation, the Home "at a glance" car tile and the car AI agent stay quiet until the capability is `granted`. Their `useMaintenance` calls are disabled (`enabled: false`) while locked, so no gated `invoke` fires.
+- **Playwright specs that open `/car/*` or read car data on Home must call `grantCarModule()`** (`apps/desktop/tests/support/carModule.ts`); otherwise they land on the locked page.
+- **Car-only Rust commands start with the capability check**, before taking `DbState` (`commands/car_module_gate.rs`). The shared reads that free surfaces use stay ungated and are pinned by a test.
+- **Putting another feature behind a plan** follows the same pattern: use the `subscription-feature-gate` skill (`.agents/skills/subscription-feature-gate/`).
+
 ## Code Organization Patterns
 
 ### Desktop App Structure

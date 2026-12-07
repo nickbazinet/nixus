@@ -249,8 +249,9 @@ describe("ProfileMenu plan management", () => {
     }
   };
 
-  const CLASSIC: BillingCapability[] = ["household_net_worth", "insights", "multi_device_sync"];
+  const CLASSIC: BillingCapability[] = ["car_module", "household_net_worth", "insights", "multi_device_sync"];
   const ADVANCE: BillingCapability[] = [
+    "car_module",
     "hosted_ai",
     "household_net_worth",
     "insights",

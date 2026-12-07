@@ -12,12 +12,12 @@ export const FREE_PLAN = { established: true, tier: "free", capabilities: [] as 
 export const CLASSIC_PLAN = {
   established: true,
   tier: "classic",
-  capabilities: ["household_net_worth", "insights", "multi_device_sync"],
+  capabilities: ["car_module", "household_net_worth", "insights", "multi_device_sync"],
 };
 export const ADVANCE_PLAN = {
   established: true,
   tier: "advance",
-  capabilities: ["hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
+  capabilities: ["car_module", "hosted_ai", "household_net_worth", "insights", "multi_device_sync"],
 };
 
 /** The four commands that read the user's Insights data. None may fire while a page is locked. */

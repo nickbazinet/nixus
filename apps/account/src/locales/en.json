@@ -88,6 +88,7 @@
   "billing.tier.classic": "Classic",
   "billing.tier.advance": "Advance",
   "billing.tier.unknown": "Nixus Cloud plan",
+  "billing.capability.car_module": "Car upkeep: garage, maintenance and service history",
   "billing.capability.hosted_ai": "AI features run by Nixus",
   "billing.capability.household_net_worth": "Household net worth",
   "billing.capability.insights": "Spending trends, forecasts and retirement planning",
