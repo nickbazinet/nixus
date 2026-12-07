@@ -7,6 +7,7 @@ import {
   AlertTitle,
   Button,
 } from "@nixus/shared";
+import { useCarModuleAccess } from "@/hooks/useCarModuleAccess";
 import {
   useRecentlyDeleted,
   useRestoreDeleted,
@@ -38,6 +39,9 @@ const TYPE_KEYS: Record<string, string> = {
   recurring_income_templates: "recentlyDeleted.typeRecurringIncome",
   vehicles: "recentlyDeleted.typeVehicle",
 };
+
+/** The tables that belong to the Car module; they are listed only when the plan includes it. */
+const CAR_TABLES: ReadonlySet<string> = new Set(["maintenance_service_logs", "vehicles"]);
 
 function groupByType(items: RecentlyDeletedItem[]): [string, RecentlyDeletedItem[]][] {
   const groups = new Map<string, RecentlyDeletedItem[]>();
@@ -75,8 +79,12 @@ export function RecentlyDeletedSettings() {
     });
   };
 
+  const carAccess = useCarModuleAccess();
   const view = deleted.data;
-  const groups = groupByType(view?.items ?? []);
+  const items = (view?.items ?? []).filter(
+    (item) => carAccess === "granted" || !CAR_TABLES.has(item.table_name),
+  );
+  const groups = groupByType(items);
 
   return (
     <SettingsSection heading={t("recentlyDeleted.sectionHeading")} icon={Trash2}>
@@ -130,7 +138,7 @@ export function RecentlyDeletedSettings() {
             />
           )}
 
-          {view !== undefined && view.sync_available && view.items.length === 0 && (
+          {view !== undefined && view.sync_available && items.length === 0 && (
             <SettingRow
               title={t("recentlyDeleted.emptyTitle")}
               description={t("recentlyDeleted.emptyBody")}

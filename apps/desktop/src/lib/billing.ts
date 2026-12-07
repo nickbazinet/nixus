@@ -31,6 +31,9 @@ export const HOSTED_AI_CAPABILITY: BillingCapability = "hosted_ai";
 /** The Insights destination (Spending trends, Year summary, Projection, Retirement). */
 export const INSIGHTS_CAPABILITY: BillingCapability = "insights";
 
+/** The Car module (garage, vehicles, maintenance, service history). */
+export const CAR_MODULE_CAPABILITY: BillingCapability = "car_module";
+
 /**
  * `get_billing_entitlement`'s wire shape, mirroring Rust's `BillingEntitlementView`.
  *

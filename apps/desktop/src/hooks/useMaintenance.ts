@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { useCarModuleAccess } from "@/hooks/useCarModuleAccess";
 import { queryKeys } from "@/lib/constants";
 import type {
   Vehicle,
@@ -13,9 +14,17 @@ import type {
   MaintenanceTaskWithStatus,
 } from "@/lib/types";
 
+/**
+ * The garage, with its tasks. Reads nothing until the plan includes the Car module, so Home and
+ * every other free surface that shows car data stays quiet (and fires no car command) while it is
+ * locked, resolving or unverified.
+ */
 export function useMaintenance() {
+  const access = useCarModuleAccess();
+
   return useQuery({
     queryKey: queryKeys.maintenance,
+    enabled: access === "granted",
     queryFn: async () => {
       const vehicles = await invoke<Vehicle[]>("get_vehicles");
       return Promise.all(

@@ -20,7 +20,7 @@ export type CapabilityAccess =
 export function capabilityAccessOf(
   capability: BillingCapability,
   input: {
-    profile: ActiveProfile | undefined;
+    profile: ActiveProfile | null | undefined;
     resolving: boolean;
     sessionLoggedIn: boolean;
     entitlement: BillingEntitlement;
@@ -31,7 +31,7 @@ export function capabilityAccessOf(
   if (resolving) return "resolving";
   if (holdsCapability(entitlement, capability)) return "granted";
   if (profile?.kind === "local") return "local_profile";
-  if (profile !== undefined && (!profile.is_signed_in || !sessionLoggedIn)) return "signed_out";
+  if (profile !== undefined && profile !== null && (!profile.is_signed_in || !sessionLoggedIn)) return "signed_out";
   if (lacksCapability(entitlement, capability)) return "upgrade";
   return "unverified";
 }

@@ -37,6 +37,9 @@ export const AGENT_ICONS: Record<string, LucideIcon> = {
 
 export const DEFAULT_AGENT_ID = "budget-helper";
 
+/** The agent that answers from the garage, so it belongs to the Car module. */
+export const CAR_AGENT_ID = "car-maintenance";
+
 /* `DestinationNav` and `FloatingChatBar` are app-wide chrome, so a pending or failed query must
  * never leave them with an empty agent list. Seeding with the one agent whose id is already a
  * compile-time constant keeps navigation populated from the first paint, and — because

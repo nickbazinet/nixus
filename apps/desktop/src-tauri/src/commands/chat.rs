@@ -10,6 +10,7 @@ use crate::ai::backend::{AiAttachment, AiTurn};
 use crate::ai::chat as chat_ai;
 use crate::ai::context;
 use crate::ai::{clone_provider, AiState};
+use crate::commands::car_module_gate;
 use crate::commands::home;
 use crate::db::account as account_db;
 use crate::db::asset as asset_db;
@@ -157,6 +158,11 @@ pub async fn send_chat_message(
     agent_id: String,
     attachment_path: Option<String>,
 ) -> Result<SendMessageResult, AppError> {
+    // The car agent answers from the garage, so it is part of the Car module.
+    if agent_id == agents::CAR_AGENT_ID {
+        car_module_gate::require_car_module().await?;
+    }
+
     // Read and re-validate before anything is written: an unusable file must not leave
     // a conversation row behind, and must never reach the port (and so never charge a
     // quota unit). The bytes stay in this function's frame — the path is dropped here

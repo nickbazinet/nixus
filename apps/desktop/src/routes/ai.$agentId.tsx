@@ -20,7 +20,8 @@ import { ChatMessageBubble } from "@/components/chat/ChatMessageBubble";
 import { ConversationListPanel } from "@/components/chat/ConversationListPanel";
 import { useChat } from "@/hooks/useChat";
 import { useChatAttachment } from "@/hooks/useChatAttachment";
-import { useAgents, setLastUsedAgentId } from "@/lib/agents";
+import { CarGate } from "@/components/car/CarGate";
+import { CAR_AGENT_ID, useAgents, setLastUsedAgentId } from "@/lib/agents";
 import { hostedAiMessageKey, hostedAiNeedsSignIn } from "@/lib/appError";
 
 export const Route = createFileRoute("/ai/$agentId")({
@@ -290,7 +291,7 @@ function AgentChatPage() {
     });
   };
 
-  return (
+  const content = (
     <div className="flex h-full min-h-0 overflow-hidden">
       {/* Same 1280 measure as every other surface so the rail lines up with the sub-tabs above it.
         * Nothing here carries bottom padding: the composer has to reach the viewport edge. */}
@@ -317,4 +318,6 @@ function AgentChatPage() {
       </div>
     </div>
   );
+
+  return agentId === CAR_AGENT_ID ? <CarGate>{content}</CarGate> : content;
 }

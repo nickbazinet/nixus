@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use tauri::{AppHandle, State};
 
+use super::car_module_gate;
 use crate::datasets;
 use crate::db::audit as audit_db;
 use crate::db::maintenance as maintenance_db;
@@ -30,8 +31,8 @@ pub fn get_maintenance_task_baselines() -> Vec<MaintenanceTaskBaseline> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn create_vehicle(
-    state: State<DbState>,
+pub async fn create_vehicle(
+    state: State<'_, DbState>,
     odometer_km: i64,
     make: Option<String>,
     model: Option<String>,
@@ -39,6 +40,7 @@ pub fn create_vehicle(
     use_default_template: Option<bool>,
     custom_tasks: Option<Vec<CreateMaintenanceTaskInput>>,
 ) -> Result<Vehicle, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -66,7 +68,8 @@ pub fn create_vehicle(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_vehicles(state: State<DbState>) -> Result<Vec<Vehicle>, AppError> {
+pub async fn get_vehicles(state: State<'_, DbState>) -> Result<Vec<Vehicle>, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -76,7 +79,8 @@ pub fn get_vehicles(state: State<DbState>) -> Result<Vec<Vehicle>, AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_vehicle(state: State<DbState>, id: i64) -> Result<VehicleWithTasks, AppError> {
+pub async fn get_vehicle(state: State<'_, DbState>, id: i64) -> Result<VehicleWithTasks, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -86,13 +90,14 @@ pub fn get_vehicle(state: State<DbState>, id: i64) -> Result<VehicleWithTasks, A
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn update_vehicle(
-    state: State<DbState>,
+pub async fn update_vehicle(
+    state: State<'_, DbState>,
     id: i64,
     make: Option<String>,
     model: Option<String>,
     year: Option<i32>,
 ) -> Result<Vehicle, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -117,7 +122,8 @@ pub fn update_vehicle(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn delete_vehicle(state: State<DbState>, id: i64) -> Result<(), AppError> {
+pub async fn delete_vehicle(state: State<'_, DbState>, id: i64) -> Result<(), AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -133,11 +139,12 @@ pub fn delete_vehicle(state: State<DbState>, id: i64) -> Result<(), AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn update_vehicle_odometer(
-    state: State<DbState>,
+pub async fn update_vehicle_odometer(
+    state: State<'_, DbState>,
     vehicle_id: i64,
     odometer_km: i64,
 ) -> Result<VehicleWithTasks, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -145,12 +152,13 @@ pub fn update_vehicle_odometer(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn update_maintenance_task(
-    state: State<DbState>,
+pub async fn update_maintenance_task(
+    state: State<'_, DbState>,
     task_id: i64,
     interval_km: i64,
     interval_months: i64,
 ) -> Result<MaintenanceTaskWithStatus, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -160,10 +168,11 @@ pub fn update_maintenance_task(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn add_maintenance_task(
-    state: State<DbState>,
+pub async fn add_maintenance_task(
+    state: State<'_, DbState>,
     input: AddMaintenanceTaskInput,
 ) -> Result<MaintenanceTaskWithStatus, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -171,10 +180,11 @@ pub fn add_maintenance_task(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_service_history(
-    state: State<DbState>,
+pub async fn get_service_history(
+    state: State<'_, DbState>,
     vehicle_id: i64,
 ) -> Result<Vec<MaintenanceServiceLogEntry>, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -184,10 +194,11 @@ pub fn get_service_history(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn log_maintenance_service(
-    state: State<DbState>,
+pub async fn log_maintenance_service(
+    state: State<'_, DbState>,
     input: LogMaintenanceServiceInput,
 ) -> Result<LogServiceResult, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -220,10 +231,11 @@ pub fn log_maintenance_service(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn log_custom_service(
-    state: State<DbState>,
+pub async fn log_custom_service(
+    state: State<'_, DbState>,
     input: LogCustomServiceInput,
 ) -> Result<LogCustomServiceResult, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -301,10 +313,11 @@ pub(crate) fn update_service_log_inner(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn update_service_log(
-    state: State<DbState>,
+pub async fn update_service_log(
+    state: State<'_, DbState>,
     input: UpdateServiceLogInput,
 ) -> Result<UpdateServiceLogResult, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -333,10 +346,11 @@ pub(crate) fn delete_service_log_inner(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn delete_service_log(
-    state: State<DbState>,
+pub async fn delete_service_log(
+    state: State<'_, DbState>,
     log_id: i64,
 ) -> Result<DeleteServiceLogResult, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -344,9 +358,10 @@ pub fn delete_service_log(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_maintenance_alert_summary(
-    state: State<DbState>,
+pub async fn get_maintenance_alert_summary(
+    state: State<'_, DbState>,
 ) -> Result<MaintenanceAlertSummary, AppError> {
+    car_module_gate::require_car_module().await?;
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -375,13 +390,15 @@ fn resolve_catalog_root(app: &AppHandle) -> Result<PathBuf, AppError> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_vehicle_catalog_status(app: AppHandle) -> Result<VehicleCatalogStatus, AppError> {
+pub async fn get_vehicle_catalog_status(app: AppHandle) -> Result<VehicleCatalogStatus, AppError> {
+    car_module_gate::require_car_module().await?;
     let app_data_dir = resolve_catalog_root(&app)?;
     Ok(catalog::get_catalog_status(&app_data_dir))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_vehicle_makes(app: AppHandle) -> Result<Vec<VehicleMake>, AppError> {
+pub async fn get_vehicle_makes(app: AppHandle) -> Result<Vec<VehicleMake>, AppError> {
+    car_module_gate::require_car_module().await?;
     let app_data_dir = resolve_catalog_root(&app)?;
     Ok(catalog::get_cached_makes(&app_data_dir))
 }
@@ -392,6 +409,7 @@ pub async fn get_vehicle_models(
     make: String,
     year: i32,
 ) -> Result<Vec<VehicleModel>, AppError> {
+    car_module_gate::require_car_module().await?;
     catalog::validate_catalog_make(&make)?;
     catalog::validate_catalog_year(year)?;
     let app_data_dir = resolve_catalog_root(&app)?;

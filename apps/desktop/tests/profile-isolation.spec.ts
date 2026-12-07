@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantCarModule } from "./support/carModule";
 
 /**
  * Epic 34's deliverable is isolation, and isolation is the one thing a per-test global fixture
@@ -769,6 +770,7 @@ test.describe("isolation across repeated switching", () => {
     // Both profiles are seeded as already-populated: this test is about isolation, and a profile
     // still sitting in the wizard has no dashboard figures to compare. The unonboarded-on-creation
     // behaviour is its own test below.
+    await grantCarModule(page);
     await setupIsolationMock(page, {
       datasets: [DEFAULT_ENTRY],
       seeds: POPULATED_SEEDS,

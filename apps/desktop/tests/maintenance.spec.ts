@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from "@playwright/test";
+import { grantCarModule } from "./support/carModule";
 
 const yearlySummaryMock = {
   year: 2026,
@@ -30,6 +31,7 @@ async function setupMaintenanceTauriMock(
     failCommands?: string[];
   }
 ) {
+  await grantCarModule(page);
   await page.addInitScript(({ seedVehicles, yearlyMock, catalog, failCommands }) => {
     const catalogAvailable = catalog?.available ?? false;
     const catalogStale = catalog?.stale ?? false;

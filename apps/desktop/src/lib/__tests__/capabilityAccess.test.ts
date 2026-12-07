@@ -20,15 +20,15 @@ function entitlement(capabilities: BillingCapability[], established = true): Bil
 const UNESTABLISHED = entitlement([], false);
 const FREE = entitlement([]);
 
-const CAPABILITIES: BillingCapability[] = ["insights", "hosted_ai"];
+const CAPABILITIES: BillingCapability[] = ["insights", "hosted_ai", "car_module"];
 
 describe.each(CAPABILITIES)("capabilityAccessOf(%s)", (capability) => {
-  const other: BillingCapability = capability === "insights" ? "hosted_ai" : "insights";
+  const other: BillingCapability = capability === "hosted_ai" ? "insights" : "hosted_ai";
   const HOLDER = entitlement([capability, "household_net_worth", "multi_device_sync"]);
   const OTHER_ONLY = entitlement([other]);
 
   function access(
-    profile: ActiveProfile | undefined,
+    profile: ActiveProfile | null | undefined,
     ent: BillingEntitlement,
     options: { resolving?: boolean; sessionLoggedIn?: boolean } = {},
   ) {
@@ -46,6 +46,11 @@ describe.each(CAPABILITIES)("capabilityAccessOf(%s)", (capability) => {
         expect(access(profile, ent, { resolving: true })).toBe("resolving");
       }
     }
+  });
+
+  it("treats a null profile like one that has not loaded, and never throws", () => {
+    expect(access(null, FREE)).toBe("upgrade");
+    expect(access(null, HOLDER)).toBe("granted");
   });
 
   it("grants an entitlement that carries the capability", () => {

@@ -17,6 +17,7 @@ import { daysLeftInMonth, monthName } from "@/components/dashboard/monthPace";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
 import { useBudgetSummary } from "@/hooks/useDashboard";
 import { useIncomeTotal } from "@/hooks/useIncome";
+import { useCarModuleAccess } from "@/hooks/useCarModuleAccess";
 import { useMaintenance } from "@/hooks/useMaintenance";
 import { useCurrentNetWorth, useRecentNetWorthSnapshots } from "@/hooks/useNetWorth";
 import { currentMonth } from "@/hooks/useHomeOverview";
@@ -38,6 +39,8 @@ export function AtAGlance() {
   const budget = useBudgetSummary(year, month);
   const income = useIncomeTotal(year, month);
   const vehicles = useMaintenance();
+  const carAccess = useCarModuleAccess();
+  const carLocked = carAccess !== "granted" && carAccess !== "resolving";
 
   const history = snapshots.data ?? [];
 
@@ -147,20 +150,24 @@ export function AtAGlance() {
         icon={Car}
         label={t("home.glance.car")}
         value={
-          fleet.vehicleCount === 0
+          carLocked
+            ? t("home.glance.carLocked")
+            : fleet.vehicleCount === 0
             ? t("home.glance.carNone")
             : fleet.needsAttentionCount > 0
               ? t("home.glance.carAttention", { count: fleet.needsAttentionCount })
               : t("home.glance.carOnTrack")
         }
         caption={
-          fleet.vehicleCount === 0
+          carLocked
+            ? t("home.glance.carLockedBody")
+            : fleet.vehicleCount === 0
             ? t("home.glance.carNoneBody")
             : t("home.glance.carVehicles", { count: fleet.vehicleCount })
         }
         href="/car"
         linkLabel={t("home.glance.openCar")}
-        isLoading={vehicles.isLoading}
+        isLoading={vehicles.isLoading || carAccess === "resolving"}
         data-testid="home-glance-car"
       />
     </div>

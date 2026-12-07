@@ -1,6 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantCarModule } from "./support/carModule";
 
 async function setupTauriMock(page: Page) {
+  await grantCarModule(page);
   await page.addInitScript(() => {
     type EventCallback = (event: { event: string; payload: unknown; id: number }) => void;
     const eventListeners: Record<string, EventCallback[]> = {};

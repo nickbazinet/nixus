@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { grantCarModule } from "./support/carModule";
 
 /**
  * The AI-generated Home dashboard (PRD FR-1..FR-11), driven through the real UI against a stateful
@@ -764,6 +765,7 @@ test.describe("Home dashboard — chat mode and view mode", () => {
 
 test.describe("Home dashboard — pre-built sections", () => {
   test("needs attention lists what is over, due and stale, worst first", async ({ page }) => {
+    await grantCarModule(page);
     await setupHomeMock(page, { overview: true });
     await page.goto("/home");
 
@@ -802,6 +804,7 @@ test.describe("Home dashboard — pre-built sections", () => {
   });
 
   test("at a glance shows each module's state and opens it", async ({ page }) => {
+    await grantCarModule(page);
     await setupHomeMock(page, { overview: true });
     await page.goto("/home");
     await expect(page.getByTestId("home-glance-net-worth")).toContainText("$44,100.00");
@@ -859,6 +862,7 @@ test.describe("Home dashboard — pre-built sections", () => {
   });
 
   test("a non-premium hero pitches the missing capability and the rest of Home stays live", async ({ page }) => {
+    await grantCarModule(page);
     await setupHomeMock(page, { access: "not_premium", overview: true });
     await page.goto("/home");
     // No prompt to type into: the panel is a pitch, not a disabled field.
@@ -879,6 +883,7 @@ test.describe("Home dashboard — pre-built sections", () => {
   });
 
   test("dismissing the upgrade pitch hides it for good, keeping the upkeep links", async ({ page }) => {
+    await grantCarModule(page);
     await setupHomeMock(page, { access: "not_premium", overview: true });
     await page.goto("/home");
     await page.getByTestId("home-upgrade-dismiss").click();
