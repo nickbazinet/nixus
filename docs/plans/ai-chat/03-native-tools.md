@@ -446,3 +446,21 @@ pub enum PreviewValue { Text(String), Cents(i64), Date(String), Category(String)
 - A two-lookup question works on hosted and on BYO Bedrock, and the conversation looks the same
   after a reload.
 - A card can only execute the parameters that were proposed and validated.
+
+## Implementation notes
+
+Where the code disagreed with the plan above, or the plan left a choice open, this is what was built.
+
+- **Stop reason name.** The capped answer ends with `FinishReason::LookupLimit` (`lookup_limit` on the wire), not `Other`, so the UI can say why without guessing.
+- **A new direct dependency.** `aws-smithy-types` is now a direct dependency of the desktop crate, only for `Document`, which the Bedrock SDK does not re-export. It was already in `Cargo.lock`.
+- **The attachment moves on the last call.** The "No more lookups…" text block makes the final tool-result turn the newest user turn with text, so the file follows it there. Tool results stay first in the message, then the file, then the text.
+- **Proposal checks are the write's own, plus two.** The proposal and the write call the same `plan_*` readers. A `create_expense` date is now validated as `YYYY-MM-DD` and `amount_cents` accepts a quoted integer, on both sides. A proposal for a category that already exists is refused (the write still treats a repeat as a no-op), and a batch is refused whole if any item is invalid.
+- **Confirmation is one write.** The action, its audit row, its `tool_result` and the chat line are a single transaction, not two, so a failed settle cannot leave an executed action unanswered. A failure writes its own `failed` result and the fixed failure line, so the id cannot be replayed.
+- **No `ToolStarted` for a change tool.** A change tool is not a step; it surfaces as a card once checked. A Stop while a call is still streaming now keeps the text written before it, because the text is persisted with the call's row only once the reply is whole.
+- **Reload.** `get_chat_transcript` returns messages made of parts. A lookup asked for and never answered (the cap, a crash) is shown as the "stopped after several lookups" note. The note line after a cancelled or failed card is worded by the webview, not shown from the stored English line.
+- **Regenerate** is refused once a proposal has a settled result, because a card from native tools is a tool row, not a second answer.
+- **The Home bar's chat** (budget helper, car upkeep) uses the same events, so it renders proposals too, confirmed by id against the chat conversation. The Home composer itself is unchanged.
+- **History rule kept, with a consequence.** A proposal the user never acts on, followed by a new question, is a tool row before the newest `chat` row, so the model no longer sees it. The dangling-tool-use rule covers rows still inside the window (a stopped turn, a retry). If this matters, the fix is to keep unsettled proposals in the window, which changes the rule in `db/chat.rs`.
+- **Stable block size.** The budget helper's stable block is about 2,400 characters (roughly 600 tokens) and the car agent's about 3,900. The checkpoint minimum is measured cumulatively, tools first, so the 1-hour system checkpoint sits behind about 2,100 tokens of tools plus prompt for the budget helper and about 1,350 for the car agent. The tools checkpoint alone is about 1,500 tokens for the budget helper and under the minimum for the car agent, where it is simply not used. These are character estimates; confirm with `cache_write_input_tokens` after deploy.
+- **Lambda.** `tool_use` names are not checked against `tools`; `tool_result` text must be non-blank; a trailing assistant message may not hold a `tool_use`.
+- **Playwright.** The Phase 1 helper `tests/support/chatChannel.ts` does not exist in the repo; the specs carry their own channel mocks.
