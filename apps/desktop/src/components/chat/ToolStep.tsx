@@ -88,7 +88,9 @@ export function ToolStep({ part }: { part: DynamicToolUIPart }) {
 
   const title = finished
     ? [t(`chat.tool.${key}.done`), ...segments].join(" · ")
-    : t(`chat.tool.${key}.running`);
+    : failed
+      ? t("chat.tool.error")
+      : t(`chat.tool.${key}.running`);
 
   const icon = finished ? (
     <CircleCheck className="size-4 text-good" />
@@ -99,7 +101,11 @@ export function ToolStep({ part }: { part: DynamicToolUIPart }) {
   );
 
   return (
-    <Tool data-testid="tool-step" data-state={part.state}>
+    <Tool
+      data-testid="tool-step"
+      data-state={part.state}
+      className={failed ? "border-over-ink/40 bg-over-bg" : undefined}
+    >
       <ToolHeader icon={icon}>{title}</ToolHeader>
       {summary && (
         <ToolContent>

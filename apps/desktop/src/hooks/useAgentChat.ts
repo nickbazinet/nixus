@@ -2,17 +2,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useChat } from "@ai-sdk/react";
-import { isTextUIPart } from "ai";
+import { isDynamicToolUIPart, isTextUIPart } from "ai";
 import { useTranslation } from "react-i18next";
 import { parseActionFromContent, type ActionPayload } from "@/components/chat/ActionCard";
 import { queryKeys } from "@/lib/constants";
 import {
   chatActionInvalidationKeys,
   inferChatActionOutcomes,
+  isChatActionType,
   type ChatActionOutcome,
 } from "@/lib/chatActions";
 import { narrowChatError, type ChatError } from "@/lib/chatError";
-import type { ChatUiMessage, ToolSummary } from "@/lib/chatStream";
+import { proposalPart, type DynamicToolPart } from "@/lib/chatProposal";
+import type {
+  ActionPreview,
+  ChatUiMessage,
+  ProposalState,
+  ToolSummary,
+} from "@/lib/chatStream";
 import {
   TauriChatTransport,
   type ChatRequestBody,
@@ -30,12 +37,25 @@ export interface ChatAttachment {
   readonly name: string;
 }
 
-interface StoredChatMessage {
+/** One part of a stored message, as `get_chat_transcript` rebuilds it from the stored rows. */
+export type TranscriptPart =
+  | { type: "text"; text: string }
+  | { type: "tool"; call_id: string; tool: string; summary: ToolSummary; is_error: boolean }
+  | {
+      type: "proposal";
+      call_id: string;
+      action_type: string;
+      preview: ActionPreview | null;
+      state: ProposalState;
+    }
+  | { type: "lookup_limit" };
+
+export interface TranscriptMessage {
   id: number;
   role: "user" | "assistant";
-  content: string;
-  /** The lookups that led to this answer, rebuilt by the backend from the stored exchange. */
-  tool_steps?: { tool: string; summary: ToolSummary }[];
+  parts: TranscriptPart[];
+  /** The line the app wrote after a card was acted on. */
+  note?: ProposalState;
 }
 
 interface UseAgentChatOptions {
@@ -43,40 +63,80 @@ interface UseAgentChatOptions {
   initialConversationId?: number;
 }
 
+type MessagePart = ChatUiMessage["parts"][number];
+
 function textMessage(
   id: string,
   role: "user" | "assistant",
   text: string,
-  actionOutcome?: ChatActionOutcome,
-  toolSteps: NonNullable<StoredChatMessage["tool_steps"]> = []
+  metadata?: ChatUiMessage["metadata"]
 ): ChatUiMessage {
   return {
     id,
     role,
-    parts: [
-      ...toolSteps.map((step, index): ChatUiMessage["parts"][number] => ({
-        type: "dynamic-tool",
-        toolName: step.tool,
-        toolCallId: `${id}-tool-${index}`,
-        state: "output-available",
-        input: {},
-        output: step.summary,
-      })),
-      { type: "text", text, state: "done" },
-    ],
-    ...(actionOutcome ? { metadata: { actionOutcome } } : {}),
+    parts: [{ type: "text", text, state: "done" }],
+    ...(metadata ? { metadata } : {}),
   };
 }
 
-/** Stored rows as messages, with each settled card collapsed to what became of it. */
-export function historyToUiMessages(history: readonly StoredChatMessage[]): ChatUiMessage[] {
+function partFromTranscript(part: TranscriptPart): MessagePart | null {
+  switch (part.type) {
+    case "text":
+      return { type: "text", text: part.text, state: "done" };
+    case "tool":
+      return part.is_error
+        ? {
+            type: "dynamic-tool",
+            toolName: part.tool,
+            toolCallId: part.call_id,
+            state: "output-error",
+            input: {},
+            errorText: "error",
+          }
+        : {
+            type: "dynamic-tool",
+            toolName: part.tool,
+            toolCallId: part.call_id,
+            state: "output-available",
+            input: {},
+            output: part.summary,
+          };
+    case "proposal":
+      return proposalPart(part.call_id, part.action_type, part.preview, part.state);
+    case "lookup_limit":
+      return null;
+  }
+}
+
+/**
+ * The stored conversation as messages, parts and all, so a reloaded conversation shows the same
+ * lookups, cards and notes the live one did. A card from before native tools is still plain text
+ * with a fence in it, and the next row decides how it ended.
+ */
+export function transcriptToUiMessages(transcript: readonly TranscriptMessage[]): ChatUiMessage[] {
+  const plainText = (message: TranscriptMessage) =>
+    message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
+
   const outcomes = inferChatActionOutcomes(
-    history,
+    transcript.map((message) => ({ role: message.role, content: plainText(message) })),
     (content) => parseActionFromContent(content) !== null
   );
-  return history.map((row, index) =>
-    textMessage(`db-${row.id}`, row.role, row.content, outcomes.get(index), row.tool_steps)
-  );
+
+  return transcript.map((message, index): ChatUiMessage => {
+    const metadata: NonNullable<ChatUiMessage["metadata"]> = {};
+    const outcome = outcomes.get(index);
+    if (outcome) metadata.actionOutcome = outcome;
+    if (message.note === "cancelled" || message.note === "failed") metadata.noteKind = message.note;
+    if (message.note) metadata.note = true;
+    if (message.parts.some((part) => part.type === "lookup_limit")) metadata.lookupLimit = true;
+
+    return {
+      id: `db-${message.id}`,
+      role: message.role,
+      parts: message.parts.flatMap((part) => partFromTranscript(part) ?? []),
+      ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    };
+  });
 }
 
 function hasContent(message: ChatUiMessage): boolean {
@@ -179,9 +239,9 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
     if (!initialConversationId) return;
     let cancelled = false;
     setLoading(true);
-    invoke<StoredChatMessage[]>("get_chat_messages", { conversation_id: initialConversationId })
-      .then((history) => {
-        if (!cancelled) setMessages(historyToUiMessages(history));
+    invoke<TranscriptMessage[]>("get_chat_transcript", { conversation_id: initialConversationId })
+      .then((transcript) => {
+        if (!cancelled) setMessages(transcriptToUiMessages(transcript));
       })
       .catch((error: unknown) => {
         if (!cancelled) setChatError(narrowChatError(error));
@@ -283,6 +343,93 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
     );
   };
 
+  /** One proposal's part, changed in place wherever it sits. */
+  const setProposal = (callId: string, change: (part: DynamicToolPart) => DynamicToolPart) =>
+    setMessages((prev) =>
+      prev.map((message) => ({
+        ...message,
+        parts: message.parts.map((part) =>
+          isDynamicToolUIPart(part) && part.toolCallId === callId ? change(part) : part
+        ),
+      }))
+    );
+
+  const previewOfPart = (part: DynamicToolPart): ActionPreview | null =>
+    (part.input as ActionPreview | null | undefined) ?? null;
+
+  /**
+   * Confirms a proposal by its id. The command is handed the id and nothing else: Rust runs the
+   * parameters it stored when it checked the proposal, so a card can only do what it showed. No
+   * model call follows; the line the app writes is the answer.
+   */
+  const confirmProposal = useCallback(
+    async (callId: string, actionType: string) => {
+      setProposal(callId, (part) => ({
+        type: "dynamic-tool",
+        toolName: part.toolName,
+        toolCallId: callId,
+        state: "approval-responded",
+        input: part.input,
+        approval: { id: callId, approved: true },
+      }));
+      try {
+        const result = await invoke<{ message: string }>("execute_chat_action", {
+          conversation_id: conversationId ?? 0,
+          tool_use_id: callId,
+        });
+
+        setProposal(callId, (part) =>
+          proposalPart(callId, actionType, previewOfPart(part), "confirmed")
+        );
+        setMessages((prev) => [
+          ...prev,
+          textMessage(crypto.randomUUID(), "assistant", result.message, { note: true }),
+        ]);
+
+        if (isChatActionType(actionType)) {
+          for (const key of chatActionInvalidationKeys(actionType)) {
+            void queryClient.invalidateQueries({ queryKey: key });
+          }
+        }
+      } catch (err: unknown) {
+        setProposal(callId, (part) =>
+          proposalPart(callId, actionType, previewOfPart(part), "failed")
+        );
+        setMessages((prev) => [...prev, failureNote(err)]);
+      }
+    },
+    // `setProposal`, `failureNote` close over stable setters and `t`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [conversationId, queryClient, t]
+  );
+
+  /* Marked cancelled before the await, so the user's decision holds even if recording it fails.
+   * The command writes the fixed line the model reads next turn, which is what stops it proposing
+   * the same card again. */
+  const cancelProposal = useCallback(
+    async (callId: string, actionType: string) => {
+      setProposal(callId, (part) =>
+        proposalPart(callId, actionType, previewOfPart(part), "cancelled")
+      );
+      setMessages((prev) => [
+        ...prev,
+        textMessage(crypto.randomUUID(), "assistant", t("chat.actionCancelled"), { note: true }),
+      ]);
+
+      try {
+        await invoke("record_chat_action_cancelled", {
+          conversation_id: conversationId ?? 0,
+          tool_use_id: callId,
+        });
+      } catch (err: unknown) {
+        setMessages((prev) => [...prev, failureNote(err)]);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [conversationId, t]
+  );
+
+  /** A card from before native tools, confirmed the old way: by the type and params it carried. */
   const confirmAction = useCallback(
     async (messageId: string, payload: ActionPayload) => {
       try {
@@ -346,5 +493,7 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
     canRegenerate,
     confirmAction,
     cancelAction,
+    confirmProposal,
+    cancelProposal,
   };
 }

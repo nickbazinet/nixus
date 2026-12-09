@@ -40,8 +40,17 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
 
   /* Mounted app-wide, which is harmless now: a turn streams over its own channel, so a chat route
    * behind this bar never hears this bar's events. */
-  const { messages, streaming, chatError, sendMessage, stop, confirmAction, cancelAction } =
-    useAgentChat({ agentId: agent.id });
+  const {
+    messages,
+    streaming,
+    chatError,
+    sendMessage,
+    stop,
+    confirmAction,
+    cancelAction,
+    confirmProposal,
+    cancelProposal,
+  } = useAgentChat({ agentId: agent.id });
 
   // Capture previous focus and auto-focus input
   useEffect(() => {
@@ -170,6 +179,8 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
                 streaming={streaming && lastAiMsg === messages[messages.length - 1]}
                 onConfirm={(payload) => confirmAction(lastAiMsg.id, payload)}
                 onCancel={(payload) => cancelAction(lastAiMsg.id, payload)}
+                onConfirmProposal={confirmProposal}
+                onCancelProposal={cancelProposal}
               />
             )}
             {chatError && (

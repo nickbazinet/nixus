@@ -9,12 +9,64 @@ import type { ChatActionOutcome } from "@/lib/chatActions";
 export type ChatStreamEvent =
   | { type: "turn_started"; conversation_id: number }
   | { type: "text_delta"; text: string }
-  | { type: "action_pending" }
   | { type: "tool_started"; call_id: string; tool: string }
-  | { type: "tool_finished"; call_id: string; tool: string; summary: ToolSummary }
+  | {
+      type: "tool_finished";
+      call_id: string;
+      tool: string;
+      summary: ToolSummary;
+      is_error: boolean;
+    }
+  | { type: "action_proposed"; call_id: string; action_type: string; preview: ActionPreview }
   | { type: "step_started" }
-  | { type: "finished"; reason: "completed" | "stopped" }
+  | { type: "finished"; reason: FinishReason }
   | { type: "failed"; error: unknown };
+
+/** `lookup_limit`: the answer stopped because the assistant still wanted a lookup on its last call. */
+export type FinishReason = "completed" | "stopped" | "lookup_limit";
+
+/**
+ * What a proposed action will do, as values: `ai/action_preview.rs` builds it from validated
+ * parameters and the database, so a card shows names (never an id) and never a label the model
+ * wrote. Fields are worded with i18n keys and `cents` is formatted for the user's currency.
+ */
+export type PreviewField =
+  | "merchant"
+  | "amount"
+  | "category"
+  | "date"
+  | "group"
+  | "target"
+  | "target_placeholder"
+  | "account"
+  | "balance"
+  | "asset"
+  | "value"
+  | "name"
+  | "institution"
+  | "account_type"
+  | "currency";
+
+export type PreviewValue =
+  | { type: "text"; value: string }
+  | { type: "cents"; value: number }
+  | { type: "date"; value: string }
+  | { type: "category"; value: string }
+  | { type: "account"; value: string };
+
+export interface PreviewRow {
+  field: PreviewField;
+  value: PreviewValue;
+}
+
+export interface ActionPreview {
+  rows: PreviewRow[];
+  /** A batch lists one entry per action instead of rows of its own. */
+  items: { action_type: string; rows: PreviewRow[] }[];
+}
+
+/** Where a proposal stands. Only `pending` can still be confirmed. */
+export type ProposalState = "pending" | "confirmed" | "cancelled" | "failed";
 
 /** What a tool actually ran with, as structured values the UI words and translates. */
 export interface ToolSummary {
@@ -26,22 +78,22 @@ export interface ToolSummary {
 export interface ChatMetadata {
   /** The user stopped the answer, so what is shown is only the part that had streamed. */
   stopped?: boolean;
-  /** Set on a card that has been confirmed, cancelled or passed over. */
+  /** Set on a legacy card that has been confirmed, cancelled or passed over. */
   actionOutcome?: ChatActionOutcome;
   /** A line the app wrote after a card (its result or a cancellation), not a model answer. */
   note?: boolean;
+  /** The line is the app's record of a cancelled or failed card, worded in the UI language. */
+  noteKind?: "cancelled" | "failed";
+  /** The answer stopped after the last permitted lookup, so what is shown may be incomplete. */
+  lookupLimit?: boolean;
 }
 
 export type ChatDataParts = {
   /** Transient: tells the hook which conversation the turn belongs to. */
   conversation: { conversation_id: number };
-  /** Present on a message while an action card is still streaming. */
-  "action-pending": Record<string, never>;
 };
 
 export type ChatUiMessage = UIMessage<ChatMetadata, ChatDataParts>;
-
-export const ACTION_PENDING_PART = "data-action-pending";
 
 export function isTerminalEvent(event: ChatStreamEvent): boolean {
   return event.type === "finished" || event.type === "failed";
@@ -68,8 +120,8 @@ function closeText(state: ChunkState): UIMessageChunk[] {
  * One backend event as the AI SDK chunks it stands for.
  *
  * `state` is the only memory: a text part stays open across deltas and closes on whatever ends
- * it (a tool, a new step, the turn's end), and a tool call is always a dynamic one because the
- * client declares no tools.
+ * it (a tool, a proposal, a new step, the turn's end), and a tool call is always a dynamic one
+ * because the client declares no tools.
  */
 export function toUiChunks(event: ChatStreamEvent, state: ChunkState): UIMessageChunk[] {
   switch (event.type) {
@@ -94,9 +146,6 @@ export function toUiChunks(event: ChatStreamEvent, state: ChunkState): UIMessage
       return chunks;
     }
 
-    case "action_pending":
-      return [{ type: ACTION_PENDING_PART, id: "action", data: {} }];
-
     case "tool_started":
       return [
         ...closeText(state),
@@ -111,12 +160,30 @@ export function toUiChunks(event: ChatStreamEvent, state: ChunkState): UIMessage
 
     case "tool_finished":
       return [
+        event.is_error
+          ? { type: "tool-output-error", toolCallId: event.call_id, errorText: "error", dynamic: true }
+          : {
+              type: "tool-output-available",
+              toolCallId: event.call_id,
+              output: event.summary,
+              dynamic: true,
+            },
+      ];
+
+    /* A proposal is an approval request, not a tool that ran: the part waits in
+     * `approval-requested` with the preview as its input. `sendAutomaticallyWhen` is never set on
+     * the chat, so answering it is a local change plus one command, and no model call. */
+    case "action_proposed":
+      return [
+        ...closeText(state),
         {
-          type: "tool-output-available",
+          type: "tool-input-available",
           toolCallId: event.call_id,
-          output: event.summary,
+          toolName: event.action_type,
+          input: event.preview,
           dynamic: true,
         },
+        { type: "tool-approval-request", approvalId: event.call_id, toolCallId: event.call_id },
       ];
 
     case "step_started":
@@ -127,7 +194,9 @@ export function toUiChunks(event: ChatStreamEvent, state: ChunkState): UIMessage
         ...closeText(state),
         event.reason === "stopped"
           ? { type: "finish", messageMetadata: { stopped: true } }
-          : { type: "finish" },
+          : event.reason === "lookup_limit"
+            ? { type: "finish", messageMetadata: { lookupLimit: true } }
+            : { type: "finish" },
       ];
 
     case "failed":

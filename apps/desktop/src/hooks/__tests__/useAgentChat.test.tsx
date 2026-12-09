@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { historyToUiMessages, useAgentChat } from "@/hooks/useAgentChat";
+import { transcriptToUiMessages, useAgentChat } from "@/hooks/useAgentChat";
 import type { ActionPayload } from "@/components/chat/ActionCard";
 import type { ChatStreamEvent } from "@/lib/chatStream";
 
@@ -327,15 +327,24 @@ describe("useAgentChat action confirmation", () => {
   });
 });
 
-describe("historyToUiMessages", () => {
+describe("transcriptToUiMessages", () => {
   const CARD =
     '```action\n{"action":true,"action_type":"create_budget_category","display":{"label":"Add","details":[]},"params":{"category_name":"House","group_name":"Housing"}}\n```';
+  const text = (id: number, role: "user" | "assistant", value: string) => ({
+    id,
+    role,
+    parts: [{ type: "text" as const, text: value }],
+  });
+  const PREVIEW = {
+    rows: [{ field: "merchant" as const, value: { type: "text" as const, value: "Costco" } }],
+    items: [],
+  };
 
-  it("keys each stored row by its id and settles a card the next row answered", () => {
-    const messages = historyToUiMessages([
-      { id: 1, role: "user", content: "Add House" },
-      { id: 2, role: "assistant", content: CARD },
-      { id: 3, role: "assistant", content: "Done. House added." },
+  it("keys each stored message by its id and settles a legacy card the next row answered", () => {
+    const messages = transcriptToUiMessages([
+      text(1, "user", "Add House"),
+      text(2, "assistant", CARD),
+      text(3, "assistant", "Done. House added."),
     ]);
 
     expect(messages.map((m) => m.id)).toEqual(["db-1", "db-2", "db-3"]);
@@ -343,28 +352,129 @@ describe("historyToUiMessages", () => {
     expect(messages[2].metadata?.actionOutcome).toBeUndefined();
   });
 
-  it("rebuilds a stored tool step ahead of the answer it led to", () => {
+  it("rebuilds two lookups, one that failed, between the text the assistant wrote", () => {
     const summary = { applied: { category_name: "Groceries" }, row_count: 12, truncated: false };
 
-    const [, answer] = historyToUiMessages([
-      { id: 1, role: "user", content: "Groceries?" },
-      { id: 4, role: "assistant", content: "12 purchases.", tool_steps: [{ tool: "query_expenses", summary }] },
+    const [, answer] = transcriptToUiMessages([
+      text(1, "user", "Compare"),
+      {
+        id: 6,
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Checking." },
+          { type: "tool", call_id: "a", tool: "query_expenses", summary, is_error: false },
+          { type: "tool", call_id: "b", tool: "query_expenses", summary, is_error: true },
+          { type: "text", text: "12 purchases." },
+        ],
+      },
     ]);
 
-    expect(answer.parts.map((part) => part.type)).toEqual(["dynamic-tool", "text"]);
-    expect(answer.parts[0]).toMatchObject({
-      toolName: "query_expenses",
-      state: "output-available",
-      output: summary,
+    expect(answer.parts.map((part) => part.type)).toEqual([
+      "text",
+      "dynamic-tool",
+      "dynamic-tool",
+      "text",
+    ]);
+    expect(answer.parts[1]).toMatchObject({ state: "output-available", output: summary });
+    expect(answer.parts[2]).toMatchObject({ state: "output-error" });
+  });
+
+  it("shows a proposal in the state it ended in, and a pending one still waiting", () => {
+    const part = (state: "pending" | "confirmed" | "cancelled" | "failed") =>
+      transcriptToUiMessages([
+        {
+          id: 2,
+          role: "assistant",
+          parts: [
+            { type: "proposal", call_id: "p", action_type: "create_expense", preview: PREVIEW, state },
+          ],
+        },
+      ])[0].parts[0];
+
+    expect(part("pending")).toMatchObject({ state: "approval-requested", input: PREVIEW });
+    expect(part("confirmed")).toMatchObject({ state: "output-available" });
+    expect(part("cancelled")).toMatchObject({ state: "output-denied" });
+    expect(part("failed")).toMatchObject({ state: "output-error" });
+  });
+
+  it("marks the app's own note after a cancelled card and the answer that stopped at the lookup limit", () => {
+    const [note, limit] = transcriptToUiMessages([
+      { id: 4, role: "assistant", parts: [{ type: "text", text: "The user cancelled" }], note: "cancelled" },
+      { id: 5, role: "assistant", parts: [{ type: "lookup_limit" }] },
+    ]);
+
+    expect(note.metadata).toMatchObject({ note: true, noteKind: "cancelled" });
+    expect(limit.metadata?.lookupLimit).toBe(true);
+    expect(limit.parts).toEqual([]);
+  });
+
+  it("leaves the newest legacy card live", () => {
+    const messages = transcriptToUiMessages([text(1, "user", "Add House"), text(2, "assistant", CARD)]);
+
+    expect(messages[1].metadata?.actionOutcome).toBeUndefined();
+  });
+});
+
+describe("confirming a proposal", () => {
+  const PROPOSED: ChatStreamEvent[] = [
+    { type: "turn_started", conversation_id: 7 },
+    {
+      type: "action_proposed",
+      call_id: "tooluse_9",
+      action_type: "create_expense",
+      preview: { rows: [], items: [] },
+    },
+    { type: "finished", reason: "completed" },
+  ];
+
+  it("sends only the conversation and the proposal id, and settles the card without a model call", async () => {
+    answerWith(PROPOSED);
+    await send("add lunch");
+    invokeMock.mockImplementation(async (command: string) =>
+      command === "execute_chat_action" ? { message: "Done. $12.00 expense added." } : {}
+    );
+    const sendsBefore = callsOf("send_chat_message").length;
+
+    await act(async () => {
+      await chat.confirmProposal("tooluse_9", "create_expense");
+    });
+
+    expect(callsOf("execute_chat_action")).toEqual([{ conversation_id: 7, tool_use_id: "tooluse_9" }]);
+    expect(callsOf("send_chat_message")).toHaveLength(sendsBefore);
+    const card = chat.messages[1].parts.find((part) => part.type === "dynamic-tool");
+    expect(card).toMatchObject({ state: "output-available" });
+    expect(textOf(chat.messages.length - 1)).toBe("Done. $12.00 expense added.");
+  });
+
+  it("cancels by id without calling the model, and leaves the card denied", async () => {
+    answerWith(PROPOSED);
+    await send("add lunch");
+    invokeMock.mockResolvedValue({});
+
+    await act(async () => {
+      await chat.cancelProposal("tooluse_9", "create_expense");
+    });
+
+    expect(callsOf("record_chat_action_cancelled")).toEqual([
+      { conversation_id: 7, tool_use_id: "tooluse_9" },
+    ]);
+    expect(chat.messages[1].parts.find((part) => part.type === "dynamic-tool")).toMatchObject({
+      state: "output-denied",
     });
   });
 
-  it("leaves the newest card live", () => {
-    const messages = historyToUiMessages([
-      { id: 1, role: "user", content: "Add House" },
-      { id: 2, role: "assistant", content: CARD },
-    ]);
+  it("shows the failure and a failed card when the command refuses", async () => {
+    answerWith(PROPOSED);
+    await send("add lunch");
+    invokeMock.mockRejectedValue({ type: "validation", message: "That action was already confirmed" });
 
-    expect(messages[1].metadata?.actionOutcome).toBeUndefined();
+    await act(async () => {
+      await chat.confirmProposal("tooluse_9", "create_expense");
+    });
+
+    expect(chat.messages[1].parts.find((part) => part.type === "dynamic-tool")).toMatchObject({
+      state: "output-error",
+    });
+    expect(textOf(chat.messages.length - 1)).toContain("chat.actionFailed");
   });
 });

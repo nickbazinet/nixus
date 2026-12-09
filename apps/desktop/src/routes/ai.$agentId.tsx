@@ -65,6 +65,8 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
     canRegenerate,
     confirmAction,
     cancelAction,
+    confirmProposal,
+    cancelProposal,
   } = useAgentChat({ initialConversationId, agentId });
 
   const attachments = useChatAttachment();
@@ -174,6 +176,8 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
                       }
                       onConfirm={(payload) => confirmAction(message.id, payload)}
                       onCancel={(payload) => cancelAction(message.id, payload)}
+                      onConfirmProposal={confirmProposal}
+                      onCancelProposal={cancelProposal}
                     />
                   </MessageScrollerItem>
                 );

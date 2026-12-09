@@ -10,6 +10,8 @@ import {
   MessageResponse,
 } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import { ProposalCard } from "@/components/chat/ProposalCard";
+import { isChatActionType } from "@/lib/chatActions";
 import {
   ActionCard,
   parseActionFromContent,
@@ -20,7 +22,7 @@ import {
 import { ToolStep } from "@/components/chat/ToolStep";
 import { useSentenceAnnouncement } from "@/components/chat/useSentenceAnnouncement";
 import { markdownToPlainText } from "@/lib/markdownText";
-import { ACTION_PENDING_PART, type ChatUiMessage } from "@/lib/chatStream";
+import type { ChatUiMessage } from "@/lib/chatStream";
 
 interface ChatMessageProps {
   message: ChatUiMessage;
@@ -29,11 +31,20 @@ interface ChatMessageProps {
   /** Copy and Regenerate under the answer. The floating bar shows neither. */
   showActions?: boolean;
   onRegenerate?: () => void;
+  /** A legacy card, from a conversation that predates native tools. */
   onConfirm?: (payload: ActionPayload) => void;
   onCancel?: (payload: ActionPayload) => void;
+  /** A proposal, confirmed or cancelled by its id: the webview never sends its parameters. */
+  onConfirmProposal?: (callId: string, actionType: string) => void;
+  onCancelProposal?: (callId: string, actionType: string) => void;
 }
 
 const COPIED_FOR_MS = 2000;
+
+/** A proposal is the one kind of tool part that is a card to answer rather than a step to read. */
+function isProposal(part: ChatUiMessage["parts"][number]): boolean {
+  return isDynamicToolUIPart(part) && isChatActionType(part.toolName);
+}
 
 /** Writes the answer to the clipboard and says so for a moment, in text a screen reader gets too. */
 function useCopy(text: string) {
@@ -63,17 +74,24 @@ export function ChatMessage({
   onRegenerate,
   onConfirm,
   onCancel,
+  onConfirmProposal,
+  onCancelProposal,
 }: ChatMessageProps) {
   const { t } = useTranslation();
   const isUser = message.role === "user";
 
+  const noteKind = message.metadata?.noteKind;
   const text = useMemo(
     () =>
-      message.parts
-        .filter(isTextUIPart)
-        .map((part) => part.text)
-        .join(""),
-    [message.parts]
+      noteKind === "cancelled"
+        ? t("chat.actionCancelled")
+        : noteKind === "failed"
+          ? t("chat.actionFailed", { message: t("chat.actionFailedFallback") })
+          : message.parts
+              .filter(isTextUIPart)
+              .map((part) => part.text)
+              .join(""),
+    [message.parts, noteKind, t]
   );
   const action = useMemo(() => (isUser ? null : parseActionFromContent(text)), [isUser, text]);
   const card = useActionCardCopy(action);
@@ -97,18 +115,20 @@ export function ChatMessage({
     );
   }
 
-  const preparing = !action && message.parts.some((part) => part.type === ACTION_PENDING_PART);
   const lastPart = message.parts[message.parts.length - 1];
   const waiting =
     streaming &&
-    !preparing &&
     (lastPart === undefined ||
-      isDynamicToolUIPart(lastPart) ||
+      (isDynamicToolUIPart(lastPart) && !isProposal(lastPart)) ||
       lastPart.type === "step-start" ||
       (isTextUIPart(lastPart) && lastPart.text === ""));
 
-  // An action card brings its own chrome, so the bubble around it drops to nothing.
-  const ownChrome = action !== null && card !== null && !outcome;
+  // A card brings its own chrome, so the bubble around it drops to nothing. A message that is
+  // only a proposal (no words of its own) is exactly that.
+  const proposalOnly =
+    message.parts.some(isProposal) &&
+    !message.parts.some((part) => isTextUIPart(part) && part.text !== "");
+  const ownChrome = (action !== null && card !== null && !outcome) || proposalOnly;
   const settled = !streaming && copyText !== "";
 
   return (
@@ -119,14 +139,26 @@ export function ChatMessage({
         </p>
 
         {message.parts.map((part, index) => {
-          if (isDynamicToolUIPart(part)) return <ToolStep key={part.toolCallId} part={part} />;
+          if (isDynamicToolUIPart(part)) {
+            return isProposal(part) ? (
+              <ProposalCard
+                key={part.toolCallId}
+                part={part}
+                onConfirm={onConfirmProposal}
+                onCancel={onCancelProposal}
+              />
+            ) : (
+              <ToolStep key={part.toolCallId} part={part} />
+            );
+          }
           if (isTextUIPart(part) && !action && part.text !== "") {
+            const shown = noteKind ? text : part.text;
             return (
               <MessageResponse
                 key={index}
                 isAnimating={streaming && index === message.parts.length - 1}
               >
-                {part.text}
+                {shown}
               </MessageResponse>
             );
           }
@@ -144,16 +176,16 @@ export function ChatMessage({
           />
         )}
 
-        {preparing && (
-          <div role="status" data-testid="action-preparing">
-            <Shimmer className="text-caption">{t("chat.preparingAction")}</Shimmer>
-          </div>
-        )}
-
         {waiting && (
           <div role="status" aria-label={t("chat.thinking")} data-testid="thinking-indicator">
             <Shimmer className="text-caption">{t("chat.thinking")}</Shimmer>
           </div>
+        )}
+
+        {message.metadata?.lookupLimit && (
+          <p className="text-caption text-ink-faint" data-testid="chat-lookup-limit">
+            {t("chat.lookupLimitReached")}
+          </p>
         )}
 
         {message.metadata?.stopped && (

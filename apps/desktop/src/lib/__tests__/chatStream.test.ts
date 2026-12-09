@@ -4,6 +4,7 @@ import {
   isTerminalEvent,
   newChunkState,
   toUiChunks,
+  type ActionPreview,
   type ChatStreamEvent,
   type ToolSummary,
 } from "@/lib/chatStream";
@@ -43,9 +44,56 @@ describe("toUiChunks", () => {
     ]);
   });
 
-  it("marks an action card as arriving with a stored data part, not a transient one", () => {
-    expect(run([{ type: "action_pending" }])).toEqual([
-      { type: "data-action-pending", id: "action", data: {} },
+  it("turns a proposal into a tool part waiting for approval, with the preview as its input", () => {
+    const preview: ActionPreview = {
+      rows: [
+        { field: "merchant", value: { type: "text", value: "Costco" } },
+        { field: "amount", value: { type: "cents", value: 4500 } },
+      ],
+      items: [],
+    };
+
+    expect(
+      run([
+        { type: "text_delta", text: "Here you go." },
+        { type: "action_proposed", call_id: "tooluse_1", action_type: "create_expense", preview },
+        { type: "finished", reason: "completed" },
+      ])
+    ).toEqual([
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: "Here you go." },
+      { type: "text-end", id: "text-1" },
+      {
+        type: "tool-input-available",
+        toolCallId: "tooluse_1",
+        toolName: "create_expense",
+        input: preview,
+        dynamic: true,
+      },
+      { type: "tool-approval-request", approvalId: "tooluse_1", toolCallId: "tooluse_1" },
+      { type: "finish" },
+    ]);
+  });
+
+  it("maps a failed lookup onto a tool error rather than an empty result", () => {
+    expect(
+      run([
+        {
+          type: "tool_finished",
+          call_id: "call_2",
+          tool: "query_expenses",
+          summary: { applied: {}, row_count: 0, truncated: false },
+          is_error: true,
+        },
+      ])
+    ).toEqual([
+      { type: "tool-output-error", toolCallId: "call_2", errorText: "error", dynamic: true },
+    ]);
+  });
+
+  it("marks a turn that stopped after its last lookup so the note can say so", () => {
+    expect(run([{ type: "finished", reason: "lookup_limit" }])).toEqual([
+      { type: "finish", messageMetadata: { lookupLimit: true } },
     ]);
   });
 
@@ -55,7 +103,13 @@ describe("toUiChunks", () => {
         { type: "turn_started", conversation_id: 1 },
         { type: "text_delta", text: "Let me look." },
         { type: "tool_started", call_id: "call_1", tool: "query_expenses" },
-        { type: "tool_finished", call_id: "call_1", tool: "query_expenses", summary: SUMMARY },
+        {
+          type: "tool_finished",
+          call_id: "call_1",
+          tool: "query_expenses",
+          summary: SUMMARY,
+          is_error: false,
+        },
         { type: "step_started" },
         { type: "text_delta", text: "12 purchases." },
         { type: "finished", reason: "completed" },

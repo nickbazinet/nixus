@@ -3,7 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { queryKeys } from "@/lib/constants";
-import { chatActionInvalidationKeys, type ChatActionOutcome } from "@/lib/chatActions";
+import {
+  chatActionInvalidationKeys,
+  isChatActionType,
+  type ChatActionOutcome,
+} from "@/lib/chatActions";
+import type { ActionPreview, ProposalState } from "@/lib/chatStream";
 import { isHostedAiError, parseAppError, type ParsedAppError } from "@/lib/appError";
 import { homeChangeOp, homeChangeTitle } from "@/lib/homeSurface";
 import {
@@ -121,6 +126,13 @@ export interface HomeComposerMessage {
   pending?: boolean;
   actionHandled?: boolean;
   actionOutcome?: ChatActionOutcome;
+  /** A change the assistant proposed through native tools: confirmed by its id, never by params. */
+  proposal?: {
+    call_id: string;
+    action_type: string;
+    preview: ActionPreview;
+    state: ProposalState;
+  };
   /**
    * The chat agent that answered, which is what the "continue in" link needs. Absent on composer
    * turns, which are the panel's own voice, and on the app's own written turns.
@@ -230,8 +242,24 @@ export function useHomeComposer() {
                 text = "";
                 fillLastAssistant("", t("chat.tool.generic.running"));
                 break;
-              case "action_pending":
-                fillLastAssistant("", t("chat.preparingAction"));
+              case "action_proposed":
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const last = updated[updated.length - 1];
+                  if (last && last.role === "assistant") {
+                    updated[updated.length - 1] = {
+                      ...last,
+                      content: text,
+                      proposal: {
+                        call_id: event.call_id,
+                        action_type: event.action_type,
+                        preview: event.preview,
+                        state: "pending",
+                      },
+                    };
+                  }
+                  return updated;
+                });
                 break;
               case "finished":
               case "failed":
@@ -359,8 +387,66 @@ export function useHomeComposer() {
     [surfaceConversationId, t]
   );
 
+  const setProposalState = (callId: string, state: ProposalState) =>
+    setMessages((prev) =>
+      prev.map((entry) =>
+        entry.proposal?.call_id === callId
+          ? { ...entry, proposal: { ...entry.proposal, state } }
+          : entry
+      )
+    );
+
+  /* A change the assistant proposed in a chat answer (budget helper, car upkeep) rather than the
+   * Home composer's own surface change. It is confirmed by its id against the chat conversation, so
+   * the command runs the parameters Rust stored when it checked the proposal. */
+  const confirmProposal = useCallback(
+    async (callId: string, actionType: string) => {
+      try {
+        const result = await invoke<{ message: string }>("execute_chat_action", {
+          conversation_id: chatConversationId ?? 0,
+          tool_use_id: callId,
+        });
+        setProposalState(callId, "confirmed");
+        setMessages((prev) => [...prev, { role: "assistant", content: result.message }]);
+        if (isChatActionType(actionType)) {
+          for (const key of chatActionInvalidationKeys(actionType)) {
+            void queryClient.invalidateQueries({ queryKey: key });
+          }
+        }
+      } catch {
+        setProposalState(callId, "failed");
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: "", display: t("chat.actionFailedFallback") },
+        ]);
+      }
+    },
+    [chatConversationId, queryClient, t]
+  );
+
+  const cancelProposal = useCallback(
+    async (callId: string) => {
+      setProposalState(callId, "cancelled");
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: "", display: t("chat.actionCancelled") },
+      ]);
+      try {
+        await invoke("record_chat_action_cancelled", {
+          conversation_id: chatConversationId ?? 0,
+          tool_use_id: callId,
+        });
+      } catch (err: unknown) {
+        setError(parseAppError(err));
+      }
+    },
+    [chatConversationId, t]
+  );
+
   return {
     messages,
+    confirmProposal,
+    cancelProposal,
     busy: busy || chatStreaming,
     error,
     clearError: () => setError(null),

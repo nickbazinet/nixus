@@ -3,7 +3,10 @@ import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Send, X } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle, Button, Input, Label, Skeleton } from "@nixus/shared";
+import { Message, MessageContent } from "@/components/ai-elements/message";
 import { ChatMessageBubble } from "@/components/chat/ChatMessageBubble";
+import { ProposalCard } from "@/components/chat/ProposalCard";
+import { proposalPart } from "@/lib/chatProposal";
 import { BillingUpgradeAction } from "@/components/billing/BillingUpgradeAction";
 import { HOME_STARTER_KEYS } from "@/components/home/starters";
 import { HOME_ACCESS_LOCKED, HomeAccessNotice } from "@/components/home/HomeAccessNotice";
@@ -195,15 +198,35 @@ export function HomeComposerPanel({
 
         {composer.messages.map((message, index) => (
           <div key={index} className="space-y-1">
-            <ChatMessageBubble
-              role={message.role}
-              content={message.display ?? message.content}
-              isStreaming={message.pending}
-              actionHandled={message.actionHandled}
-              actionOutcome={message.actionOutcome}
-              onConfirm={(payload) => void composer.confirm(index, payload)}
-              onCancel={(payload) => void composer.cancel(index, payload)}
-            />
+            {(message.display ?? message.content) !== "" || message.proposal === undefined ? (
+              <ChatMessageBubble
+                role={message.role}
+                content={message.display ?? message.content}
+                isStreaming={message.pending}
+                actionHandled={message.actionHandled}
+                actionOutcome={message.actionOutcome}
+                onConfirm={(payload) => void composer.confirm(index, payload)}
+                onCancel={(payload) => void composer.cancel(index, payload)}
+              />
+            ) : null}
+            {message.proposal && (
+              <Message from="assistant">
+                <MessageContent from="assistant" bare>
+                  <ProposalCard
+                    part={proposalPart(
+                      message.proposal.call_id,
+                      message.proposal.action_type,
+                      message.proposal.preview,
+                      message.proposal.state
+                    )}
+                    onConfirm={(callId, actionType) =>
+                      void composer.confirmProposal(callId, actionType)
+                    }
+                    onCancel={(callId) => void composer.cancelProposal(callId)}
+                  />
+                </MessageContent>
+              </Message>
+            )}
             {message.answeredBy !== undefined && (
               <ContinueInAgent
                 agentId={message.answeredBy}
