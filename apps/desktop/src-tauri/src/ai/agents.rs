@@ -5,7 +5,7 @@
 //! only — it owns icons and nothing else, and the drift tests at the bottom of this module are
 //! what hold that line.
 
-use crate::ai::chat::{build_budget_helper_prompt, build_car_maintenance_prompt};
+use crate::ai::chat::{build_budget_helper_prompt, build_car_maintenance_prompt, AgentPrompt};
 use crate::ai::context::ContextProviderId;
 use crate::error::AppError;
 
@@ -52,7 +52,9 @@ pub struct AgentSpec {
     pub kind: AgentKind,
     /// `None` for `Surface` agents, which `ai::chat` does not serve. Takes the whole spec so a
     /// prompt renders its own allowlists and the prose can never disagree with what is enforced.
-    pub prompt: Option<fn(spec: &AgentSpec, today: &str, context: &str) -> String>,
+    /// Takes nothing else: the date, the scope and the data are added by `ai::chat`, after the
+    /// stable text this returns, so nothing user-specific can reach it.
+    pub prompt: Option<fn(spec: &AgentSpec) -> AgentPrompt>,
     /// Rendered in slice order, so this is what pins the prompt's data layout.
     pub context: &'static [ContextProviderId],
     /// Enforced at the tool dispatch site, not merely advertised in the prompt.

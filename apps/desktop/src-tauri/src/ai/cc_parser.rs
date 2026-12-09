@@ -3,7 +3,8 @@ use std::path::Path;
 use tracing::info;
 
 use crate::ai::backend::{
-    self, AiAttachment, AiDocumentFormat, AiImageFormat, AiOperation, AiRequest, AiTurn,
+    self, AiAttachment, AiDocumentFormat, AiImageFormat, AiOperation, AiRequest, AiSystemBlock,
+    AiTurn,
 };
 use crate::ai::AiProvider;
 use crate::error::AppError;
@@ -374,7 +375,7 @@ pub async fn parse_cc_statement(
         byo,
         AiRequest {
             operation: AiOperation::StatementImport,
-            system: system_prompt,
+            system: AiSystemBlock::plain(system_prompt),
             turns: vec![AiTurn::user(
                 "Extract all transactions, both money out and money in, from this statement.",
             )],

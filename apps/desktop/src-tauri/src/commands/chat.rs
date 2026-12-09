@@ -89,17 +89,73 @@ fn alternating_turns(db_messages: &[chat_db::ChatMessage]) -> Vec<(ConversationR
     turns
 }
 
-fn build_history_turns(db_state: &State<DbState>, conv_id: i64) -> Result<Vec<AiTurn>, AppError> {
+const MAX_CHAT_HISTORY_TURNS: usize = 24;
+
+/// Older turns go in steps this size, so the kept history starts at the same turn for several
+/// exchanges in a row. A window that slid by one turn per question would change the front of the
+/// prompt every time and the Bedrock cache could never read it.
+const HISTORY_DROP_STEP: usize = 8;
+
+/// Well under the 1 MiB `chat` ceiling on the server, where `payload_too_large` is a failure that
+/// never falls back, so the cap has to hold first.
+const MAX_CHAT_HISTORY_BYTES: usize = 256 * 1024;
+
+/// What the model is sent of a conversation, and whether it is all of it.
+struct ChatHistory {
+    turns: Vec<AiTurn>,
+    trimmed: bool,
+}
+
+/// The newest turns that fit the turn and byte limits, always starting on a user turn.
+///
+/// The newest turn is never dropped, so a single message over the byte budget is still sent and
+/// left to the server's own ceiling rather than silently vanishing from the question.
+fn cap_history(
+    mut turns: Vec<(ConversationRole, String)>,
+) -> (Vec<(ConversationRole, String)>, bool) {
+    let mut dropped = 0;
+
+    if turns.len() > MAX_CHAT_HISTORY_TURNS {
+        let excess = turns.len() - MAX_CHAT_HISTORY_TURNS;
+        dropped = excess.div_ceil(HISTORY_DROP_STEP) * HISTORY_DROP_STEP;
+    }
+
+    let bytes_from = |from: usize| -> usize {
+        turns[from..]
+            .iter()
+            .map(|(_, content)| content.len())
+            .sum::<usize>()
+    };
+    while dropped + 1 < turns.len() && bytes_from(dropped) > MAX_CHAT_HISTORY_BYTES {
+        dropped += HISTORY_DROP_STEP;
+    }
+
+    // Never past the newest turn, and never onto an assistant turn, which Bedrock refuses as the
+    // first message. Alternation makes the second loop a one-step correction at most.
+    dropped = dropped.min(turns.len().saturating_sub(1));
+    while dropped + 1 < turns.len() && turns[dropped].0 != ConversationRole::User {
+        dropped += 1;
+    }
+
+    turns.drain(..dropped);
+    (turns, dropped > 0)
+}
+
+fn build_history_turns(db_state: &State<DbState>, conv_id: i64) -> Result<ChatHistory, AppError> {
     let active = db_state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
     let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
     let db_messages = chat_db::get_conversation_messages_for_ai(conn, conv_id)?;
 
-    Ok(alternating_turns(&db_messages)
-        .into_iter()
-        .map(|(role, content)| chat_ai::build_turn(role, &content))
-        .collect())
+    let (turns, trimmed) = cap_history(alternating_turns(&db_messages));
+    Ok(ChatHistory {
+        turns: turns
+            .into_iter()
+            .map(|(role, content)| chat_ai::build_turn(role, &content))
+            .collect(),
+        trimmed,
+    })
 }
 
 /// Assembles one agent's static context.
@@ -390,8 +446,7 @@ async fn run_model_loop(
     let context = build_context(&db_state, agent_id)?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let household = household_prompt_facts(&db_state)?;
-    let system_prompt =
-        chat_ai::build_system_prompt(agent_id, &today, &context, household.as_ref())?;
+    let prompt = chat_ai::build_system_prompt(agent_id, &today, &context, household.as_ref())?;
 
     // Load conversation history (includes user message just inserted above)
     let history = build_history_turns(&db_state, conv_id)?;
@@ -403,8 +458,8 @@ async fn run_model_loop(
         byo.as_ref(),
         emit,
         chat_ai::ChatInvocation {
-            turns: history,
-            system_prompt: system_prompt.clone(),
+            turns: history.turns,
+            system: prompt.blocks(history.trimmed),
             attachment: attachment.clone(),
         },
     )
@@ -474,8 +529,8 @@ async fn run_model_loop(
                 byo.as_ref(),
                 emit,
                 chat_ai::ChatInvocation {
-                    turns: history2,
-                    system_prompt,
+                    turns: history2.turns,
+                    system: prompt.blocks(history2.trimmed),
                     attachment,
                 },
             )
@@ -2474,6 +2529,75 @@ mod tests {
 
         assert_eq!(validation_field(&err), Some("category_name"));
         assert!(expense_rows(&conn).is_empty());
+    }
+
+    fn numbered_turns(count: usize, bytes_each: usize) -> Vec<(ConversationRole, String)> {
+        (0..count)
+            .map(|index| {
+                let role = if index % 2 == 0 {
+                    ConversationRole::User
+                } else {
+                    ConversationRole::Assistant
+                };
+                (role, format!("{index:04}{}", "x".repeat(bytes_each)))
+            })
+            .collect()
+    }
+
+    fn first_index(turns: &[(ConversationRole, String)]) -> usize {
+        turns[0].1[..4].parse().unwrap()
+    }
+
+    #[test]
+    fn a_short_history_is_sent_whole() {
+        let (kept, trimmed) = cap_history(numbered_turns(MAX_CHAT_HISTORY_TURNS - 1, 10));
+
+        assert_eq!(kept.len(), MAX_CHAT_HISTORY_TURNS - 1);
+        assert!(!trimmed);
+    }
+
+    #[test]
+    fn history_is_cut_in_steps_of_eight_and_still_starts_with_a_user_turn() {
+        for count in (MAX_CHAT_HISTORY_TURNS + 1)..=64 {
+            let (kept, trimmed) = cap_history(numbered_turns(count, 10));
+
+            assert!(trimmed, "{count} turns");
+            assert!(kept.len() <= MAX_CHAT_HISTORY_TURNS, "{count} turns");
+            assert_eq!(first_index(&kept) % HISTORY_DROP_STEP, 0, "{count} turns");
+            assert_eq!(kept[0].0, ConversationRole::User, "{count} turns");
+            assert_eq!(kept.last().unwrap().1[..4], format!("{:04}", count - 1));
+        }
+    }
+
+    /// The point of dropping in steps: the front of the prompt, and so its cache entry, only
+    /// moves once every eight turns.
+    #[test]
+    fn the_kept_history_starts_at_the_same_turn_for_eight_turns_in_a_row() {
+        let starts: Vec<usize> = (25..=32)
+            .map(|count| first_index(&cap_history(numbered_turns(count, 10)).0))
+            .collect();
+
+        assert_eq!(starts, vec![8; 8]);
+        assert_eq!(first_index(&cap_history(numbered_turns(33, 10)).0), 16);
+    }
+
+    #[test]
+    fn the_byte_budget_drops_old_turns_but_never_the_newest() {
+        let each = MAX_CHAT_HISTORY_BYTES / 6;
+        let (kept, trimmed) = cap_history(numbered_turns(20, each));
+
+        assert!(trimmed);
+        assert!(kept.iter().map(|(_, text)| text.len()).sum::<usize>() <= MAX_CHAT_HISTORY_BYTES);
+        assert_eq!(kept[0].0, ConversationRole::User);
+        assert_eq!(kept.last().unwrap().1[..4], *"0019");
+    }
+
+    #[test]
+    fn one_message_over_the_byte_budget_is_still_sent() {
+        let (kept, _) = cap_history(numbered_turns(1, MAX_CHAT_HISTORY_BYTES * 2));
+
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, ConversationRole::User);
     }
 
     #[test]

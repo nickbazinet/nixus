@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tracing::info;
 
-use crate::ai::backend::{self, AiOperation, AiRequest, AiRole, AiTurn};
+use crate::ai::backend::{self, AiOperation, AiRequest, AiRole, AiSystemBlock, AiTurn};
 use crate::ai::hosted_bedrock::HostedEligibility;
 use crate::ai::AiProvider;
 use crate::error::AppError;
@@ -337,7 +337,7 @@ where
             // The hosted gateway's operation union is closed and deployed only by CI; until it
             // learns a Home operation, this turn travels under chat's limits, which fit it.
             operation: AiOperation::Chat,
-            system: system.clone(),
+            system: AiSystemBlock::plain(system.clone()),
             turns: turns.clone(),
             attachment: None,
         })

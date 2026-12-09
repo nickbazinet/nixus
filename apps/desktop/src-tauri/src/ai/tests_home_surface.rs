@@ -345,7 +345,7 @@ async fn no_seeded_financial_value_appears_in_any_outbound_generation_request() 
     assert_eq!(seen.len(), 2, "both attempts are inspected");
     assert!(known.needles.len() > 30, "the seed must be non-trivial");
     for request in seen.iter() {
-        let mut outbound = request.system.clone();
+        let mut outbound = backend::join_system(&request.system);
         for turn in &request.turns {
             outbound.push('\n');
             outbound.push_str(&turn.text);
@@ -371,7 +371,8 @@ fn the_catalog_lives_only_in_the_dedicated_generation_prompt() {
     }
 
     let chat = crate::ai::chat::build_system_prompt("budget-helper", "2026-11-02", "", None)
-        .expect("budget-helper is a chat agent");
+        .expect("budget-helper is a chat agent")
+        .joined();
     for source in catalog::DATA_SOURCES {
         assert!(
             !chat.contains(source.name),

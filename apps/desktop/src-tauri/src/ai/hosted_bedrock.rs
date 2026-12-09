@@ -9,7 +9,9 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::ai::backend::{self, AiAttachment, AiImageFormat, AiRequest, AiRole, DeltaSink};
+use crate::ai::backend::{
+    self, AiAttachment, AiImageFormat, AiOperation, AiRequest, AiRole, DeltaSink,
+};
 use crate::ai::hosted_state::{self, HostedAiStatus};
 use crate::commands::auth::{self, AccessTokenAuth};
 use crate::error::AppError;
@@ -129,10 +131,30 @@ struct WireMessage {
     content: Vec<WireContent>,
 }
 
+/// One block of the chat system prompt. `cache` is only ever written as `true`: a client can ask
+/// for a checkpoint after a block but never picks a lifetime, which the server owns.
+#[derive(Serialize)]
+struct WireSystemBlock {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cache: bool,
+}
+
+/// A string unless a chat prompt has something to cache, so every other operation (and any
+/// chat with nothing cached) is byte-identical to what an older Lambda has always accepted.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireSystem {
+    Text(String),
+    Blocks(Vec<WireSystemBlock>),
+}
+
 #[derive(Serialize)]
 struct WireInvokeRequest {
     operation: &'static str,
-    system: String,
+    system: WireSystem,
     messages: Vec<WireMessage>,
     client_request_id: String,
 }
@@ -169,6 +191,11 @@ enum WireFrame {
     End {
         #[allow(dead_code)]
         stop_reason: String,
+        /// Absent from a Lambda that predates caching, hence the defaults.
+        #[serde(default)]
+        cache_read_input_tokens: u64,
+        #[serde(default)]
+        cache_write_input_tokens: u64,
     },
     Error {
         code: String,
@@ -192,6 +219,27 @@ fn new_client_request_id() -> String {
         &hex[12..16],
         &hex[16..20],
         &hex[20..32]
+    )
+}
+
+fn wire_system(request: &AiRequest) -> WireSystem {
+    let caches =
+        request.operation == AiOperation::Chat && request.system.iter().any(|block| block.cache);
+
+    if !caches {
+        return WireSystem::Text(backend::join_system(&request.system));
+    }
+
+    WireSystem::Blocks(
+        request
+            .system
+            .iter()
+            .map(|block| WireSystemBlock {
+                kind: "text",
+                text: block.text.clone(),
+                cache: block.cache,
+            })
+            .collect(),
     )
 }
 
@@ -236,7 +284,7 @@ fn wire_body(request: &AiRequest) -> WireInvokeRequest {
 
     WireInvokeRequest {
         operation: request.operation.wire_name(),
-        system: request.system.clone(),
+        system: wire_system(request),
         messages,
         client_request_id: new_client_request_id(),
     }
@@ -714,7 +762,11 @@ async fn read_ndjson_stream(
                     text.push_str(&delta);
                     on_delta(&delta);
                 }
-                Ok(WireFrame::End { .. }) => {
+                Ok(WireFrame::End {
+                    cache_read_input_tokens,
+                    cache_write_input_tokens,
+                    ..
+                }) => {
                     if !committed {
                         tracing::error!(
                             "Hosted AI sent end before meta (operation={})",
@@ -722,6 +774,13 @@ async fn read_ndjson_stream(
                         );
                         return interrupted(false, request);
                     }
+                    // Counts only (AD-11): how the cache is seen working from the desktop log.
+                    tracing::info!(
+                        "Hosted AI usage (operation={}, cache_read={}, cache_write={})",
+                        request.operation.wire_name(),
+                        cache_read_input_tokens,
+                        cache_write_input_tokens
+                    );
                     ended = true;
                 }
                 Ok(WireFrame::Error { code, message }) => {
@@ -773,7 +832,7 @@ fn interrupted(committed: bool, request: &AiRequest) -> HostedOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::backend::{AiDocumentFormat, AiOperation, AiTurn};
+    use crate::ai::backend::{AiDocumentFormat, AiOperation, AiSystemBlock, AiTurn};
     use crate::error::AppError;
 
     /// `base_url()` reads a process-wide env var, so the tests that set it must not
@@ -809,7 +868,7 @@ mod tests {
     fn chat_request() -> AiRequest {
         AiRequest {
             operation: AiOperation::Chat,
-            system: "You are helpful.".to_string(),
+            system: AiSystemBlock::plain("You are helpful."),
             turns: vec![AiTurn::user("hello")],
             attachment: None,
         }
@@ -818,7 +877,7 @@ mod tests {
     fn statement_request() -> AiRequest {
         AiRequest {
             operation: AiOperation::StatementImport,
-            system: "Extract.".to_string(),
+            system: AiSystemBlock::plain("Extract."),
             turns: vec![AiTurn::user("Extract all transactions.")],
             attachment: Some(AiAttachment::Document {
                 format: AiDocumentFormat::Pdf,
@@ -840,6 +899,90 @@ mod tests {
         assert_eq!(body["messages"][0]["role"], "user");
         assert_eq!(body["messages"][0]["content"][0]["type"], "text");
         assert_eq!(body["messages"][0]["content"][0]["text"], "hello");
+    }
+
+    fn cached_chat() -> AiRequest {
+        AiRequest {
+            system: vec![
+                AiSystemBlock::cached("Stable instructions."),
+                AiSystemBlock::cached("Today and the data."),
+            ],
+            ..chat_request()
+        }
+    }
+
+    #[test]
+    fn a_cached_chat_prompt_is_sent_as_blocks_with_cache_true() {
+        let body = body_json(&cached_chat());
+
+        assert_eq!(
+            body["system"],
+            serde_json::json!([
+                { "type": "text", "text": "Stable instructions.", "cache": true },
+                { "type": "text", "text": "Today and the data.", "cache": true },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_block_without_a_cache_request_carries_no_cache_key() {
+        let request = AiRequest {
+            system: vec![
+                AiSystemBlock::cached("Stable."),
+                AiSystemBlock {
+                    text: "Plain.".to_string(),
+                    cache: false,
+                },
+            ],
+            ..chat_request()
+        };
+
+        let body = body_json(&request);
+
+        assert_eq!(body["system"][0]["cache"], true);
+        assert!(body["system"][1].get("cache").is_none());
+    }
+
+    /// An older Lambda rejects the block form, and that never falls back, so the string form is
+    /// what goes out unless chat actually asks for a checkpoint.
+    #[test]
+    fn every_other_body_keeps_a_string_system() {
+        assert_eq!(body_json(&chat_request())["system"], "You are helpful.");
+
+        for operation in [
+            AiOperation::StatementImport,
+            AiOperation::ProjectAdvice,
+            AiOperation::TrendsInsight,
+        ] {
+            let request = AiRequest {
+                operation,
+                system: vec![AiSystemBlock::cached("A"), AiSystemBlock::cached("B")],
+                ..chat_request()
+            };
+
+            assert_eq!(body_json(&request)["system"], "A\n\nB", "{operation:?}");
+        }
+    }
+
+    #[test]
+    fn a_cached_chat_body_still_has_exactly_the_four_contract_fields_and_no_model() {
+        let body = body_json(&cached_chat());
+        let mut keys: Vec<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec!["client_request_id", "messages", "operation", "system"]
+        );
+
+        let serialized = serde_json::to_string(&wire_body(&cached_chat())).unwrap();
+        assert!(!serialized.contains("model"));
+        assert!(!serialized.contains("max_tokens"));
+        assert!(!serialized.contains("\"name\""));
     }
 
     /// The contract is closed: any extra top-level field is a 400 server-side.
@@ -887,7 +1030,7 @@ mod tests {
         for (format, expected) in [(AiImageFormat::Png, "png"), (AiImageFormat::Jpeg, "jpeg")] {
             let request = AiRequest {
                 operation: AiOperation::StatementImport,
-                system: "s".to_string(),
+                system: AiSystemBlock::plain("s"),
                 turns: vec![AiTurn::user("t")],
                 attachment: Some(AiAttachment::Image {
                     format,
@@ -920,7 +1063,7 @@ mod tests {
     fn chat_with_attachment(format: AiDocumentFormat) -> AiRequest {
         AiRequest {
             operation: AiOperation::Chat,
-            system: "You are helpful.".to_string(),
+            system: AiSystemBlock::plain("You are helpful."),
             turns: vec![
                 AiTurn::user("first question"),
                 AiTurn {
@@ -1005,7 +1148,7 @@ mod tests {
     fn assistant_turns_round_trip_as_assistant_role() {
         let request = AiRequest {
             operation: AiOperation::Chat,
-            system: "s".to_string(),
+            system: AiSystemBlock::plain("s"),
             turns: vec![
                 AiTurn::user("one"),
                 AiTurn {
@@ -1062,6 +1205,30 @@ mod tests {
                 r#"{"type":"end","stop_reason":"end_turn","input_tokens":1,"output_tokens":2}"#
             ),
             Ok(WireFrame::End { .. })
+        ));
+        assert!(matches!(
+            serde_json::from_str::<WireFrame>(
+                r#"{"type":"end","stop_reason":"end_turn","input_tokens":1,"output_tokens":2,"cache_read_input_tokens":2048,"cache_write_input_tokens":512}"#
+            ),
+            Ok(WireFrame::End {
+                cache_read_input_tokens: 2048,
+                cache_write_input_tokens: 512,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn an_end_frame_from_a_lambda_without_the_cache_fields_reads_them_as_zero() {
+        assert!(matches!(
+            serde_json::from_str::<WireFrame>(
+                r#"{"type":"end","stop_reason":"end_turn","input_tokens":1,"output_tokens":2}"#
+            ),
+            Ok(WireFrame::End {
+                cache_read_input_tokens: 0,
+                cache_write_input_tokens: 0,
+                ..
+            })
         ));
         assert!(matches!(
             serde_json::from_str::<WireFrame>(

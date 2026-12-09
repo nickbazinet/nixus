@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use tracing::info;
 
-use crate::ai::backend::{self, AiOperation, AiRequest, AiTurn};
+use crate::ai::backend::{self, AiOperation, AiRequest, AiSystemBlock, AiTurn};
 use crate::ai::AiProvider;
 use crate::error::AppError;
 use crate::models::{CategoryCompareRow, TrendsInsightRequest, TrendsInsightResponse};
@@ -158,7 +158,7 @@ pub async fn generate_trends_insight(
         byo,
         AiRequest {
             operation: AiOperation::TrendsInsight,
-            system: system_prompt,
+            system: AiSystemBlock::plain(system_prompt),
             turns: vec![AiTurn::user(user_prompt)],
             attachment: None,
         },

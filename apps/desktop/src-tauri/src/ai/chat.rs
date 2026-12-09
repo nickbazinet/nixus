@@ -3,7 +3,9 @@ use std::sync::Mutex;
 use tracing::info;
 
 use crate::ai::agents::{self, AgentSpec};
-use crate::ai::backend::{self, AiAttachment, AiOperation, AiRequest, AiRole, AiTurn};
+use crate::ai::backend::{
+    self, AiAttachment, AiOperation, AiRequest, AiRole, AiSystemBlock, AiTurn,
+};
 use crate::ai::chat_stream::{ChatStreamEvent, EventSink, FenceGate, GateOutput};
 use crate::ai::context;
 use crate::ai::AiProvider;
@@ -26,11 +28,14 @@ pub struct HouseholdPrompt {
     pub member_names: Vec<String>,
 }
 
-/// The scope statement, prepended to whichever agent's prompt is being built.
+/// The scope statement, the first line of the volatile block of whichever agent's prompt is being
+/// built.
 ///
-/// Prepended and not appended: the first thing the model reads has to be which ledger this is,
-/// because every figure under it is a household one. It states the three things a household turn
-/// can get wrong — the ledger it is reading, what it can see of a member's own money, and that a
+/// It leads the data section rather than the whole prompt: the stable block ahead of it is shared
+/// by every user of the agent, so nothing household-specific can sit there. What it must still do
+/// is come before every figure, because each figure under it is a household one, and the stable
+/// block says so in one sentence ([`SCOPE_RULE`]). It states the three things a household turn can
+/// get wrong — the ledger it is reading, what it can see of a member's own money, and that a
 /// member is named by display name only.
 pub fn household_prompt_section(facts: &HouseholdPrompt) -> String {
     let mut out = String::from(
@@ -60,6 +65,51 @@ pub fn household_prompt_section(facts: &HouseholdPrompt) -> String {
     out
 }
 
+/// The one sentence the stable block carries about scope. Static on purpose: it is true in
+/// personal view too, where no SCOPE line exists.
+pub(crate) const SCOPE_RULE: &str =
+    "If the data section starts with a SCOPE line, every figure in it belongs to that scope.";
+
+/// Said once, in the volatile block, when the conversation sent to the model was cut short.
+const HISTORY_TRIMMED_NOTE: &str = "Only the most recent part of this conversation is included.";
+
+/// What an agent contributes to its system prompt by itself: text that is the same for every
+/// user, and the heading its data goes under.
+///
+/// There is no date, context or scope parameter anywhere near a prompt builder, so the stable
+/// block cannot pick up anything user-specific by construction. The cache is matched on exact
+/// prefix across the whole AWS account, so one user's date or name in it would be a cache miss at
+/// best (see `docs/project-context.md`, cache policy).
+pub struct AgentPrompt {
+    pub stable: String,
+    pub data_heading: &'static str,
+}
+
+/// A chat system prompt in the two parts the cache is placed around.
+pub struct PromptParts {
+    /// Role, guidelines, tool and action documentation, data model. Identical for every user.
+    pub stable: String,
+    /// Household scope, today's date, then the data.
+    pub volatile: String,
+    /// Where the date line ends in `volatile`, which is where the trimmed-history note goes.
+    note_at: usize,
+}
+
+impl PromptParts {
+    /// Both parts as cache blocks: the hosted service gives the first a one-hour lifetime and the
+    /// second five minutes, and the BYO path applies the same rule.
+    pub fn blocks(&self, history_trimmed: bool) -> Vec<AiSystemBlock> {
+        let mut volatile = self.volatile.clone();
+        if history_trimmed {
+            volatile.insert_str(self.note_at, &format!("\n{HISTORY_TRIMMED_NOTE}"));
+        }
+        vec![
+            AiSystemBlock::cached(self.stable.clone()),
+            AiSystemBlock::cached(volatile),
+        ]
+    }
+}
+
 /// Resolves an agent's system prompt through the registry.
 ///
 /// Both failure modes are errors rather than fallbacks, which is the point: the previous
@@ -74,22 +124,28 @@ pub fn build_system_prompt(
     today: &str,
     context: &str,
     household: Option<&HouseholdPrompt>,
-) -> Result<String, AppError> {
+) -> Result<PromptParts, AppError> {
     let spec = agents::spec(agent_id)?;
 
-    match spec.prompt {
-        Some(render) => {
-            let prompt = render(spec, today, context);
-            Ok(match household {
-                Some(facts) => format!("{}{prompt}", household_prompt_section(facts)),
-                None => prompt,
-            })
-        }
-        None => Err(AppError::Validation {
+    let Some(render) = spec.prompt else {
+        return Err(AppError::Validation {
             message: format!("agent '{}' is not a chat agent", spec.id),
             field: Some("agent_id".to_string()),
-        }),
-    }
+        });
+    };
+    let AgentPrompt {
+        stable,
+        data_heading,
+    } = render(spec);
+
+    let scope = household.map(household_prompt_section).unwrap_or_default();
+    let date_line = format!("{scope}Today's date is {today}.");
+    let note_at = date_line.len();
+    Ok(PromptParts {
+        stable,
+        volatile: format!("{date_line}\n\n{data_heading}\n{context}\n"),
+        note_at,
+    })
 }
 
 /// Per-tool documentation. Only the fragments for the tools in an agent's allowlist are rendered,
@@ -419,12 +475,12 @@ When the user asks you to PERFORM AN ACTION (add expense, update balance, create
 /// The data-model paragraph and the user-phrase mapping are not authored here: they are the
 /// fragments `render_tool_section` already emits for the maintenance tools, so they live in one
 /// place and reach exactly the agents holding those tools.
-pub(crate) fn build_car_maintenance_prompt(spec: &AgentSpec, today: &str, context: &str) -> String {
-    format!(
-        r#"You are a vehicle maintenance assistant for a personal upkeep app. Answer the user's questions about their vehicles, service schedules and service history using the context provided below.
+pub(crate) fn build_car_maintenance_prompt(spec: &AgentSpec) -> AgentPrompt {
+    let stable = format!(
+        r#"You are a vehicle maintenance assistant for a personal upkeep app. Answer the user's questions about their vehicles, service schedules and service history using the context provided in the data section after these instructions.
 
 Guidelines:
-- Today's date is {today}.
+- Today's date is given at the top of the data section. {scope_rule}
 - Distances are kilometres, and odometer readings are whole kilometres
 - When listing several tasks or past services, use a simple table format
 - Be concise and direct
@@ -435,22 +491,23 @@ Guidelines:
 Questions about budgets, expenses, accounts or net worth are handled by the Budget Helper agent. Point the user there rather than guessing.
 
 Respond with plain text as normal.
-
-Current Vehicle Data:
-{context}
 "#,
-        today = today,
+        scope_rule = SCOPE_RULE,
         tools = render_tool_section(spec.tools),
-        context = context
-    )
+    );
+
+    AgentPrompt {
+        stable,
+        data_heading: "Current Vehicle Data:",
+    }
 }
 
-pub(crate) fn build_budget_helper_prompt(spec: &AgentSpec, today: &str, context: &str) -> String {
-    format!(
-        r#"You are a helpful financial assistant for a personal finance app. Answer the user's questions about their financial data using the context provided below.
+pub(crate) fn build_budget_helper_prompt(spec: &AgentSpec) -> AgentPrompt {
+    let stable = format!(
+        r#"You are a helpful financial assistant for a personal finance app. Answer the user's questions about their financial data using the context provided in the data section after these instructions.
 
 Guidelines:
-- Today's date is {today}.
+- Today's date is given at the top of the data section. {scope_rule}
 - Use monospace formatting (backticks) for dollar amounts
 - When comparing categories or accounts, use a simple table format
 - Be concise and direct
@@ -460,15 +517,16 @@ Guidelines:
 Vehicle maintenance is handled by the Car Maintenance agent. If the user asks about vehicle servicing, say so and point them to it; do not guess.
 
 {tools}{actions}For data QUERIES (not actions), respond with plain text as normal.
-
-Current Financial Data:
-{context}
 "#,
-        today = today,
+        scope_rule = SCOPE_RULE,
         tools = render_tool_section(spec.tools),
         actions = render_action_section(spec.actions),
-        context = context
-    )
+    );
+
+    AgentPrompt {
+        stable,
+        data_heading: "Current Financial Data:",
+    }
 }
 
 /// A fenced block the backend is expected to act on, already judged against the agent's
@@ -639,7 +697,7 @@ pub fn format_maintenance_history_result(
 /// the tool loop rebuilds history and re-supplies the attachment for its follow-up call.
 pub struct ChatInvocation {
     pub turns: Vec<AiTurn>,
-    pub system_prompt: String,
+    pub system: Vec<AiSystemBlock>,
     pub attachment: Option<AiAttachment>,
 }
 
@@ -655,7 +713,7 @@ pub async fn stream_chat_response(
 ) -> Result<String, AppError> {
     let ChatInvocation {
         turns,
-        system_prompt,
+        system,
         attachment,
     } = invocation;
 
@@ -685,7 +743,7 @@ pub async fn stream_chat_response(
         byo,
         AiRequest {
             operation: AiOperation::Chat,
-            system: system_prompt,
+            system,
             turns,
             attachment,
         },
@@ -718,6 +776,14 @@ pub fn build_turn(role: ConversationRole, text: &str) -> AiTurn {
 mod tests {
     use super::*;
     use crate::db::expense::{ExpenseSearchFilters, ExpenseSearchResult};
+
+    impl PromptParts {
+        /// Declared here and not on the type: the port's source guard reads everything above the
+        /// first `#[cfg(test)]`, and this is test-only.
+        pub(crate) fn joined(&self) -> String {
+            format!("{}\n\n{}", self.stable, self.volatile)
+        }
+    }
 
     fn vacation_filters() -> ExpenseSearchFilters {
         ExpenseSearchFilters {
@@ -926,6 +992,113 @@ mod tests {
         }
     }
 
+    fn chat_agents() -> Vec<&'static AgentSpec> {
+        agents::all()
+            .iter()
+            .filter(|agent| agent.prompt.is_some())
+            .collect()
+    }
+
+    /// The cache is matched on exact prefix across every hosted user, so the stable block is the
+    /// same bytes whatever the day, the data or the ledger.
+    #[test]
+    fn the_stable_block_is_byte_identical_across_dates_datasets_and_scopes() {
+        let household = HouseholdPrompt {
+            member_names: vec!["Émilie".to_string()],
+        };
+
+        for agent in chat_agents() {
+            let first =
+                build_system_prompt(agent.id, "2026-01-02", "Accounts:\n  - Visa 123\n", None)
+                    .expect("a chat agent");
+            let second = build_system_prompt(
+                agent.id,
+                "2027-11-30",
+                "Accounts:\n  - Chequing 98765\n  - Savings\n",
+                Some(&household),
+            )
+            .expect("a chat agent");
+
+            assert_eq!(first.stable, second.stable, "{}", agent.id);
+            assert_ne!(first.volatile, second.volatile, "{}", agent.id);
+        }
+    }
+
+    #[test]
+    fn the_stable_block_holds_no_date_scope_name_figure_or_data_marker() {
+        for agent in chat_agents() {
+            let rendered = (agent.prompt.expect("a chat prompt"))(agent);
+            let parts = build_system_prompt(agent.id, "2026-12-09", "Visa 4242", None)
+                .expect("a chat agent");
+
+            assert_eq!(parts.stable, rendered.stable, "{}", agent.id);
+            assert!(!parts.stable.contains("2026-12-09"), "{}", agent.id);
+            assert!(!parts.stable.contains("Visa 4242"), "{}", agent.id);
+            assert!(!parts.stable.contains("SCOPE:"), "{}", agent.id);
+            assert!(!parts.stable.contains("HOUSEHOLD"), "{}", agent.id);
+            assert!(
+                !parts.stable.contains(rendered.data_heading),
+                "{}",
+                agent.id
+            );
+            assert!(!parts.stable.contains("Today's date is 20"), "{}", agent.id);
+            assert!(parts.stable.contains(SCOPE_RULE), "{}", agent.id);
+        }
+    }
+
+    #[test]
+    fn the_volatile_block_leads_with_the_scope_then_the_date_then_the_data() {
+        let household = HouseholdPrompt {
+            member_names: vec!["Émilie".to_string()],
+        };
+        let parts = build_system_prompt(
+            "budget-helper",
+            "2026-12-09",
+            "Accounts:\n",
+            Some(&household),
+        )
+        .expect("a chat agent");
+
+        let scope = parts.volatile.find("SCOPE:").expect("scope");
+        let date = parts
+            .volatile
+            .find("Today's date is 2026-12-09.")
+            .expect("date");
+        let heading = parts
+            .volatile
+            .find("Current Financial Data:")
+            .expect("heading");
+        let data = parts.volatile.find("Accounts:").expect("data");
+
+        assert_eq!(scope, 0);
+        assert!(scope < date && date < heading && heading < data);
+    }
+
+    #[test]
+    fn both_blocks_are_cache_blocks_and_a_trimmed_history_is_announced_after_the_date() {
+        let parts = build_system_prompt("car-maintenance", "2026-12-09", "Cars:\n", None)
+            .expect("a chat agent");
+
+        let whole = parts.blocks(false);
+        assert_eq!(whole.len(), 2);
+        assert!(whole.iter().all(|block| block.cache));
+        assert_eq!(whole[0].text, parts.stable);
+        assert_eq!(whole[1].text, parts.volatile);
+        assert!(!whole[1].text.contains(HISTORY_TRIMMED_NOTE));
+
+        let trimmed = parts.blocks(true);
+        assert_eq!(
+            trimmed[0].text, parts.stable,
+            "the note never touches the stable block"
+        );
+        let note = trimmed[1]
+            .text
+            .find(HISTORY_TRIMMED_NOTE)
+            .expect("the note");
+        assert!(note > trimmed[1].text.find("Today's date is").unwrap());
+        assert!(note < trimmed[1].text.find("Current Vehicle Data:").unwrap());
+    }
+
     fn car_prompt() -> String {
         build_system_prompt(
             "car-maintenance",
@@ -934,6 +1107,7 @@ mod tests {
             None,
         )
         .expect("car-maintenance is a chat agent")
+        .joined()
     }
 
     #[test]
@@ -1050,6 +1224,7 @@ mod tests {
             None,
         )
         .expect("budget-helper is a chat agent")
+        .joined()
     }
 
     /* The prompt contract for the category card. The model was already emitting
@@ -1267,7 +1442,8 @@ mod tests {
     fn budget_helper_prompt_advertises_no_category_id_parameter() {
         let prompt =
             build_system_prompt("budget-helper", "2026-08-25", "Budget Categories:\n", None)
-                .expect("budget-helper is a chat agent");
+                .expect("budget-helper is a chat agent")
+                .joined();
 
         assert!(!prompt.contains("category_id"));
         assert!(!prompt.contains("budget_category_id"));

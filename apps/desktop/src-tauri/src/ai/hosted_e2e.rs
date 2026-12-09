@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use tiny_http::{Header, Response, Server};
 
-use crate::ai::backend::{self, AiOperation, AiRequest, AiTurn};
+use crate::ai::backend::{self, AiOperation, AiRequest, AiSystemBlock, AiTurn};
 use crate::ai::hosted_bedrock::HostedEligibility;
 use crate::ai::hosted_state;
 use crate::credentials;
@@ -269,7 +269,7 @@ fn chat_ndjson() -> String {
         r#"{"type":"delta","text":"Your "}"#,
         r#"{"type":"delta","text":"budget "}"#,
         r#"{"type":"delta","text":"looks fine."}"#,
-        r#"{"type":"end","stop_reason":"end_turn","input_tokens":11,"output_tokens":4}"#,
+        r#"{"type":"end","stop_reason":"end_turn","input_tokens":11,"output_tokens":4,"cache_read_input_tokens":2048,"cache_write_input_tokens":0}"#,
         "",
     ]
     .join("\n")
@@ -344,7 +344,7 @@ impl Drop for Harness {
 fn chat_request() -> AiRequest {
     AiRequest {
         operation: AiOperation::Chat,
-        system: "You are helpful.".to_string(),
+        system: AiSystemBlock::plain("You are helpful."),
         turns: vec![AiTurn::user("How is my budget?")],
         attachment: None,
     }
@@ -353,7 +353,7 @@ fn chat_request() -> AiRequest {
 fn chat_with_attachment() -> AiRequest {
     AiRequest {
         operation: AiOperation::Chat,
-        system: "You are helpful.".to_string(),
+        system: AiSystemBlock::plain("You are helpful."),
         turns: vec![
             AiTurn::user("How is my budget?"),
             AiTurn {
@@ -372,7 +372,7 @@ fn chat_with_attachment() -> AiRequest {
 fn statement_request() -> AiRequest {
     AiRequest {
         operation: AiOperation::StatementImport,
-        system: "Extract.".to_string(),
+        system: AiSystemBlock::plain("Extract."),
         turns: vec![AiTurn::user("Extract all transactions.")],
         attachment: Some(crate::ai::backend::AiAttachment::Document {
             format: crate::ai::backend::AiDocumentFormat::Pdf,
@@ -436,6 +436,31 @@ fn the_request_carries_the_bearer_token_and_the_closed_wire_body() {
     assert!(body["client_request_id"].is_string());
     assert!(body.get("model_id").is_none());
     assert!(body.get("max_tokens").is_none());
+}
+
+#[test]
+fn a_cached_chat_prompt_goes_out_as_blocks_and_the_reply_still_parses() {
+    let gateway = spawn_gateway(premium_status(), InvokeReply::Ndjson(chat_ndjson()));
+    let _harness = Harness::new(&gateway);
+
+    let mut request = chat_request();
+    request.system = vec![
+        AiSystemBlock::cached("Stable."),
+        AiSystemBlock::cached("Volatile."),
+    ];
+    let deltas = Arc::new(Mutex::new(Vec::new()));
+    let text = run(request, &deltas).expect("succeeds");
+
+    assert_eq!(text, "Your budget looks fine.");
+    let body: serde_json::Value =
+        serde_json::from_str(&gateway.bodies.lock().unwrap()[0]).expect("valid JSON body");
+    assert_eq!(
+        body["system"],
+        serde_json::json!([
+            { "type": "text", "text": "Stable.", "cache": true },
+            { "type": "text", "text": "Volatile.", "cache": true },
+        ])
+    );
 }
 
 #[test]
@@ -818,7 +843,7 @@ fn a_text_only_surface_does_reach_the_openai_fallback() {
         Some(&openai),
         AiRequest {
             operation: AiOperation::TrendsInsight,
-            system: "s".to_string(),
+            system: AiSystemBlock::plain("s"),
             turns: vec![AiTurn::user("u")],
             attachment: None,
         },
@@ -1137,7 +1162,7 @@ fn an_attachment_never_reaches_the_gateway_on_a_text_only_surface() {
 
     let request = AiRequest {
         operation: AiOperation::ProjectAdvice,
-        system: "Advise.".to_string(),
+        system: AiSystemBlock::plain("Advise."),
         turns: vec![AiTurn::user("Advise on this project.")],
         attachment: Some(crate::ai::backend::AiAttachment::Document {
             format: crate::ai::backend::AiDocumentFormat::Txt,
@@ -1259,7 +1284,7 @@ fn a_byo_provider_reaches_the_ai_surfaces_on_a_plan_that_grants_nothing() {
         Some(&byo),
         AiRequest {
             operation: AiOperation::ProjectAdvice,
-            system: "Advise.".to_string(),
+            system: AiSystemBlock::plain("Advise."),
             turns: vec![AiTurn::user("What should I save for?")],
             attachment: None,
         },

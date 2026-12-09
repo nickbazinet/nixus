@@ -9,8 +9,9 @@ use async_openai::{
 };
 use aws_sdk_bedrockruntime::primitives::Blob;
 use aws_sdk_bedrockruntime::types::{
-    ContentBlock, ConversationRole, DocumentBlock, DocumentFormat, DocumentSource, ImageBlock,
-    ImageFormat, ImageSource, Message, SystemContentBlock,
+    CachePointBlock, CachePointType, CacheTtl, ContentBlock, ConversationRole, DocumentBlock,
+    DocumentFormat, DocumentSource, ImageBlock, ImageFormat, ImageSource, Message,
+    SystemContentBlock,
 };
 use aws_sdk_bedrockruntime::Client as BedrockClient;
 use tracing::info;
@@ -139,12 +140,51 @@ impl AiDocumentFormat {
     }
 }
 
+/// One block of a system prompt. `cache` asks for a checkpoint after this block: only chat sets
+/// it, because a single-call surface would pay for a cache write it never reads.
+///
+/// No lifetime lives here. The hosted service picks it (first cached block 1 hour, second 5
+/// minutes), and the BYO path applies the same rule, so a block can never disagree with the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiSystemBlock {
+    pub text: String,
+    pub cache: bool,
+}
+
+impl AiSystemBlock {
+    /// A prompt with nothing to cache: every surface but chat.
+    pub fn plain(text: impl Into<String>) -> Vec<Self> {
+        vec![Self {
+            text: text.into(),
+            cache: false,
+        }]
+    }
+
+    pub fn cached(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            cache: true,
+        }
+    }
+}
+
+/// The blocks as one string, blank-line separated. What a provider with no explicit cache
+/// control receives, and what a hosted request with nothing to cache sends: byte-identical to the
+/// single string those paths always sent.
+pub fn join_system(blocks: &[AiSystemBlock]) -> String {
+    blocks
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// A finalized request. The desktop owns the prompts and the parsing; the server
 /// owns model selection, limits, and quota — so no model id or token limit exists
 /// on this type at all.
 pub struct AiRequest {
     pub operation: AiOperation,
-    pub system: String,
+    pub system: Vec<AiSystemBlock>,
     pub turns: Vec<AiTurn>,
     pub attachment: Option<AiAttachment>,
 }
@@ -410,6 +450,51 @@ pub fn attachment_turn_index(turns: &[AiTurn]) -> Option<usize> {
         .rposition(|turn| matches!(turn.role, AiRole::User))
 }
 
+/// The lifetime of the Nth cached system block, matching the hosted service's rule: a longer
+/// lifetime has to come first, and a third checkpoint is never placed.
+fn cache_ttl_at(position: usize) -> Option<CacheTtl> {
+    match position {
+        0 => Some(CacheTtl::OneHour),
+        1 => Some(CacheTtl::FiveMinutes),
+        _ => None,
+    }
+}
+
+fn cache_point(ttl: CacheTtl) -> Result<CachePointBlock, AppError> {
+    CachePointBlock::builder()
+        .r#type(CachePointType::Default)
+        .ttl(ttl)
+        .build()
+        .map_err(|e| AppError::AiService {
+            message: format!("Failed to build cache checkpoint: {}", e),
+            recoverable: false,
+        })
+}
+
+/// Only chat is cached, on both paths and for the same reason, and only when the request asked
+/// for it: a chat prompt with no `cache` block gets no checkpoint anywhere, which is what an older
+/// caller expects.
+fn caches_prompt(request: &AiRequest) -> bool {
+    request.operation == AiOperation::Chat && request.system.iter().any(|block| block.cache)
+}
+
+fn byo_system_blocks(request: &AiRequest) -> Result<Vec<SystemContentBlock>, AppError> {
+    let mut out = Vec::with_capacity(request.system.len() * 2);
+    let mut cached = 0;
+
+    for block in &request.system {
+        out.push(SystemContentBlock::Text(block.text.clone()));
+        if block.cache && caches_prompt(request) {
+            if let Some(ttl) = cache_ttl_at(cached) {
+                out.push(SystemContentBlock::CachePoint(cache_point(ttl)?));
+            }
+            cached += 1;
+        }
+    }
+
+    Ok(out)
+}
+
 fn byo_bedrock_messages(request: &AiRequest) -> Result<Vec<Message>, AppError> {
     let mut messages: Vec<Message> = Vec::with_capacity(request.turns.len());
     let carrier = attachment_turn_index(&request.turns);
@@ -426,15 +511,19 @@ fn byo_bedrock_messages(request: &AiRequest) -> Result<Vec<Message>, AppError> {
             }
         }
 
-        messages.push(
-            builder
-                .content(ContentBlock::Text(turn.text.clone()))
-                .build()
-                .map_err(|e| AppError::AiService {
-                    message: format!("Failed to build message: {}", e),
-                    recoverable: false,
-                })?,
-        );
+        builder = builder.content(ContentBlock::Text(turn.text.clone()));
+
+        // Everything up to the newest message is what the next call of this turn starts with.
+        if caches_prompt(request) && index + 1 == request.turns.len() {
+            builder = builder.content(ContentBlock::CachePoint(cache_point(
+                CacheTtl::FiveMinutes,
+            )?));
+        }
+
+        messages.push(builder.build().map_err(|e| AppError::AiService {
+            message: format!("Failed to build message: {}", e),
+            recoverable: false,
+        })?);
     }
 
     Ok(messages)
@@ -451,10 +540,10 @@ async fn invoke_byo_bedrock(
         return byo_bedrock_stream(client, request, messages, on_delta).await;
     }
 
-    let mut call = client
-        .converse()
-        .model_id(BEDROCK_MODEL_ID)
-        .system(SystemContentBlock::Text(request.system.clone()));
+    let mut call = client.converse().model_id(BEDROCK_MODEL_ID);
+    for block in byo_system_blocks(request)? {
+        call = call.system(block);
+    }
     for message in messages {
         call = call.messages(message);
     }
@@ -491,10 +580,10 @@ async fn byo_bedrock_stream(
     messages: Vec<Message>,
     on_delta: DeltaSink<'_>,
 ) -> Result<String, AppError> {
-    let mut call = client
-        .converse_stream()
-        .model_id(BEDROCK_MODEL_ID)
-        .system(SystemContentBlock::Text(request.system.clone()));
+    let mut call = client.converse_stream().model_id(BEDROCK_MODEL_ID);
+    for block in byo_system_blocks(request)? {
+        call = call.system(block);
+    }
     for message in messages {
         call = call.messages(message);
     }
@@ -520,6 +609,19 @@ async fn byo_bedrock_stream(
                 if let Some(text) = delta.delta().and_then(|d| d.as_text().ok()) {
                     full.push_str(text);
                     on_delta(text);
+                }
+            }
+            Ok(Some(aws_sdk_bedrockruntime::types::ConverseStreamOutput::Metadata(metadata))) => {
+                if let Some(usage) = metadata.usage() {
+                    // Counts only, never content (AD-11): how a BYO user sees the cache working.
+                    info!(
+                        "BYO Bedrock usage (operation={}, input={}, output={}, cache_read={}, cache_write={})",
+                        request.operation.wire_name(),
+                        usage.input_tokens(),
+                        usage.output_tokens(),
+                        usage.cache_read_input_tokens().unwrap_or(0),
+                        usage.cache_write_input_tokens().unwrap_or(0)
+                    );
                 }
             }
             Ok(Some(_)) => {}
@@ -549,7 +651,7 @@ async fn invoke_byo_openai(
     let mut messages: Vec<ChatCompletionRequestMessage> =
         vec![ChatCompletionRequestMessage::System(
             ChatCompletionRequestSystemMessageArgs::default()
-                .content(request.system.as_str())
+                .content(join_system(&request.system))
                 .build()
                 .map_err(|e| {
                     build_error(format!("Failed to build OpenAI system message: {}", e))
@@ -869,7 +971,7 @@ mod tests {
     fn only_the_attachment_carrying_operation_builds_a_media_block() {
         let request = AiRequest {
             operation: AiOperation::StatementImport,
-            system: "s".to_string(),
+            system: AiSystemBlock::plain("s"),
             turns: vec![AiTurn::user("extract")],
             attachment: Some(AiAttachment::Document {
                 format: AiDocumentFormat::Pdf,
@@ -889,7 +991,7 @@ mod tests {
     fn document_request(turns: Vec<AiTurn>, format: AiDocumentFormat) -> AiRequest {
         AiRequest {
             operation: AiOperation::Chat,
-            system: "s".to_string(),
+            system: AiSystemBlock::plain("s"),
             turns,
             attachment: Some(AiAttachment::Document {
                 format,
@@ -1167,7 +1269,7 @@ mod tests {
     fn the_port_refuses_an_attachment_on_a_text_only_surface() {
         let error = check_attachment(&AiRequest {
             operation: AiOperation::ProjectAdvice,
-            system: "s".to_string(),
+            system: AiSystemBlock::plain("s"),
             turns: vec![AiTurn::user("advise")],
             attachment: Some(document(AiDocumentFormat::Xlsx)),
         })
@@ -1212,7 +1314,7 @@ mod tests {
             assert!(
                 check_attachment(&AiRequest {
                     operation,
-                    system: "s".to_string(),
+                    system: AiSystemBlock::plain("s"),
                     turns: vec![AiTurn::user("t")],
                     attachment: Some(attachment),
                 })
@@ -1234,7 +1336,7 @@ mod tests {
         ] {
             assert!(check_attachment(&AiRequest {
                 operation,
-                system: "s".to_string(),
+                system: AiSystemBlock::plain("s"),
                 turns: vec![AiTurn::user("t")],
                 attachment: None,
             })
@@ -1242,11 +1344,162 @@ mod tests {
         }
     }
 
+    fn chat_with(system: Vec<AiSystemBlock>, turns: usize) -> AiRequest {
+        AiRequest {
+            operation: AiOperation::Chat,
+            system,
+            turns: (0..turns)
+                .map(|index| {
+                    if index % 2 == 0 {
+                        AiTurn::user("question")
+                    } else {
+                        AiTurn {
+                            role: AiRole::Assistant,
+                            text: "answer".to_string(),
+                        }
+                    }
+                })
+                .collect(),
+            attachment: None,
+        }
+    }
+
+    fn system_shape(blocks: &[SystemContentBlock]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|block| match block {
+                SystemContentBlock::Text(text) => format!("text:{text}"),
+                SystemContentBlock::CachePoint(point) => {
+                    format!("cache:{:?}", point.ttl().expect("a lifetime is always set"))
+                }
+                _ => "other".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn byo_chat_places_the_one_hour_checkpoint_before_the_five_minute_one() {
+        let request = chat_with(
+            vec![
+                AiSystemBlock::cached("stable"),
+                AiSystemBlock::cached("volatile"),
+            ],
+            3,
+        );
+
+        let system = byo_system_blocks(&request).expect("builds");
+
+        assert_eq!(
+            system_shape(&system),
+            vec![
+                "text:stable",
+                "cache:OneHour",
+                "text:volatile",
+                "cache:FiveMinutes"
+            ]
+        );
+    }
+
+    #[test]
+    fn byo_chat_never_places_a_third_system_checkpoint() {
+        let request = chat_with(
+            vec![
+                AiSystemBlock::cached("a"),
+                AiSystemBlock::cached("b"),
+                AiSystemBlock::cached("c"),
+            ],
+            1,
+        );
+
+        let system = byo_system_blocks(&request).expect("builds");
+
+        assert_eq!(
+            system
+                .iter()
+                .filter(|block| matches!(block, SystemContentBlock::CachePoint(_)))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn byo_chat_checkpoints_the_last_message_only() {
+        let request = chat_with(vec![AiSystemBlock::cached("stable")], 3);
+
+        let messages = byo_bedrock_messages(&request).expect("builds");
+
+        let checkpoints: Vec<usize> = messages
+            .iter()
+            .map(|message| {
+                message
+                    .content()
+                    .iter()
+                    .filter(|block| matches!(block, ContentBlock::CachePoint(_)))
+                    .count()
+            })
+            .collect();
+        assert_eq!(checkpoints, vec![0, 0, 1]);
+        let last = messages.last().unwrap().content().last().unwrap();
+        let ContentBlock::CachePoint(point) = last else {
+            panic!("the checkpoint follows the message text");
+        };
+        assert_eq!(point.ttl(), Some(&CacheTtl::FiveMinutes));
+    }
+
+    #[test]
+    fn a_surface_other_than_chat_never_gets_a_checkpoint_even_if_a_block_asks() {
+        for operation in [
+            AiOperation::StatementImport,
+            AiOperation::ProjectAdvice,
+            AiOperation::TrendsInsight,
+        ] {
+            let mut request = chat_with(
+                vec![AiSystemBlock::cached("a"), AiSystemBlock::cached("b")],
+                1,
+            );
+            request.operation = operation;
+
+            let system = byo_system_blocks(&request).expect("builds");
+            let messages = byo_bedrock_messages(&request).expect("builds");
+
+            assert_eq!(system.len(), 2, "{operation:?}");
+            assert!(system
+                .iter()
+                .all(|block| matches!(block, SystemContentBlock::Text(_))));
+            assert!(messages[0]
+                .content()
+                .iter()
+                .all(|block| !matches!(block, ContentBlock::CachePoint(_))));
+        }
+    }
+
+    #[test]
+    fn a_chat_with_no_cache_block_gets_no_checkpoint_anywhere() {
+        let request = chat_with(AiSystemBlock::plain("plain"), 1);
+
+        let system = byo_system_blocks(&request).expect("builds");
+        let messages = byo_bedrock_messages(&request).expect("builds");
+
+        assert_eq!(system_shape(&system), vec!["text:plain"]);
+        assert_eq!(messages[0].content().len(), 1);
+    }
+
+    #[test]
+    fn openai_receives_the_blocks_joined_by_a_blank_line() {
+        let joined = join_system(&[
+            AiSystemBlock::cached("stable"),
+            AiSystemBlock::cached("volatile"),
+        ]);
+
+        assert_eq!(joined, "stable\n\nvolatile");
+        assert_eq!(join_system(&AiSystemBlock::plain("only")), "only");
+    }
+
     #[test]
     fn a_text_only_request_builds_one_block_per_turn() {
         let request = AiRequest {
             operation: AiOperation::Chat,
-            system: "s".to_string(),
+            system: AiSystemBlock::plain("s"),
             turns: vec![
                 AiTurn::user("hi"),
                 AiTurn {

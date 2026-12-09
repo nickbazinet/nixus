@@ -175,8 +175,9 @@ fn the_household_system_prompt_states_the_scope_and_names_members_by_display_nam
         member_names: vec!["Nick".to_string(), PARTNER_NAME.to_string()],
     };
 
-    let household = chat::build_system_prompt("budget-helper", "2026-12-02", "", Some(&facts))
+    let parts = chat::build_system_prompt("budget-helper", "2026-12-02", "", Some(&facts))
         .expect("budget-helper is a chat agent");
+    let household = parts.joined();
     assert!(
         household.contains("viewing their HOUSEHOLD"),
         "the prompt must say which ledger this is: {household}"
@@ -191,16 +192,50 @@ fn the_household_system_prompt_states_the_scope_and_names_members_by_display_nam
         "{household}"
     );
     assert!(
-        household.starts_with("SCOPE:"),
-        "the scope is the first thing the model reads: {household}"
+        parts.volatile.starts_with("SCOPE:"),
+        "the scope is the first line of the data section: {}",
+        parts.volatile
+    );
+    let scope_end = parts
+        .volatile
+        .find("Today's date is")
+        .expect("the date follows");
+    assert!(
+        parts.volatile[..scope_end].contains("viewing their HOUSEHOLD"),
+        "the scope comes before the date and the data"
     );
 
     let personal = chat::build_system_prompt("budget-helper", "2026-12-02", "", None)
-        .expect("budget-helper is a chat agent");
+        .expect("budget-helper is a chat agent")
+        .joined();
     assert!(
         !personal.contains("HOUSEHOLD") && !personal.contains("Nick"),
         "a personal turn is told nothing about a household: {personal}"
     );
+}
+
+/// The stable block is shared by every hosted user of an agent, so a household's scope, names and
+/// the word itself must never be in it: the scope reaches the model only through the volatile block.
+#[test]
+fn the_household_scope_never_reaches_the_stable_block() {
+    let facts = HouseholdPrompt {
+        member_names: vec!["Nick".to_string(), PARTNER_NAME.to_string()],
+    };
+
+    for agent in ["budget-helper", "car-maintenance"] {
+        let household =
+            chat::build_system_prompt(agent, "2026-12-02", "", Some(&facts)).expect("a chat agent");
+        let personal =
+            chat::build_system_prompt(agent, "2026-12-02", "", None).expect("a chat agent");
+
+        assert_eq!(household.stable, personal.stable, "{agent}");
+        assert!(!household.stable.contains("HOUSEHOLD"), "{agent}");
+        assert!(!household.stable.contains(PARTNER_NAME), "{agent}");
+        assert!(
+            household.stable.contains(chat::SCOPE_RULE),
+            "{agent}: the stable block must still say what a SCOPE line means"
+        );
+    }
 }
 
 /// A household that has not resolved its roster yet still gets an honest prompt: no name is
@@ -215,7 +250,8 @@ fn an_unnamed_household_is_described_without_inventing_a_name() {
             member_names: Vec::new(),
         }),
     )
-    .expect("budget-helper is a chat agent");
+    .expect("budget-helper is a chat agent")
+    .joined();
 
     assert!(prompt.contains("the other member"), "{prompt}");
     assert!(prompt.contains("viewing their HOUSEHOLD"));
