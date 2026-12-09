@@ -989,3 +989,559 @@ describe("per-operation document formats and names", () => {
     }
   });
 });
+
+/*
+ * Native tool use. Every failure here must be `validation` and raised before a quota unit is
+ * reserved: Bedrock refuses an unpaired or malformed tool exchange only after the reserve,
+ * and that refusal would be refunded as an outage and sent to BYO, hiding the bug.
+ */
+describe("native tool use", () => {
+  const TOOL = {
+    name: "query_expenses",
+    description: "Lists expenses.",
+    input_schema: { type: "object", properties: { limit: { type: "integer" } } },
+  };
+  const OTHER_TOOL = { ...TOOL, name: "create_expense" };
+
+  const user = (...content: Record<string, unknown>[]) => ({ role: "user", content });
+  const assistant = (...content: Record<string, unknown>[]) => ({ role: "assistant", content });
+  const text = (value = "t") => ({ type: "text", text: value });
+  const toolUse = (id: string, extra: Record<string, unknown> = {}) => ({
+    type: "tool_use",
+    tool_use_id: id,
+    name: "query_expenses",
+    input: { limit: 5 },
+    ...extra,
+  });
+  const toolResult = (id: string, extra: Record<string, unknown> = {}) => ({
+    type: "tool_result",
+    tool_use_id: id,
+    status: "success",
+    text: "12 rows",
+    ...extra,
+  });
+  const withTools = (messages: unknown[], overrides: Record<string, unknown> = {}) =>
+    chatBody({ tools: [TOOL], messages, ...overrides });
+
+  const ROUND_TRIP = [
+    user(text("compare")),
+    assistant(text("checking"), toolUse("a"), toolUse("b")),
+    user(toolResult("a"), toolResult("b", { status: "error" }), text("answer now")),
+  ];
+
+  describe("tools", () => {
+    it("accepts 1 to 16 tools and prepares them with an `inputSchema`", () => {
+      const prepared = expectSuccess(chatBody({ tools: [TOOL, OTHER_TOOL] }));
+
+      expect(prepared.tools).toEqual([
+        { name: "query_expenses", description: "Lists expenses.", inputSchema: TOOL.input_schema },
+        { name: "create_expense", description: "Lists expenses.", inputSchema: TOOL.input_schema },
+      ]);
+
+      const sixteen = Array.from({ length: 16 }, (_, index) => ({ ...TOOL, name: `tool_${index}` }));
+      expect(expectSuccess(chatBody({ tools: sixteen })).tools).toHaveLength(16);
+    });
+
+    it("prepares an empty tool list when the request has none", () => {
+      expect(expectSuccess(chatBody()).tools).toEqual([]);
+    });
+
+    it("refuses tools on every operation but chat", () => {
+      for (const operation of ["statement_import", "project_advice", "trends_insight"]) {
+        const failure = expectFailure(
+          JSON.stringify({
+            operation,
+            system: "s",
+            messages: [user(text())],
+            client_request_id: REQUEST_ID,
+            tools: [TOOL],
+          })
+        );
+        expect(failure.code, operation).toBe("validation");
+        expect(failure.message, operation).toContain(operation);
+      }
+    });
+
+    it("refuses zero tools, seventeen tools, and a non-array", () => {
+      const seventeen = Array.from({ length: 17 }, (_, index) => ({ ...TOOL, name: `tool_${index}` }));
+      for (const tools of [[], seventeen, null, {}, "query_expenses"]) {
+        expect(expectFailure(chatBody({ tools })).code, JSON.stringify(tools)?.slice(0, 20)).toBe(
+          "validation"
+        );
+      }
+    });
+
+    it("refuses a name outside the pattern, a duplicate name, and a non-string name", () => {
+      for (const name of ["", "has space", "dot.name", "é", "a".repeat(65), 7, null]) {
+        expect(expectFailure(chatBody({ tools: [{ ...TOOL, name }] })).code, String(name)).toBe(
+          "validation"
+        );
+      }
+      expect(expectSuccess(chatBody({ tools: [{ ...TOOL, name: "a".repeat(64) }] })).tools).toHaveLength(1);
+
+      const failure = expectFailure(chatBody({ tools: [TOOL, { ...OTHER_TOOL }, TOOL] }));
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("tools[2]");
+    });
+
+    it("refuses an empty, non-string or oversized description, counted in UTF-8 bytes", () => {
+      for (const description of ["", 3, null, "x".repeat(4097), "é".repeat(2049)]) {
+        expect(
+          expectFailure(chatBody({ tools: [{ ...TOOL, description }] })).code,
+          String(description).slice(0, 8)
+        ).toBe("validation");
+      }
+      expect(
+        expectSuccess(chatBody({ tools: [{ ...TOOL, description: "é".repeat(2048) }] })).tools
+      ).toHaveLength(1);
+      expect(
+        expectSuccess(chatBody({ tools: [{ ...TOOL, description: "x".repeat(4096) }] })).tools
+      ).toHaveLength(1);
+    });
+
+    it("refuses an input_schema that is not an object whose type is 'object'", () => {
+      for (const input_schema of [
+        {},
+        { type: "string" },
+        { type: ["object"] },
+        [],
+        null,
+        "object",
+      ]) {
+        expect(
+          expectFailure(chatBody({ tools: [{ ...TOOL, input_schema }] })).code,
+          JSON.stringify(input_schema)
+        ).toBe("validation");
+      }
+    });
+
+    it("refuses an unknown field on a tool, a missing field, and a non-object entry", () => {
+      expect(expectFailure(chatBody({ tools: [{ ...TOOL, strict: true }] })).message).toContain(
+        "strict"
+      );
+      const { description: _description, ...noDescription } = TOOL;
+      void _description;
+      expect(expectFailure(chatBody({ tools: [noDescription] })).code).toBe("validation");
+      expect(expectFailure(chatBody({ tools: ["query_expenses"] })).code).toBe("validation");
+    });
+
+    it("keeps the request to the four required fields plus `tools`", () => {
+      expect(expectFailure(chatBody({ tools: [TOOL], tool_choice: "any" })).message).toContain(
+        "tool_choice"
+      );
+    });
+
+    it("never echoes a description or schema in a failure", () => {
+      const failure = expectFailure(
+        chatBody({
+          tools: [{ ...TOOL, description: "SECRET-DESCRIPTION", input_schema: { type: "string", x: "SECRET-SCHEMA" } }],
+        })
+      );
+
+      expect(failure.message).not.toContain("SECRET-DESCRIPTION");
+      expect(failure.message).not.toContain("SECRET-SCHEMA");
+    });
+
+    it("counts the tools JSON toward the chat 1 MiB serialized ceiling", () => {
+      const schemaOf = (bytes: number) => ({
+        type: "object",
+        properties: { note: { type: "string", description: "x".repeat(bytes) } },
+      });
+
+      expect(
+        expectSuccess(chatBody({ tools: [{ ...TOOL, input_schema: schemaOf(900 * 1024) }] })).tools
+      ).toHaveLength(1);
+
+      const failure = expectFailure(
+        chatBody({ tools: [{ ...TOOL, input_schema: schemaOf(1100 * 1024) }] })
+      );
+      expect(failure).toMatchObject({ code: "payload_too_large", status: 413 });
+    });
+  });
+
+  describe("tool blocks", () => {
+    it("prepares a full round trip with the results first in the user message", () => {
+      const prepared = expectSuccess(withTools(ROUND_TRIP));
+
+      expect(prepared.messages[1]!.content).toEqual([
+        { type: "text", text: "checking" },
+        { type: "tool_use", toolUseId: "a", name: "query_expenses", input: { limit: 5 } },
+        { type: "tool_use", toolUseId: "b", name: "query_expenses", input: { limit: 5 } },
+      ]);
+      expect(prepared.messages[2]!.content).toEqual([
+        { type: "tool_result", toolUseId: "a", status: "success", text: "12 rows" },
+        { type: "tool_result", toolUseId: "b", status: "error", text: "12 rows" },
+        { type: "text", text: "answer now" },
+      ]);
+    });
+
+    it("accepts a user message that holds only tool results", () => {
+      const messages = [user(text()), assistant(toolUse("a")), user(toolResult("a"))];
+
+      expect(expectSuccess(withTools(messages)).messages).toHaveLength(3);
+    });
+
+    it("accepts several tool rounds in one history", () => {
+      const messages = [
+        user(text()),
+        assistant(toolUse("a")),
+        user(toolResult("a")),
+        assistant(toolUse("b")),
+        user(toolResult("b"), text("final")),
+      ];
+
+      expect(expectSuccess(withTools(messages)).messages).toHaveLength(5);
+    });
+
+    it("accepts a trailing assistant message that holds no tool_use", () => {
+      const messages = [user(text()), assistant(toolUse("a")), user(toolResult("a")), assistant(text("so"))];
+
+      expect(expectSuccess(withTools(messages)).messages).toHaveLength(4);
+    });
+
+    it("refuses tool blocks when the request carries no tools, saying tools are required", () => {
+      for (const block of [toolUse("a"), toolResult("a")]) {
+        const role = block.type === "tool_use" ? "assistant" : "user";
+        const failure = expectFailure(
+          chatBody({
+            messages: [user(text()), { role, content: [block] }],
+          })
+        );
+        expect(failure.code, block.type).toBe("validation");
+        expect(failure.message, block.type).toContain("tools");
+        expect(failure.message, block.type).toContain("messages[1].content[0]");
+      }
+    });
+
+    it("refuses tool blocks on a non-chat operation", () => {
+      const failure = expectFailure(
+        JSON.stringify({
+          operation: "project_advice",
+          system: "s",
+          messages: [user(toolResult("a"))],
+          client_request_id: REQUEST_ID,
+        })
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("project_advice");
+    });
+
+    it("refuses a tool_use on a user message and a tool_result on an assistant message", () => {
+      const toolUseOnUser = expectFailure(
+        withTools([user(text()), assistant(toolUse("a")), user(toolResult("a"), toolUse("b"))])
+      );
+      expect(toolUseOnUser.code).toBe("validation");
+      expect(toolUseOnUser.message).toContain("messages[2].content[1]");
+
+      const resultOnAssistant = expectFailure(
+        withTools([user(text()), assistant(toolResult("a"))])
+      );
+      expect(resultOnAssistant.code).toBe("validation");
+      expect(resultOnAssistant.message).toContain("messages[1].content[0]");
+    });
+
+    it("refuses unknown fields on a tool_use and on a tool_result", () => {
+      expect(
+        expectFailure(withTools([user(text()), assistant(toolUse("a", { cache: true }))])).message
+      ).toContain("cache");
+      expect(
+        expectFailure(
+          withTools([user(text()), assistant(toolUse("a")), user(toolResult("a", { is_error: true }))])
+        ).message
+      ).toContain("is_error");
+    });
+
+    it("refuses an id outside Bedrock's pattern, empty, missing or not a string", () => {
+      for (const id of ["", "has space", "a".repeat(65), "é", 5, null]) {
+        expect(
+          expectFailure(withTools([user(text()), assistant(toolUse("a", { tool_use_id: id }))])).code,
+          String(id)
+        ).toBe("validation");
+        expect(
+          expectFailure(
+            withTools([user(text()), assistant(toolUse("a")), user(toolResult("a", { tool_use_id: id }))])
+          ).code,
+          String(id)
+        ).toBe("validation");
+      }
+      const { tool_use_id: _id, ...noId } = toolUse("a");
+      void _id;
+      expect(expectFailure(withTools([user(text()), assistant(noId)])).code).toBe("validation");
+    });
+
+    it("refuses a tool_use name outside the pattern and an input that is not an object", () => {
+      for (const name of ["", "has space", "a".repeat(65), 1]) {
+        expect(
+          expectFailure(withTools([user(text()), assistant(toolUse("a", { name }))])).code,
+          String(name)
+        ).toBe("validation");
+      }
+      for (const input of [[], null, "{}", 3, undefined]) {
+        expect(
+          expectFailure(withTools([user(text()), assistant(toolUse("a", { input }))])).code,
+          JSON.stringify(input)
+        ).toBe("validation");
+      }
+    });
+
+    it("refuses a tool_result with a bad status or with blank text", () => {
+      for (const status of ["ok", "", "SUCCESS", true, null]) {
+        expect(
+          expectFailure(
+            withTools([user(text()), assistant(toolUse("a")), user(toolResult("a", { status }))])
+          ).code,
+          String(status)
+        ).toBe("validation");
+      }
+      for (const value of ["", "   ", "\n\t", 4, null]) {
+        expect(
+          expectFailure(
+            withTools([user(text()), assistant(toolUse("a")), user(toolResult("a", { text: value }))])
+          ).code,
+          JSON.stringify(value)
+        ).toBe("validation");
+      }
+    });
+
+    it("never echoes an id, a tool name, an input or a result in a failure", () => {
+      const failure = expectFailure(
+        withTools([
+          user(text()),
+          assistant(
+            toolUse("SECRET-ID-1", { name: "SECRET_NAME", input: { v: "SECRET-INPUT" } })
+          ),
+          user(toolResult("SECRET-ID-2", { text: "SECRET-RESULT" })),
+        ])
+      );
+
+      expect(failure.code).toBe("validation");
+      for (const secret of ["SECRET-ID", "SECRET_NAME", "SECRET-INPUT", "SECRET-RESULT"]) {
+        expect(failure.message, secret).not.toContain(secret);
+      }
+    });
+  });
+
+  describe("pairing", () => {
+    it("refuses a tool_result with no tool_use before it, at message 0 or after a plain turn", () => {
+      const atStart = expectFailure(withTools([user(toolResult("a"), text())]));
+      expect(atStart.code).toBe("validation");
+      expect(atStart.message).toContain("messages[0].content[0]");
+
+      const afterPlain = expectFailure(
+        withTools([user(text()), assistant(text("hi")), user(toolResult("a"), text())])
+      );
+      expect(afterPlain.code).toBe("validation");
+      expect(afterPlain.message).toContain("messages[2].content[0]");
+    });
+
+    it("refuses a tool_result that answers an id the preceding assistant message did not use", () => {
+      const failure = expectFailure(
+        withTools([user(text()), assistant(toolUse("a")), user(toolResult("a"), toolResult("zzz"))])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[2].content[1]");
+    });
+
+    it("refuses a tool_result that answers a tool_use from an earlier round", () => {
+      const failure = expectFailure(
+        withTools([
+          user(text()),
+          assistant(toolUse("a")),
+          user(toolResult("a")),
+          assistant(toolUse("b")),
+          user(toolResult("a")),
+        ])
+      );
+
+      expect(failure.code).toBe("validation");
+      // The unanswered tool_use is reported first, at the earlier position.
+      expect(failure.message).toContain("messages[3].content[0]");
+    });
+
+    it("refuses a tool_use that the next user message does not answer", () => {
+      const failure = expectFailure(
+        withTools([
+          user(text()),
+          assistant(toolUse("a"), toolUse("b")),
+          user(toolResult("a"), text()),
+        ])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[1].content[1]");
+    });
+
+    it("refuses a tool_use followed by a user message with no results at all", () => {
+      const failure = expectFailure(
+        withTools([user(text()), assistant(toolUse("a")), user(text("next"))])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[1].content[0]");
+    });
+
+    it("refuses an id answered twice", () => {
+      const failure = expectFailure(
+        withTools([
+          user(text()),
+          assistant(toolUse("a")),
+          user(toolResult("a"), toolResult("a"), text()),
+        ])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[2].content[1]");
+    });
+
+    it("refuses a tool_use id repeated within one message", () => {
+      const failure = expectFailure(
+        withTools([
+          user(text()),
+          assistant(toolUse("a"), toolUse("a")),
+          user(toolResult("a")),
+        ])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[1].content[1]");
+    });
+
+    it("refuses a tool_result that comes after a text, image or document block", () => {
+      for (const other of [
+        text(),
+        { type: "image", format: "png", data_base64: base64OfBytes(8) },
+        { type: "document", format: "csv", data_base64: base64OfBytes(8) },
+      ]) {
+        const failure = expectFailure(
+          withTools([user(text()), assistant(toolUse("a")), user(text(), other, toolResult("a"))])
+        );
+        expect(failure.code, String(other.type)).toBe("validation");
+        expect(failure.message, String(other.type)).toContain("messages[2].content[2]");
+      }
+    });
+
+    it("refuses a trailing assistant message that holds a tool_use", () => {
+      const failure = expectFailure(
+        withTools([user(text()), assistant(text("let me look"), toolUse("a"))])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[1].content[1]");
+    });
+
+    it("still applies the turn-order rule to a history that carries tool blocks", () => {
+      const failure = expectFailure(
+        withTools([user(text()), assistant(toolUse("a")), assistant(toolUse("b"))])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[2]");
+    });
+
+    it("never classifies a pairing mistake as a hosted outage", () => {
+      const failure = expectFailure(
+        withTools([user(text()), assistant(toolUse("a")), user(text("next"))])
+      );
+
+      expect(failure).toMatchObject({ code: "validation", status: 400 });
+    });
+  });
+
+  describe("attachment carrier", () => {
+    const document = () => ({ type: "document", format: "csv", data_base64: base64OfBytes(8) });
+
+    it("accepts the attachment on the original user message with a result-only message after it", () => {
+      const prepared = expectSuccess(
+        withTools([
+          user(text("what is in this?"), document()),
+          assistant(toolUse("a")),
+          user(toolResult("a")),
+        ])
+      );
+
+      expect(prepared.messages[0]!.content.map((block) => block.type)).toEqual(["text", "document"]);
+    });
+
+    it("accepts the attachment on the newest user text message after earlier tool rounds", () => {
+      const prepared = expectSuccess(
+        withTools([
+          user(text("first")),
+          assistant(toolUse("a")),
+          user(toolResult("a")),
+          assistant(text("done")),
+          user(text("and this file?"), document()),
+        ])
+      );
+
+      expect(prepared.messages).toHaveLength(5);
+    });
+
+    it("accepts the attachment on a user message that mixes results, text and the file", () => {
+      const prepared = expectSuccess(
+        withTools([
+          user(text("first")),
+          assistant(toolUse("a")),
+          user(toolResult("a"), text("now this"), document()),
+        ])
+      );
+
+      expect(prepared.messages[2]!.content.map((block) => block.type)).toEqual([
+        "tool_result",
+        "text",
+        "document",
+      ]);
+    });
+
+    it("refuses the attachment on the original message once a later user message has text", () => {
+      const failure = expectFailure(
+        withTools([
+          user(text("what is in this?"), document()),
+          assistant(toolUse("a")),
+          user(toolResult("a"), text("answer now")),
+        ])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[0].content[1]");
+      expect(failure.message).toContain("newest");
+    });
+
+    it("refuses the attachment on a message that holds only tool results", () => {
+      const failure = expectFailure(
+        withTools([user(text("first")), assistant(toolUse("a")), user(toolResult("a"), document())])
+      );
+
+      expect(failure.code).toBe("validation");
+    });
+
+    it("refuses the attachment on an older message", () => {
+      const failure = expectFailure(
+        withTools([
+          user(text("older"), document()),
+          assistant(text("answer")),
+          user(text("newer")),
+          assistant(toolUse("a")),
+          user(toolResult("a")),
+        ])
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).toContain("messages[0].content[1]");
+    });
+
+    it("keeps the one-media-block and text-block rules", () => {
+      const twoFiles = expectFailure(
+        withTools([user(text("two"), document(), document())])
+      );
+      expect(twoFiles.message).toContain("at most one");
+
+      const noText = expectFailure(
+        withTools([user(document()), assistant(toolUse("a")), user(toolResult("a"))])
+      );
+      expect(noText.code).toBe("validation");
+    });
+  });
+
+});

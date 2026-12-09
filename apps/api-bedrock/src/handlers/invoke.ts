@@ -135,7 +135,8 @@ export function canonicalErrorBody(
 
 /*
  * Only shapes, counts, and outcomes are ever logged - never `system`, `messages`,
- * any content block, any Bedrock response text, or a file name (AD-11).
+ * any content block, any Bedrock response text, a tool name, input or result, or a file
+ * name (AD-11).
  */
 type LogFields = Record<string, string | number | boolean>;
 
@@ -330,6 +331,10 @@ export async function handleInvoke(
   let outputTokens = 0;
   let cacheReadInputTokens = 0;
   let cacheWriteInputTokens = 0;
+  let toolUseCount = 0;
+  // Tool frames are for clients that offered tools. An older desktop treats an unknown frame
+  // type as a parse error, which after `meta` is a charged failure.
+  const toolsOffered = request.tools.length > 0;
 
   try {
     for (let attempt = 0; attempt < 2 && !reserved; attempt += 1) {
@@ -370,6 +375,7 @@ export async function handleInvoke(
       operation,
       system: request.system,
       messages: request.messages,
+      tools: request.tools,
       maxOutputTokens: request.limits.outputTokens,
       abortSignal: controller.signal,
     });
@@ -386,8 +392,30 @@ export async function handleInvoke(
         case "delta":
           writeFrame(sink, { type: "delta", text: event.text });
           break;
+        case "tool_use_start":
+          if (toolsOffered) {
+            writeFrame(sink, {
+              type: "tool_use_start",
+              tool_use_id: event.toolUseId,
+              name: event.name,
+            });
+          }
+          break;
+        case "tool_use":
+          if (toolsOffered) {
+            toolUseCount += 1;
+            writeFrame(sink, {
+              type: "tool_use",
+              tool_use_id: event.toolUseId,
+              name: event.name,
+              input_json: event.inputJson,
+            });
+          }
+          break;
         case "stop":
-          stopReason = event.stopReason;
+          // An older desktop's stop-reason set has no `tool_use`.
+          stopReason =
+            event.stopReason === "tool_use" && !toolsOffered ? "other" : event.stopReason;
           break;
         case "usage":
           if (event.inputTokens > 0) inputTokens = event.inputTokens;
@@ -425,6 +453,10 @@ export async function handleInvoke(
         output_tokens: outputTokens,
         cache_read_input_tokens: cacheReadInputTokens,
         cache_write_input_tokens: cacheWriteInputTokens,
+        // Counts only: tool names, inputs and results are content (AD-11).
+        ...(toolsOffered
+          ? { tool_count: request.tools.length, tool_use_count: toolUseCount }
+          : {}),
       })
     );
   } catch (error) {

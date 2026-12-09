@@ -30,10 +30,10 @@ PDF, image, and output-ceiling probes. Set it to `false` for an immediate stop.
 ### 0.1 Quota is per request, and streaming is the only Bedrock call
 
 The monthly entitlement is a **request count**. Each actual `ConverseStream` invocation
-consumes exactly one `charged_count` unit; a chat turn that makes two model calls around a
-local tool consumes two. Input and output token counts are read from the stream's own
-metadata and recorded for **observability only** — they never gate a request, never bill,
-and are never estimated locally.
+consumes exactly one `charged_count` unit; a chat answer that uses tools makes one model call
+per step and consumes one unit each, up to four per visible answer. Input and output token
+counts are read from the stream's own metadata and recorded for **observability only** — they
+never gate a request, never bill, and are never estimated locally.
 
 That makes `ConverseStream` the only Bedrock call the service makes. There is **no
 `bedrock:CountTokens` call anywhere**, no token preflight, and no `bedrock:CountTokens` in
@@ -773,7 +773,7 @@ How to read it:
 - A read costs 0.1x an uncached input token, a 5-minute write 1.25x and a 1-hour write 2x. One
   read pays for a 5-minute write and about one more for a 1-hour write, so caching is a loss
   only when cache writes are rarely followed by reads.
-- A first chat call shows `cache_write_input_tokens > 0`. The second call of a tool turn, and a
+- A first chat call shows `cache_write_input_tokens > 0`. The later calls of a tool turn, and a
   quick follow-up, show `cache_read_input_tokens > 0`. A prefix under 1,024 tokens is not
   cached (the call still succeeds), so a persistent zero on one agent means its stable block
   is under the minimum.
@@ -811,6 +811,47 @@ gives the handler no signal that the client left: `responseStream` emits `close`
 handler's own `end()`, and a write to a closed client does not fail (see
 aws-lambda-nodejs-runtime-interface-client issue 145). A call whose desktop stopped listening
 therefore runs to completion and stays charged, as AD-7 already says it is.
+
+### 4.2 Native tool use (Phase 3): what to watch after the deploy
+
+A chat request may now carry `tools`, and a model reply may end in tool calls. The service
+still makes exactly **one** Bedrock call per request: the loop, which runs up to four model
+calls per visible answer, lives on the desktop, and each call is its own request and its own
+quota unit. The Lambda deploys first and changes nothing for a desktop that does not send
+`tools`.
+
+- **Old desktops are unaffected.** They send no `tools`, so they get the same Bedrock call and
+  the same frames as before: no `tool_use_start` or `tool_use` frame, and never the `tool_use`
+  stop reason. `invoke_completed` for those calls carries no `tool_count` or `tool_use_count`.
+- **A tool call is not an error.** `invoke_completed` with `stop_reason: "tool_use"` is the
+  normal end of a step that asked for a lookup. It carries `tool_count` (tools offered) and
+  `tool_use_count` (tool calls the model made). Both are numbers only: tool names, inputs and
+  results are content and are never logged (AD-11).
+- **`validation` refusals should be about zero.** Pairing, the tool schema and the attachment
+  carrier are all checked before a quota unit is reserved, and `validation` never falls back.
+  A rise in `invoke_rejected` with `code: "validation"` and `stage: "schema"` after the desktop
+  release means a desktop/Lambda pairing bug (for example a dangling tool call in the history),
+  not a user error. The message names a position such as `messages[3].content[0]`.
+- **Expect more units per answer.** An answer that needs lookups costs two to four units, which
+  spends the monthly cap faster than before.
+
+```text
+fields @timestamp
+| filter event = "invoke_completed" and operation = "chat"
+| stats count(*) as calls, sum(tool_use_count) as tool_calls by stop_reason, bin(1d)
+```
+
+```text
+fields @timestamp, code, stage
+| filter event = "invoke_rejected" and code = "validation"
+| stats count(*) as refusals by bin(1h)
+```
+
+Prompt caching gains a fourth checkpoint here: when a request has `tools` and a `cache`
+block, a 1-hour checkpoint follows the last tool (tools 1h, system 1h, system 5m, last message
+5m). The `PromptCacheEnabled` kill switch (§4.1) turns it off with the others. Rolling back
+the Lambda to a version without tool support makes `tools` a `validation` error, so roll the
+desktop back first (or stop shipping it) if the Lambda has to go.
 
 ---
 

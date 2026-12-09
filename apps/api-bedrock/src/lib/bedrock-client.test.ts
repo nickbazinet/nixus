@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 
 import {
+  MAX_CACHE_CHECKPOINTS,
   cachesMessages,
   createBedrockPort,
   setRuntimeClientForTesting,
@@ -12,12 +13,14 @@ import {
   normalizeStopReason,
   toConverseMessages,
   toConverseSystem,
+  toConverseToolConfig,
   type BedrockStreamEvent,
 } from "./bedrock-client.ts";
 import {
   OPERATION_LIMITS,
   type PreparedMessage,
   type PreparedSystemBlock,
+  type PreparedToolSpec,
 } from "./validation.ts";
 
 /*
@@ -53,15 +56,12 @@ describe("stop reason normalization is a closed mapping", () => {
     expect(normalizeStopReason("model_context_window_exceeded")).toBe(
       "model_context_window_exceeded"
     );
+    expect(normalizeStopReason("tool_use")).toBe("tool_use");
   });
 
   it("maps every other AWS reason to other rather than leaking a new literal", () => {
     // These are real AWS StopReason values with no client-union counterpart.
-    for (const reason of [
-      "tool_use",
-      "malformed_tool_use",
-      "malformed_model_output",
-    ]) {
+    for (const reason of ["malformed_tool_use", "malformed_model_output"]) {
       expect(normalizeStopReason(reason)).toBe("other");
     }
   });
@@ -250,6 +250,103 @@ describe("message translation into Converse shapes", () => {
       "document",
     ]);
   });
+
+  it("maps tool_use and tool_result to their Converse blocks", () => {
+    const converse = toConverseMessages([
+      { role: "user", content: [{ type: "text", text: "compare" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "checking" },
+          { type: "tool_use", toolUseId: "tooluse_1", name: "query_expenses", input: { limit: 5 } },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", toolUseId: "tooluse_1", status: "success", text: "12 rows" },
+          { type: "text", text: "go on" },
+        ],
+      },
+    ]);
+
+    expect(converse[1]!.content).toEqual([
+      { text: "checking" },
+      { toolUse: { toolUseId: "tooluse_1", name: "query_expenses", input: { limit: 5 } } },
+    ]);
+    expect(converse[2]!.content).toEqual([
+      {
+        toolResult: {
+          toolUseId: "tooluse_1",
+          status: "success",
+          content: [{ text: "12 rows" }],
+        },
+      },
+      { text: "go on" },
+    ]);
+  });
+
+  it("carries an error status through to the tool result", () => {
+    const converse = toConverseMessages([
+      {
+        role: "user",
+        content: [{ type: "tool_result", toolUseId: "t", status: "error", text: "Unknown category." }],
+      },
+    ]);
+
+    expect(converse[0]!.content).toEqual([
+      { toolResult: { toolUseId: "t", status: "error", content: [{ text: "Unknown category." }] } },
+    ]);
+  });
+});
+
+describe("tool configuration", () => {
+  const tools: PreparedToolSpec[] = [
+    { name: "query_expenses", description: "Lists expenses.", inputSchema: { type: "object" } },
+    {
+      name: "create_expense",
+      description: "Proposes an expense.",
+      inputSchema: { type: "object", properties: { amount_cents: { type: "integer" } } },
+    },
+  ];
+
+  it("builds one toolSpec per tool, with the schema under `json` and no toolChoice", () => {
+    const config = toConverseToolConfig(tools, false);
+
+    expect(config).toEqual({
+      tools: [
+        {
+          toolSpec: {
+            name: "query_expenses",
+            description: "Lists expenses.",
+            inputSchema: { json: { type: "object" } },
+          },
+        },
+        {
+          toolSpec: {
+            name: "create_expense",
+            description: "Proposes an expense.",
+            inputSchema: {
+              json: { type: "object", properties: { amount_cents: { type: "integer" } } },
+            },
+          },
+        },
+      ],
+    });
+    expect(config).not.toHaveProperty("toolChoice");
+  });
+
+  it("adds a 1h checkpoint after the last tool when caching is requested", () => {
+    expect(toConverseToolConfig(tools, true)!.tools.at(-1)).toEqual({
+      cachePoint: { type: "default", ttl: "1h" },
+    });
+    expect(toConverseToolConfig(tools, true)!.tools).toHaveLength(3);
+  });
+
+  it("builds no config at all for an empty tool list", () => {
+    expect(toConverseToolConfig([], true)).toBeUndefined();
+    expect(toConverseToolConfig([], false)).toBeUndefined();
+  });
 });
 
 describe("stream normalization", () => {
@@ -393,6 +490,157 @@ describe("stream normalization", () => {
   });
 });
 
+describe("tool stream normalization", () => {
+  it("emits tool_use_start at the block start and tool_use at the block stop", async () => {
+    const events = await collect([
+      { messageStart: {} },
+      {
+        contentBlockStart: {
+          contentBlockIndex: 1,
+          start: { toolUse: { toolUseId: "tooluse_1", name: "query_expenses" } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 1, delta: { toolUse: { input: '{"limit":5}' } } } },
+      { contentBlockStop: { contentBlockIndex: 1 } },
+      { messageStop: { stopReason: "tool_use" } },
+    ]);
+
+    expect(events).toEqual([
+      { kind: "message_start" },
+      { kind: "tool_use_start", toolUseId: "tooluse_1", name: "query_expenses" },
+      {
+        kind: "tool_use",
+        toolUseId: "tooluse_1",
+        name: "query_expenses",
+        inputJson: '{"limit":5}',
+      },
+      { kind: "stop", stopReason: "tool_use" },
+    ]);
+  });
+
+  it("joins input split across deltas into the raw JSON text", async () => {
+    const events = await collect([
+      {
+        contentBlockStart: {
+          contentBlockIndex: 0,
+          start: { toolUse: { toolUseId: "t1", name: "n" } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: '{"start_da' } } } },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: 'te":"2026-1' } } } },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: '2-01"}' } } } },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+    ]);
+
+    expect(events.at(-1)).toEqual({
+      kind: "tool_use",
+      toolUseId: "t1",
+      name: "n",
+      inputJson: '{"start_date":"2026-12-01"}',
+    });
+  });
+
+  it("turns a tool that streamed no input into an empty object", async () => {
+    const events = await collect([
+      {
+        contentBlockStart: {
+          contentBlockIndex: 0,
+          start: { toolUse: { toolUseId: "t1", name: "n" } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: "" } } } },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+    ]);
+
+    expect(events.at(-1)).toMatchObject({ kind: "tool_use", inputJson: "{}" });
+  });
+
+  it("keeps text interleaved with two tool blocks in stream order, each with its own input", async () => {
+    const events = await collect([
+      { messageStart: {} },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { text: "Checking " } } },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { text: "both." } } },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+      {
+        contentBlockStart: {
+          contentBlockIndex: 1,
+          start: { toolUse: { toolUseId: "tooluse_a", name: "query_expenses" } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 1, delta: { toolUse: { input: '{"month":' } } } },
+      { contentBlockDelta: { contentBlockIndex: 1, delta: { toolUse: { input: '"this"}' } } } },
+      { contentBlockStop: { contentBlockIndex: 1 } },
+      {
+        contentBlockStart: {
+          contentBlockIndex: 2,
+          start: { toolUse: { toolUseId: "tooluse_b", name: "query_expenses" } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 2, delta: { toolUse: { input: '{"month":"last"}' } } } },
+      { contentBlockStop: { contentBlockIndex: 2 } },
+      { messageStop: { stopReason: "tool_use" } },
+    ]);
+
+    expect(events).toEqual([
+      { kind: "message_start" },
+      { kind: "delta", text: "Checking " },
+      { kind: "delta", text: "both." },
+      { kind: "tool_use_start", toolUseId: "tooluse_a", name: "query_expenses" },
+      { kind: "tool_use", toolUseId: "tooluse_a", name: "query_expenses", inputJson: '{"month":"this"}' },
+      { kind: "tool_use_start", toolUseId: "tooluse_b", name: "query_expenses" },
+      { kind: "tool_use", toolUseId: "tooluse_b", name: "query_expenses", inputJson: '{"month":"last"}' },
+      { kind: "stop", stopReason: "tool_use" },
+    ]);
+  });
+
+  it("accumulates two tool blocks whose deltas interleave by index", async () => {
+    const events = await collect([
+      { contentBlockStart: { contentBlockIndex: 0, start: { toolUse: { toolUseId: "a", name: "n" } } } },
+      { contentBlockStart: { contentBlockIndex: 1, start: { toolUse: { toolUseId: "b", name: "n" } } } },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: '{"x":' } } } },
+      { contentBlockDelta: { contentBlockIndex: 1, delta: { toolUse: { input: '{"y":2}' } } } },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: "1}" } } } },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+      { contentBlockStop: { contentBlockIndex: 1 } },
+    ]);
+
+    expect(events.filter((event) => event.kind === "tool_use")).toEqual([
+      { kind: "tool_use", toolUseId: "a", name: "n", inputJson: '{"x":1}' },
+      { kind: "tool_use", toolUseId: "b", name: "n", inputJson: '{"y":2}' },
+    ]);
+  });
+
+  it("emits nothing when a non-tool block stops, and drops reasoning", async () => {
+    const events = await collect([
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { reasoningContent: { text: "hmm" } } } },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+      { contentBlockStop: {} },
+    ]);
+
+    expect(events).toEqual([]);
+  });
+
+  it("ignores a tool input delta for a block that never started", async () => {
+    const events = await collect([
+      { contentBlockDelta: { contentBlockIndex: 3, delta: { toolUse: { input: "{}" } } } },
+      { contentBlockStop: { contentBlockIndex: 3 } },
+    ]);
+
+    expect(events).toEqual([]);
+  });
+
+  it("ignores a tool block start that lacks an id or a name", async () => {
+    const events = await collect([
+      { contentBlockStart: { contentBlockIndex: 0, start: { toolUse: { name: "n" } } } },
+      { contentBlockStart: { contentBlockIndex: 1, start: { toolUse: { toolUseId: "t" } } } },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+      { contentBlockStop: { contentBlockIndex: 1 } },
+    ]);
+
+    expect(events).toEqual([]);
+  });
+});
+
 describe("model selection is server-owned", () => {
   it("reads the model from the environment and refuses to run without it", () => {
     const previous = process.env.BEDROCK_MODEL_ID;
@@ -497,6 +745,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
       operation: "chat",
       system: [{ text: "You are a budgeting assistant." }],
       messages,
+      tools: [],
       maxOutputTokens: OPERATION_LIMITS.chat.outputTokens,
     })) {
       events.push(event);
@@ -536,6 +785,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
         operation: "chat",
         system,
         messages,
+        tools: [],
         maxOutputTokens: OPERATION_LIMITS.chat.outputTokens,
       })) {
         void _event;
@@ -575,6 +825,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
       operation: "chat",
       system: [{ text: "plain" }],
       messages,
+      tools: [],
       maxOutputTokens: OPERATION_LIMITS.chat.outputTokens,
     })) {
       void _event;
@@ -595,6 +846,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
       operation: "trends_insight",
       system: [{ text: "plain", cacheTtl: "1h" }],
       messages,
+      tools: [],
       maxOutputTokens: OPERATION_LIMITS.trends_insight.outputTokens,
     })) {
       void _event;
@@ -618,6 +870,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
         operation: operation as keyof typeof OPERATION_LIMITS,
         system: [{ text: "s" }],
         messages,
+        tools: [],
         maxOutputTokens: limits.outputTokens,
       })) {
         void _event;
@@ -645,6 +898,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
       operation: "chat",
       system: [{ text: "s" }],
       messages,
+      tools: [],
       maxOutputTokens: OPERATION_LIMITS.chat.outputTokens,
     })) {
       void _event;
@@ -670,6 +924,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
       operation: "chat",
       system: [{ text: "s" }],
       messages,
+      tools: [],
       maxOutputTokens: 1024,
       abortSignal: controller.signal,
     })) {
@@ -687,6 +942,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
         operation: "chat",
         system: [{ text: "s" }],
         messages,
+        tools: [],
         maxOutputTokens: 1024,
       })) {
         void _event;
@@ -703,6 +959,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
       operation: "chat",
       system: [{ text: "s" }],
       messages,
+      tools: [],
       maxOutputTokens: 1024,
     })) {
       void _event;
@@ -712,5 +969,122 @@ describe("createBedrockPort builds the real SDK commands", () => {
     expect(serialized).not.toContain("client_request_id");
     expect(serialized).not.toContain("max_tokens");
     expect(serialized).not.toContain("temperature");
+  });
+
+  describe("tools", () => {
+    const tools: PreparedToolSpec[] = [
+      { name: "query_expenses", description: "Lists expenses.", inputSchema: { type: "object" } },
+    ];
+    const cachedSystem: PreparedSystemBlock[] = [
+      { text: "stable", cacheTtl: "1h" },
+      { text: "volatile", cacheTtl: "5m" },
+    ];
+
+    async function send(
+      args: Partial<Parameters<ReturnType<typeof createBedrockPort>["converseStream"]>[0]>
+    ): Promise<{ input: Record<string, unknown>; events: BedrockStreamEvent[] }> {
+      async function* stream() {
+        yield { messageStart: {} };
+        yield { messageStop: { stopReason: "tool_use" } };
+      }
+      client = new FakeRuntimeClient();
+      setRuntimeClientForTesting(client.asClient());
+      client.queue({ stream: stream() });
+
+      const events: BedrockStreamEvent[] = [];
+      for await (const event of createBedrockPort().converseStream({
+        operation: "chat",
+        system: [{ text: "plain" }],
+        messages,
+        tools: [],
+        maxOutputTokens: OPERATION_LIMITS.chat.outputTokens,
+        ...args,
+      })) {
+        events.push(event);
+      }
+      return { input: client.sent[0]!.input as Record<string, unknown>, events };
+    }
+
+    function checkpointCount(input: Record<string, unknown>): number {
+      return JSON.stringify(input).split("cachePoint").length - 1;
+    }
+
+    it("sends no toolConfig key at all when the request has no tools", async () => {
+      const { input } = await send({ system: cachedSystem });
+
+      expect(Object.keys(input).sort()).toEqual([
+        "inferenceConfig",
+        "messages",
+        "modelId",
+        "system",
+      ]);
+      expect(input).not.toHaveProperty("toolConfig");
+    });
+
+    it("sends toolConfig with a trailing 1h checkpoint, and four checkpoints in total", async () => {
+      const { input, events } = await send({ system: cachedSystem, tools });
+
+      expect(input.toolConfig).toEqual({
+        tools: [
+          {
+            toolSpec: {
+              name: "query_expenses",
+              description: "Lists expenses.",
+              inputSchema: { json: { type: "object" } },
+            },
+          },
+          { cachePoint: { type: "default", ttl: "1h" } },
+        ],
+      });
+      expect(input.toolConfig).not.toHaveProperty("toolChoice");
+      expect(events.map((event) => event.kind)).toEqual(["message_start", "stop"]);
+
+      // Order of the whole prompt is tools, system, messages: lifetimes must not increase.
+      const ttls = [
+        ...(input.toolConfig as { tools: object[] }).tools,
+        ...(input.system as object[]),
+        ...(input.messages as { content: object[] }[]).flatMap((m) => m.content),
+      ].flatMap((block) =>
+        "cachePoint" in block ? [(block.cachePoint as { ttl: string }).ttl] : []
+      );
+      expect(ttls).toEqual(["1h", "1h", "5m", "5m"]);
+      expect(ttls.length).toBeLessThanOrEqual(MAX_CACHE_CHECKPOINTS);
+      expect(checkpointCount(input)).toBe(MAX_CACHE_CHECKPOINTS);
+    });
+
+    it("places no tool checkpoint when the system carries no cache block", async () => {
+      const { input } = await send({ tools });
+
+      expect(input.toolConfig).toEqual({
+        tools: [
+          {
+            toolSpec: {
+              name: "query_expenses",
+              description: "Lists expenses.",
+              inputSchema: { json: { type: "object" } },
+            },
+          },
+        ],
+      });
+      expect(checkpointCount(input)).toBe(0);
+    });
+
+    it("places no tool checkpoint when the cache kill switch is off", async () => {
+      process.env.PROMPT_CACHE_ENABLED = "false";
+      try {
+        const { input } = await send({ system: cachedSystem, tools });
+
+        expect((input.toolConfig as { tools: object[] }).tools).toHaveLength(1);
+        expect(checkpointCount(input)).toBe(0);
+      } finally {
+        delete process.env.PROMPT_CACHE_ENABLED;
+      }
+    });
+
+    it("still makes exactly one Bedrock call for a request with tools", async () => {
+      await send({ system: cachedSystem, tools });
+
+      expect(client.sent).toHaveLength(1);
+    });
   });
 });

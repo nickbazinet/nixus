@@ -39,10 +39,47 @@ export interface CloudAiDocumentContent {
   readonly data_base64: string;
 }
 
+/**
+ * A tool the model may call, offered on `chat` requests only. `name` matches
+ * `^[a-zA-Z0-9_-]{1,64}$` and is unique within the request; `input_schema` is a JSON Schema
+ * object whose `type` is `"object"`. The server only relays specs: tool ownership stays on
+ * the desktop.
+ */
+export interface CloudAiToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly input_schema: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * A tool call the model made on an earlier turn, replayed in an assistant message. Accepted
+ * only when the request carries `tools`. `tool_use_id` matches `^[a-zA-Z0-9_-]{1,64}$`.
+ */
+export interface CloudAiToolUseContent {
+  readonly type: "tool_use";
+  readonly tool_use_id: string;
+  readonly name: string;
+  readonly input: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The answer to one `tool_use`, in the user message right after it. Accepted only when the
+ * request carries `tools`. `text` is never empty (Bedrock refuses a blank result), and every
+ * `tool_result` block comes before any other block of its message.
+ */
+export interface CloudAiToolResultContent {
+  readonly type: "tool_result";
+  readonly tool_use_id: string;
+  readonly status: "success" | "error";
+  readonly text: string;
+}
+
 export type CloudAiContent =
   | CloudAiTextContent
   | CloudAiImageContent
-  | CloudAiDocumentContent;
+  | CloudAiDocumentContent
+  | CloudAiToolUseContent
+  | CloudAiToolResultContent;
 
 export type CloudAiRole = "user" | "assistant";
 
@@ -70,12 +107,18 @@ export interface CloudAiSystemBlock {
  *
  * `system` is a plain string, or blocks. A string is always valid and is what every
  * operation but `chat` sends.
+ *
+ * The field set is four required fields plus optional `tools`. `tools` is `chat` only and
+ * holds 1-16 entries; it is REQUIRED whenever any message carries a `tool_use` or
+ * `tool_result` block. A request without `tools` is answered exactly as before this field
+ * existed, so an older desktop is unaffected.
  */
 export interface CloudAiInvokeRequest {
   readonly operation: CloudAiOperation;
   readonly system: string | readonly CloudAiSystemBlock[];
   readonly messages: readonly CloudAiMessage[];
   readonly client_request_id: string;
+  readonly tools?: readonly CloudAiToolSpec[];
 }
 
 /** `GET /v1/ai/status` response. `period` is a UTC `YYYY-MM` period key. */
@@ -117,6 +160,8 @@ export type CloudAiStopReason =
   | "content_filtered"
   | "guardrail_intervened"
   | "model_context_window_exceeded"
+  /** The model wants tools run. Only possible when the request carried `tools`. */
+  | "tool_use"
   | "other";
 
 /** First NDJSON frame; emitted only once `ConverseStream` reaches `messageStart`. */
@@ -142,6 +187,29 @@ export interface CloudAiEndFrame {
   readonly cache_write_input_tokens: number;
 }
 
+/**
+ * The model started a tool call. Sent ONLY when the request carried `tools`: an older
+ * desktop treats an unknown frame type as a parse error, which after `meta` is a charged
+ * failure, and an older desktop never sends `tools`.
+ */
+export interface CloudAiToolUseStartFrame {
+  readonly type: "tool_use_start";
+  readonly tool_use_id: string;
+  readonly name: string;
+}
+
+/**
+ * A finished tool call, sent ONLY when the request carried `tools`. `input_json` is the raw
+ * JSON text the model produced (`"{}"` when it produced none); the consumer parses and
+ * validates it like any other model output.
+ */
+export interface CloudAiToolUseFrame {
+  readonly type: "tool_use";
+  readonly tool_use_id: string;
+  readonly name: string;
+  readonly input_json: string;
+}
+
 /** Terminal in-band failure; only possible after `meta` has been sent. */
 export interface CloudAiErrorFrame {
   readonly type: "error";
@@ -152,5 +220,7 @@ export interface CloudAiErrorFrame {
 export type CloudAiFrame =
   | CloudAiMetaFrame
   | CloudAiDeltaFrame
+  | CloudAiToolUseStartFrame
+  | CloudAiToolUseFrame
   | CloudAiEndFrame
   | CloudAiErrorFrame;

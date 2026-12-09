@@ -93,8 +93,8 @@ const TEXT_ONLY_OPERATIONS: readonly CloudAiOperation[] = [
   "trends_insight",
 ];
 
-/** Two cached blocks leave Bedrock's fourth checkpoint slot for the server's own message
- *  checkpoint and one for tools in a later phase. */
+/** Two cached system blocks, the server's own message checkpoint and one on the tools make
+ *  Bedrock's four checkpoints, so this ceiling and the tools checkpoint cannot overflow it. */
 const MAX_SYSTEM_BLOCKS = 3;
 const MAX_CACHED_SYSTEM_BLOCKS = 2;
 const CACHE_TTL_BY_POSITION: readonly CacheTtl[] = ["1h", "5m"];
@@ -106,7 +106,14 @@ const REQUEST_FIELDS = [
   "system",
   "messages",
   "client_request_id",
+  "tools",
 ] as const;
+
+const MAX_TOOLS = 16;
+const MAX_TOOL_DESCRIPTION_BYTES = 4 * KIB;
+/** The tool-name pattern, and Bedrock's own `toolUseId` pattern, which happens to be the same. */
+const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const TOOL_USE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export interface PreOutputFailure {
   readonly code: CloudAiErrorCode;
@@ -127,6 +134,18 @@ export type PreparedContent =
       /** Resolved from the operation here, so the Bedrock adapter never has to know it. */
       readonly name: string;
       readonly bytes: Uint8Array;
+    }
+  | {
+      readonly type: "tool_use";
+      readonly toolUseId: string;
+      readonly name: string;
+      readonly input: Readonly<Record<string, unknown>>;
+    }
+  | {
+      readonly type: "tool_result";
+      readonly toolUseId: string;
+      readonly status: "success" | "error";
+      readonly text: string;
     };
 
 export interface PreparedMessage {
@@ -143,12 +162,20 @@ export interface PreparedSystemBlock {
   readonly cacheTtl?: CacheTtl;
 }
 
+export interface PreparedToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
 export interface PreparedInvokeRequest {
   readonly operation: CloudAiOperation;
   /** A string `system` becomes one uncached block, so old clients are handled exactly as before. */
   readonly system: readonly PreparedSystemBlock[];
   readonly clientRequestId: string;
   readonly messages: readonly PreparedMessage[];
+  /** Empty when the request carried none, which is also what every older desktop sends. */
+  readonly tools: readonly PreparedToolSpec[];
   readonly limits: OperationLimits;
 }
 
@@ -226,6 +253,8 @@ interface RawMedia {
 function validateContentBlock(
   raw: unknown,
   operation: CloudAiOperation,
+  role: CloudAiRole,
+  hasTools: boolean,
   where: string,
   media: RawMedia[]
 ): PreparedContent | PreOutputFailure {
@@ -325,11 +354,135 @@ function validateContentBlock(
         };
   }
 
+  if (type === "tool_use" || type === "tool_result") {
+    return validateToolBlock(raw, type, operation, role, hasTools, where);
+  }
+
   return {
     code: "validation",
     status: 400,
-    message: `${where} type must be one of: text, image, document.`,
+    message: hasTools
+      ? `${where} type must be one of: text, image, document, tool_use, tool_result.`
+      : `${where} type must be one of: text, image, document.`,
   };
+}
+
+function badBlock(message: string): PreOutputFailure {
+  return { code: "validation", status: 400, message };
+}
+
+/**
+ * Tool blocks are content (AD-11): ids, names and inputs are never echoed, only the
+ * position and the rule that failed.
+ */
+function validateToolBlock(
+  raw: Record<string, unknown>,
+  type: "tool_use" | "tool_result",
+  operation: CloudAiOperation,
+  role: CloudAiRole,
+  hasTools: boolean,
+  where: string
+): PreparedContent | PreOutputFailure {
+  if (operation !== "chat") {
+    return badBlock(`${where} type '${type}' is not permitted for operation '${operation}'.`);
+  }
+  if (!hasTools) {
+    return badBlock(`${where} type '${type}' requires the request to carry 'tools'.`);
+  }
+  const expectedRole = type === "tool_use" ? "assistant" : "user";
+  if (role !== expectedRole) {
+    return badBlock(`${where} type '${type}' is only permitted on a '${expectedRole}' message.`);
+  }
+
+  const extra = unknownFields(
+    raw,
+    type === "tool_use"
+      ? ["type", "tool_use_id", "name", "input"]
+      : ["type", "tool_use_id", "status", "text"]
+  );
+  if (extra.length > 0) {
+    return badBlock(`${where} has unknown field(s): ${extra.join(", ")}.`);
+  }
+  const toolUseId = raw.tool_use_id;
+  if (typeof toolUseId !== "string" || !TOOL_USE_ID_PATTERN.test(toolUseId)) {
+    return badBlock(`${where} tool_use_id must match ${TOOL_USE_ID_PATTERN.source}.`);
+  }
+
+  if (type === "tool_use") {
+    const name = raw.name;
+    if (typeof name !== "string" || !TOOL_NAME_PATTERN.test(name)) {
+      return badBlock(`${where} name must match ${TOOL_NAME_PATTERN.source}.`);
+    }
+    if (!isPlainObject(raw.input)) {
+      return badBlock(`${where} input must be an object.`);
+    }
+    return { type: "tool_use", toolUseId, name, input: raw.input };
+  }
+
+  const status = raw.status;
+  if (status !== "success" && status !== "error") {
+    return badBlock(`${where} status must be one of: success, error.`);
+  }
+  // Bedrock refuses a blank result after the quota unit is reserved, which would surface as
+  // an outage; whitespace-only counts as blank.
+  if (typeof raw.text !== "string" || raw.text.trim().length === 0) {
+    return badBlock(`${where} text must be a non-empty string.`);
+  }
+  return { type: "tool_result", toolUseId, status, text: raw.text };
+}
+
+/**
+ * Optional `tools`: chat only, 1-16 closed entries. Runs before any reservation like every
+ * other shape check, so a mistake is `validation` (never a refunded `hosted_unavailable`
+ * that would fall back to BYO and hide the bug). Descriptions and schemas are content
+ * (AD-11) and are never echoed.
+ */
+function validateTools(
+  raw: unknown,
+  operation: CloudAiOperation
+): readonly PreparedToolSpec[] | PreOutputFailure {
+  if (operation !== "chat") {
+    return badBlock(`tools is not permitted for operation '${operation}'.`);
+  }
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_TOOLS) {
+    return badBlock(`tools must be an array of 1 to ${MAX_TOOLS} entries.`);
+  }
+
+  const tools: PreparedToolSpec[] = [];
+  const names = new Set<string>();
+  for (const [index, tool] of raw.entries()) {
+    const where = `tools[${index}]`;
+    if (!isPlainObject(tool)) return badBlock(`${where} is not an object.`);
+
+    const extra = unknownFields(tool, ["name", "description", "input_schema"]);
+    if (extra.length > 0) {
+      return badBlock(`${where} has unknown field(s): ${extra.join(", ")}.`);
+    }
+    const name = tool.name;
+    if (typeof name !== "string" || !TOOL_NAME_PATTERN.test(name)) {
+      return badBlock(`${where} name must match ${TOOL_NAME_PATTERN.source}.`);
+    }
+    if (names.has(name)) {
+      return badBlock(`${where} repeats the name of an earlier tool.`);
+    }
+    names.add(name);
+
+    const description = tool.description;
+    if (typeof description !== "string" || description.length === 0) {
+      return badBlock(`${where} description must be a non-empty string.`);
+    }
+    if (Buffer.byteLength(description, "utf8") > MAX_TOOL_DESCRIPTION_BYTES) {
+      return badBlock(
+        `${where} description is over the ${MAX_TOOL_DESCRIPTION_BYTES}-byte limit.`
+      );
+    }
+    const schema = tool.input_schema;
+    if (!isPlainObject(schema) || schema.type !== "object") {
+      return badBlock(`${where} input_schema must be an object whose type is 'object'.`);
+    }
+    tools.push({ name, description, inputSchema: schema });
+  }
+  return tools;
 }
 
 function isFailure<T extends object>(value: T | PreOutputFailure): value is PreOutputFailure {
@@ -400,11 +553,20 @@ function isMedia(block: PreparedContent): boolean {
   return block.type === "image" || block.type === "document";
 }
 
-function newestUserMessageIndex(messages: readonly PreparedMessage[]): number {
+/**
+ * A user message that holds only tool results is skipped: it is the desktop's answer to a
+ * tool call, not something the user just sent, so it cannot carry the attachment.
+ */
+function newestUserTextMessageIndex(messages: readonly PreparedMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index]!.role === "user") return index;
+    const message = messages[index]!;
+    if (message.role === "user" && message.content.some(isText)) return index;
   }
   return -1;
+}
+
+function isText(block: PreparedContent): boolean {
+  return block.type === "text";
 }
 
 /**
@@ -412,6 +574,9 @@ function newestUserMessageIndex(messages: readonly PreparedMessage[]): number {
  * a single message. The attachment is ephemeral read-only context for the turn the user
  * just sent: allowing it on an older turn would let a caller replay media the desktop
  * never persisted, and allowing several would multiply the media ceiling per request.
+ *
+ * "The turn the user just sent" is the newest user message that has a text block, because
+ * a tool turn ends with user messages that only carry tool results.
  */
 function validateChatShape(
   messages: readonly PreparedMessage[]
@@ -429,25 +594,24 @@ function validateChatShape(
     };
   }
 
-  const newest = newestUserMessageIndex(messages);
   const carrier = messages.findIndex((message) => message.content.some(isMedia));
-  if (carrier !== newest) {
+  if (!messages[carrier]!.content.some(isText)) {
+    return {
+      code: "validation",
+      status: 400,
+      message:
+        "chat's attachment-carrying message must also contain a text block.",
+    };
+  }
+
+  if (carrier !== newestUserTextMessageIndex(messages)) {
     const block = messages[carrier]!.content.findIndex(isMedia);
     return {
       code: "validation",
       status: 400,
       // Carries the offending position, like every block-level failure above: without it a
       // misplaced attachment is the one rejection a caller cannot locate in its own payload.
-      message: `messages[${carrier}].content[${block}] is an image-or-document block, which must be on the newest 'user' message.`,
-    };
-  }
-
-  if (!messages[carrier]!.content.some((block) => block.type === "text")) {
-    return {
-      code: "validation",
-      status: 400,
-      message:
-        "chat's attachment-carrying message must also contain a text block.",
+      message: `messages[${carrier}].content[${block}] is an image-or-document block, which must be on the newest 'user' message that has a text block.`,
     };
   }
 
@@ -528,6 +692,100 @@ function validateTurnOrder(
   return undefined;
 }
 
+/**
+ * Bedrock refuses an unpaired tool call, and it does so after the quota unit is reserved:
+ * the refund would surface as an outage and send the desktop to BYO, hiding the bug. So the
+ * pairing is proven here. Runs after `validateTurnOrder`, so a user message always follows
+ * an assistant one. Messages name positions only (AD-11).
+ *
+ * - every `tool_result` answers a `tool_use` of the assistant message right before it;
+ * - every `tool_use` followed by a user message is answered there, exactly once;
+ * - a trailing assistant message holds no `tool_use`, because nothing could answer it;
+ * - a user message lists its `tool_result` blocks before any other block, which is what
+ *   Bedrock requires.
+ */
+function validateToolPairing(
+  messages: readonly PreparedMessage[]
+): PreOutputFailure | undefined {
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "assistant") {
+      const failure = validateToolUses(messages, index);
+      if (failure) return failure;
+    } else {
+      const failure = validateToolResults(messages, index);
+      if (failure) return failure;
+    }
+  }
+  return undefined;
+}
+
+function validateToolUses(
+  messages: readonly PreparedMessage[],
+  index: number
+): PreOutputFailure | undefined {
+  const message = messages[index]!;
+  const next = messages[index + 1];
+  const answered = new Set(
+    next?.content.flatMap((block) =>
+      block.type === "tool_result" ? [block.toolUseId] : []
+    )
+  );
+  const seen = new Set<string>();
+
+  for (const [blockIndex, block] of message.content.entries()) {
+    if (block.type !== "tool_use") continue;
+    const where = `messages[${index}].content[${blockIndex}]`;
+    if (seen.has(block.toolUseId)) {
+      return badBlock(`${where} repeats a tool_use_id used earlier in the same message.`);
+    }
+    seen.add(block.toolUseId);
+
+    if (next === undefined) {
+      return badBlock(`${where} is a tool_use in the last message, which nothing can answer.`);
+    }
+    if (!answered.has(block.toolUseId)) {
+      return badBlock(`${where} is a tool_use that messages[${index + 1}] does not answer.`);
+    }
+  }
+  return undefined;
+}
+
+function validateToolResults(
+  messages: readonly PreparedMessage[],
+  index: number
+): PreOutputFailure | undefined {
+  const message = messages[index]!;
+  const previous = messages[index - 1];
+  const asked = new Set(
+    previous?.content.flatMap((block) =>
+      block.type === "tool_use" ? [block.toolUseId] : []
+    )
+  );
+  const answered = new Set<string>();
+  let otherBlockSeen = false;
+
+  for (const [blockIndex, block] of message.content.entries()) {
+    if (block.type !== "tool_result") {
+      otherBlockSeen = true;
+      continue;
+    }
+    const where = `messages[${index}].content[${blockIndex}]`;
+    if (otherBlockSeen) {
+      return badBlock(`${where} is a tool_result after another kind of block; tool_result blocks must come first.`);
+    }
+    if (!asked.has(block.toolUseId)) {
+      return badBlock(
+        `${where} is a tool_result that answers no tool_use in the message right before it.`
+      );
+    }
+    if (answered.has(block.toolUseId)) {
+      return badBlock(`${where} answers a tool_use that an earlier block already answered.`);
+    }
+    answered.add(block.toolUseId);
+  }
+  return undefined;
+}
+
 export function validateInvokeRequest(rawBody: string | undefined): ValidationResult {
   if (rawBody === undefined || rawBody.length === 0) {
     return invalid("Request body is required.");
@@ -562,6 +820,13 @@ export function validateInvokeRequest(rawBody: string | undefined): ValidationRe
 
   const system = validateSystem(parsed.system, typedOperation);
   if (isFailure(system)) return { ok: false, failure: system };
+
+  let tools: readonly PreparedToolSpec[] = [];
+  if (parsed.tools !== undefined) {
+    const result = validateTools(parsed.tools, typedOperation);
+    if (isFailure(result)) return { ok: false, failure: result };
+    tools = result;
+  }
 
   const clientRequestId = parsed.client_request_id;
   if (typeof clientRequestId !== "string" || !UUID_PATTERN.test(clientRequestId)) {
@@ -599,6 +864,8 @@ export function validateInvokeRequest(rawBody: string | undefined): ValidationRe
       const result = validateContentBlock(
         rawBlock,
         typedOperation,
+        role as CloudAiRole,
+        tools.length > 0,
         `${where}.content[${blockIndex}]`,
         media
       );
@@ -622,6 +889,9 @@ export function validateInvokeRequest(rawBody: string | undefined): ValidationRe
   const turnOrder = validateTurnOrder(messages);
   if (turnOrder) return { ok: false, failure: turnOrder };
 
+  const pairing = validateToolPairing(messages);
+  if (pairing) return { ok: false, failure: pairing };
+
   const limits = OPERATION_LIMITS[typedOperation];
   const mediaBytes = media.reduce(
     (total, entry) => total + Buffer.byteLength(entry.encoded, "utf8"),
@@ -641,6 +911,7 @@ export function validateInvokeRequest(rawBody: string | undefined): ValidationRe
       system,
       clientRequestId,
       messages,
+      tools,
       limits,
     },
   };

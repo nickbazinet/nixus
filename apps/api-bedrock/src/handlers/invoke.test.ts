@@ -1182,6 +1182,184 @@ describe("privacy-safe failures (AD-11)", () => {
   });
 });
 
+const LOOKUP_TOOL = {
+  name: "SECRET_TOOL_NAME",
+  description: "SECRET-TOOL-DESCRIPTION",
+  input_schema: { type: "object", properties: { note: { type: "string" } } },
+};
+
+const TOOL_TURN_EVENTS: BedrockStreamEvent[] = [
+  { kind: "message_start" },
+  { kind: "delta", text: "Checking." },
+  { kind: "tool_use_start", toolUseId: "tooluse_1", name: "SECRET_TOOL_NAME" },
+  {
+    kind: "tool_use",
+    toolUseId: "tooluse_1",
+    name: "SECRET_TOOL_NAME",
+    inputJson: '{"note":"SECRET-TOOL-INPUT"}',
+  },
+  { kind: "stop", stopReason: "tool_use" },
+  {
+    kind: "usage",
+    inputTokens: 40,
+    outputTokens: 12,
+    cacheReadInputTokens: 2048,
+    cacheWriteInputTokens: 0,
+  },
+];
+
+describe("native tool use", () => {
+  it("relays the tool frames in stream order and ends on the tool_use stop reason", async () => {
+    queueEligible();
+    client.queueOk().queueOk();
+
+    const { promise, bedrock } = run({
+      body: chatBody({ tools: [LOOKUP_TOOL] }),
+      events: TOOL_TURN_EVENTS,
+    });
+    await promise;
+
+    expect(sink.frames).toEqual([
+      { type: "meta", operation: "chat", request_id: REQUEST_ID },
+      { type: "delta", text: "Checking." },
+      { type: "tool_use_start", tool_use_id: "tooluse_1", name: "SECRET_TOOL_NAME" },
+      {
+        type: "tool_use",
+        tool_use_id: "tooluse_1",
+        name: "SECRET_TOOL_NAME",
+        input_json: '{"note":"SECRET-TOOL-INPUT"}',
+      },
+      {
+        type: "end",
+        stop_reason: "tool_use",
+        input_tokens: 40,
+        output_tokens: 12,
+        cache_read_input_tokens: 2048,
+        cache_write_input_tokens: 0,
+      },
+    ]);
+    expect(bedrock.streamed).toHaveLength(1);
+    expect(bedrock.streamed[0]!.tools).toEqual([
+      {
+        name: "SECRET_TOOL_NAME",
+        description: "SECRET-TOOL-DESCRIPTION",
+        inputSchema: LOOKUP_TOOL.input_schema,
+      },
+    ]);
+  });
+
+  it("sends no tool frame and no tool_use stop reason to a request without tools", async () => {
+    queueEligible();
+    client.queueOk().queueOk();
+
+    const { promise, bedrock } = run({ events: TOOL_TURN_EVENTS });
+    await promise;
+
+    expect(sink.frames.map((frame) => frame.type)).toEqual(["meta", "delta", "end"]);
+    expect(sink.frames.at(-1)).toMatchObject({ type: "end", stop_reason: "other" });
+    expect(sink.body).not.toContain("tool_use");
+    expect(bedrock.streamed[0]!.tools).toEqual([]);
+  });
+
+  it("logs the tool counts and nothing that names a tool or carries its input", async () => {
+    const logged: string[] = [];
+    vi.mocked(console.log).mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    vi.mocked(console.error).mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    queueEligible();
+    client.queueOk().queueOk();
+
+    const { promise } = run({
+      body: chatBody({
+        tools: [LOOKUP_TOOL],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "hi" }] },
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                tool_use_id: "tooluse_0",
+                name: "SECRET_TOOL_NAME",
+                input: { note: "SECRET-HISTORY-INPUT" },
+              },
+            ],
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "tooluse_0",
+                status: "success",
+                text: "SECRET-TOOL-RESULT",
+              },
+            ],
+          },
+        ],
+      }),
+      events: TOOL_TURN_EVENTS,
+    });
+    await promise;
+
+    const completed = logged
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.event === "invoke_completed");
+    expect(completed).toEqual({
+      event: "invoke_completed",
+      request_id: REQUEST_ID,
+      sub: SUB,
+      operation: "chat",
+      status: 200,
+      stop_reason: "tool_use",
+      input_tokens: 40,
+      output_tokens: 12,
+      cache_read_input_tokens: 2048,
+      cache_write_input_tokens: 0,
+      tool_count: 1,
+      tool_use_count: 1,
+    });
+    const combined = logged.join("\n");
+    for (const secret of [
+      "SECRET_TOOL_NAME",
+      "SECRET-TOOL-DESCRIPTION",
+      "SECRET-TOOL-INPUT",
+      "SECRET-HISTORY-INPUT",
+      "SECRET-TOOL-RESULT",
+    ]) {
+      expect(combined, secret).not.toContain(secret);
+    }
+  });
+
+  it("refuses a tool pairing mistake as validation before any reservation", async () => {
+    const { promise, bedrock } = run({
+      body: chatBody({
+        tools: [LOOKUP_TOOL],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "hi" }] },
+          {
+            role: "assistant",
+            content: [
+              { type: "tool_use", tool_use_id: "tooluse_0", name: "SECRET_TOOL_NAME", input: {} },
+            ],
+          },
+        ],
+      }),
+    });
+    await promise;
+
+    expect(sink.status).toBe(400);
+    expect(sink.json.error).toMatchObject({ code: "validation" });
+    expect(sink.body).not.toContain("SECRET_TOOL_NAME");
+    expect(client.sent).toHaveLength(0);
+    expect(client.transactions).toHaveLength(0);
+    expect(bedrock.streamed).toHaveLength(0);
+  });
+});
+
 /*
  * Quota accounting is best-effort observability once the caller's outcome is
  * decided. A DynamoDB failure here must never (a) leak the item or its expression

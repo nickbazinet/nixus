@@ -1,0 +1,201 @@
+{
+  "requests": {
+    "chat_with_tools": {
+      "operation": "chat",
+      "system": [
+        { "type": "text", "text": "You are the Nixus spending assistant.", "cache": true },
+        { "type": "text", "text": "SCOPE: personal. Today's date is 2026-12-09.", "cache": true }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [{ "type": "text", "text": "How much did I spend on Groceries this month?" }]
+        }
+      ],
+      "client_request_id": "9f8b1e0c-77a2-4f4e-8a1d-1c9f5b3e2d10",
+      "tools": [
+        {
+          "name": "query_expenses",
+          "description": "Lists the user's expenses for a date range, optionally for one category.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "start_date": { "type": "string", "description": "First day, YYYY-MM-DD." },
+              "end_date": { "type": "string", "description": "Last day, YYYY-MM-DD." },
+              "category": { "type": "string" }
+            },
+            "required": ["start_date", "end_date"]
+          }
+        },
+        {
+          "name": "create_expense",
+          "description": "Proposes an expense to the user. Nothing is written until the user confirms.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "amount_cents": { "type": "integer" },
+              "description": { "type": "string" },
+              "date": { "type": "string" }
+            },
+            "required": ["amount_cents", "date"]
+          }
+        }
+      ]
+    },
+    "chat_tool_round_trip": {
+      "operation": "chat",
+      "system": [
+        { "type": "text", "text": "You are the Nixus spending assistant.", "cache": true },
+        { "type": "text", "text": "SCOPE: personal. Today's date is 2026-12-09.", "cache": true }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [{ "type": "text", "text": "Compare Groceries this month and last month." }]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            { "type": "text", "text": "Let me check both months." },
+            {
+              "type": "tool_use",
+              "tool_use_id": "tooluse_a1B2c3",
+              "name": "query_expenses",
+              "input": { "start_date": "2026-12-01", "end_date": "2026-12-09", "category": "Groceries" }
+            },
+            {
+              "type": "tool_use",
+              "tool_use_id": "tooluse_d4E5f6",
+              "name": "query_expenses",
+              "input": { "start_date": "2026-11-01", "end_date": "2026-11-30", "category": "Groceries" }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "tooluse_a1B2c3",
+              "status": "success",
+              "text": "Tool result for query_expenses: 12 rows, total 412.50."
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "tooluse_d4E5f6",
+              "status": "error",
+              "text": "Unknown category."
+            },
+            {
+              "type": "text",
+              "text": "No more lookups are available for this answer. Answer with what you have."
+            }
+          ]
+        }
+      ],
+      "client_request_id": "9f8b1e0c-77a2-4f4e-8a1d-1c9f5b3e2d10",
+      "tools": [
+        {
+          "name": "query_expenses",
+          "description": "Lists the user's expenses for a date range, optionally for one category.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "start_date": { "type": "string" },
+              "end_date": { "type": "string" },
+              "category": { "type": "string" }
+            },
+            "required": ["start_date", "end_date"]
+          }
+        }
+      ]
+    },
+    "chat_tool_round_trip_with_attachment": {
+      "operation": "chat",
+      "system": [
+        { "type": "text", "text": "You are the Nixus spending assistant.", "cache": true },
+        { "type": "text", "text": "SCOPE: personal. Today's date is 2026-12-09.", "cache": true }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            { "type": "text", "text": "Does this receipt match my Groceries total?" },
+            { "type": "document", "format": "csv", "data_base64": "ZGF0ZSx0b3RhbAoyMDI2LTEyLTAxLDQyLjEw" }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "tool_use_id": "tooluse_a1B2c3",
+              "name": "query_expenses",
+              "input": { "start_date": "2026-12-01", "end_date": "2026-12-09", "category": "Groceries" }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "tooluse_a1B2c3",
+              "status": "success",
+              "text": "Tool result for query_expenses: 12 rows, total 412.50."
+            }
+          ]
+        }
+      ],
+      "client_request_id": "9f8b1e0c-77a2-4f4e-8a1d-1c9f5b3e2d10",
+      "tools": [
+        {
+          "name": "query_expenses",
+          "description": "Lists the user's expenses for a date range, optionally for one category.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "start_date": { "type": "string" },
+              "end_date": { "type": "string" },
+              "category": { "type": "string" }
+            },
+            "required": ["start_date", "end_date"]
+          }
+        }
+      ]
+    }
+  },
+  "frames": {
+    "tool_turn": [
+      { "type": "meta", "operation": "chat", "request_id": "req-1" },
+      { "type": "delta", "text": "Let me check both months." },
+      { "type": "tool_use_start", "tool_use_id": "tooluse_a1B2c3", "name": "query_expenses" },
+      {
+        "type": "tool_use",
+        "tool_use_id": "tooluse_a1B2c3",
+        "name": "query_expenses",
+        "input_json": "{\"start_date\":\"2026-12-01\",\"end_date\":\"2026-12-09\",\"category\":\"Groceries\"}"
+      },
+      {
+        "type": "end",
+        "stop_reason": "tool_use",
+        "input_tokens": 120,
+        "output_tokens": 64,
+        "cache_read_input_tokens": 2048,
+        "cache_write_input_tokens": 0
+      }
+    ],
+    "text_turn": [
+      { "type": "meta", "operation": "chat", "request_id": "req-2" },
+      { "type": "delta", "text": "You spent 412.50 on Groceries." },
+      {
+        "type": "end",
+        "stop_reason": "end_turn",
+        "input_tokens": 90,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 2048,
+        "cache_write_input_tokens": 0
+      }
+    ]
+  }
+}

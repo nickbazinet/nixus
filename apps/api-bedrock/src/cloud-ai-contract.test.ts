@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -8,6 +10,8 @@ import type {
   CloudAiInvokeRequest,
   CloudAiStatusResponse,
 } from "@nixus/shared";
+
+import { validateInvokeRequest } from "./lib/validation.ts";
 
 describe("@nixus/api-bedrock consumption of the shared cloud-AI contract", () => {
   it("compiles an invoke-request fixture against the root shared type export", () => {
@@ -125,5 +129,77 @@ describe("@nixus/api-bedrock consumption of the shared cloud-AI contract", () =>
       "error",
     ]);
     expect(preOutputError.error.code).toBe("quota_exhausted");
+  });
+
+  it("compiles a chat request with tools and a tool round trip, and frames for it", () => {
+    const request: CloudAiInvokeRequest = {
+      operation: "chat",
+      system: "You are a budgeting assistant.",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Compare my months." }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_use", tool_use_id: "tooluse_1", name: "query_expenses", input: {} },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "tooluse_1", status: "success", text: "12 rows" },
+          ],
+        },
+      ],
+      client_request_id: "9f8b1e0c-77a2-4f4e-8a1d-1c9f5b3e2d10",
+      tools: [
+        { name: "query_expenses", description: "Lists expenses.", input_schema: { type: "object" } },
+      ],
+    };
+    const frames: readonly CloudAiFrame[] = [
+      { type: "tool_use_start", tool_use_id: "tooluse_1", name: "query_expenses" },
+      { type: "tool_use", tool_use_id: "tooluse_1", name: "query_expenses", input_json: "{}" },
+      {
+        type: "end",
+        stop_reason: "tool_use",
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_read_input_tokens: 0,
+        cache_write_input_tokens: 0,
+      },
+    ];
+
+    expect(request.tools).toHaveLength(1);
+    expect(frames.map((frame) => frame.type)).toEqual(["tool_use_start", "tool_use", "end"]);
+  });
+});
+
+/*
+ * The shared fixtures are what the desktop's Rust tests deserialize too, so the Lambda must
+ * accept every request in them: a drift between the two sides fails here.
+ */
+describe("canonical wire fixtures", () => {
+  const FIXTURES = JSON.parse(
+    readFileSync(
+      fileURLToPath(
+        new URL("../../../packages/shared/src/types/cloud-ai.fixtures.json", import.meta.url)
+      ),
+      "utf8"
+    )
+  ) as { requests: Record<string, CloudAiInvokeRequest> };
+
+  it("passes every fixture request through validateInvokeRequest", () => {
+    const names = Object.keys(FIXTURES.requests);
+    expect(names).toEqual([
+      "chat_with_tools",
+      "chat_tool_round_trip",
+      "chat_tool_round_trip_with_attachment",
+    ]);
+
+    for (const name of names) {
+      const result = validateInvokeRequest(JSON.stringify(FIXTURES.requests[name]));
+      if (!result.ok) throw new Error(`${name}: ${result.failure.message}`);
+      expect(result.value.operation, name).toBe("chat");
+      expect(result.value.tools.length, name).toBeGreaterThan(0);
+    }
   });
 });
