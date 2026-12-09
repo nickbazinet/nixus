@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, RefreshCw } from "lucide-react";
-import { isDynamicToolUIPart, isTextUIPart } from "ai";
+import { isDynamicToolUIPart, isTextUIPart, type DynamicToolUIPart } from "ai";
 import {
   Message,
   MessageAction,
@@ -19,7 +19,7 @@ import {
   useActionCardCopy,
   type ActionPayload,
 } from "@/components/chat/ActionCard";
-import { ToolStep } from "@/components/chat/ToolStep";
+import { ToolGroup } from "@/components/chat/ToolGroup";
 import { useSentenceAnnouncement } from "@/components/chat/useSentenceAnnouncement";
 import { markdownToPlainText } from "@/lib/markdownText";
 import type { ChatUiMessage } from "@/lib/chatStream";
@@ -41,8 +41,29 @@ interface ChatMessageProps {
 
 const COPIED_FOR_MS = 2000;
 
+type RenderedPart =
+  | { kind: "part"; part: MessagePart; index: number }
+  | { kind: "tools"; parts: DynamicToolUIPart[] };
+
+/** Consecutive lookups become one group, so six searches read as one quiet line, not six boxes. */
+function groupLookups(parts: readonly MessagePart[]): RenderedPart[] {
+  const out: RenderedPart[] = [];
+  parts.forEach((part, index) => {
+    if (isDynamicToolUIPart(part) && !isProposal(part)) {
+      const last = out[out.length - 1];
+      if (last?.kind === "tools") last.parts.push(part);
+      else out.push({ kind: "tools", parts: [part] });
+    } else {
+      out.push({ kind: "part", part, index });
+    }
+  });
+  return out;
+}
+
 /** A proposal is the one kind of tool part that is a card to answer rather than a step to read. */
-function isProposal(part: ChatUiMessage["parts"][number]): boolean {
+type MessagePart = ChatUiMessage["parts"][number];
+
+function isProposal(part: MessagePart): boolean {
   return isDynamicToolUIPart(part) && isChatActionType(part.toolName);
 }
 
@@ -115,11 +136,16 @@ export function ChatMessage({
     );
   }
 
+  const rendered = groupLookups(message.parts);
   const lastPart = message.parts[message.parts.length - 1];
   const waiting =
     streaming &&
     (lastPart === undefined ||
-      (isDynamicToolUIPart(lastPart) && !isProposal(lastPart)) ||
+      // A lookup still running shimmers in its own line; between lookups the assistant is thinking.
+      (isDynamicToolUIPart(lastPart) &&
+        !isProposal(lastPart) &&
+        lastPart.state !== "input-streaming" &&
+        lastPart.state !== "input-available") ||
       lastPart.type === "step-start" ||
       (isTextUIPart(lastPart) && lastPart.text === ""));
 
@@ -138,28 +164,31 @@ export function ChatMessage({
           {announcement}
         </p>
 
-        {message.parts.map((part, index) => {
+        {rendered.map((item) => {
+          if (item.kind === "tools") {
+            return <ToolGroup key={item.parts[0].toolCallId} parts={item.parts} />;
+          }
+          const { part, index } = item;
           if (isDynamicToolUIPart(part)) {
-            return isProposal(part) ? (
+            return (
               <ProposalCard
                 key={part.toolCallId}
                 part={part}
                 onConfirm={onConfirmProposal}
                 onCancel={onCancelProposal}
               />
-            ) : (
-              <ToolStep key={part.toolCallId} part={part} />
             );
           }
           if (isTextUIPart(part) && !action && part.text !== "") {
             const shown = noteKind ? text : part.text;
+            // Words written before a lookup are the assistant narrating, not the answer: quieter.
+            const narration = message.parts.slice(index + 1).some(isDynamicToolUIPart);
             return (
-              <MessageResponse
-                key={index}
-                isAnimating={streaming && index === message.parts.length - 1}
-              >
-                {shown}
-              </MessageResponse>
+              <div key={index} className={narration ? "text-ink-dim" : undefined}>
+                <MessageResponse isAnimating={streaming && index === message.parts.length - 1}>
+                  {shown}
+                </MessageResponse>
+              </div>
             );
           }
           return null;

@@ -2662,5 +2662,9 @@
   "chat.action.field.currency": "Devise",
   "chat.actionOutcome.failed": "N'a pas fonctionné",
   "chat.tool.error": "Une recherche n'a pas fonctionné",
-  "chat.lookupLimitReached": "Je me suis arrêté après plusieurs recherches. Ce que j'ai trouvé jusqu'ici est ci-dessus."
+  "chat.lookupLimitReached": "Je me suis arrêté après plusieurs recherches. Ce que j'ai trouvé jusqu'ici est ci-dessus.",
+  "chat.tool.group.count_one": "{{count}} recherche",
+  "chat.tool.group.count_other": "{{count}} recherches",
+  "chat.tool.group.failed_one": "{{count}} n'a pas fonctionné",
+  "chat.tool.group.failed_other": "{{count}} n'ont pas fonctionné"
 }

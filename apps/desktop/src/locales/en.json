@@ -2662,5 +2662,9 @@
   "chat.action.field.currency": "Currency",
   "chat.actionOutcome.failed": "Didn't work",
   "chat.tool.error": "A lookup didn't work",
-  "chat.lookupLimitReached": "I stopped after several lookups. What I found so far is above."
+  "chat.lookupLimitReached": "I stopped after several lookups. What I found so far is above.",
+  "chat.tool.group.count_one": "{{count}} lookup",
+  "chat.tool.group.count_other": "{{count}} lookups",
+  "chat.tool.group.failed_one": "{{count}} didn't work",
+  "chat.tool.group.failed_other": "{{count}} didn't work"
 }
