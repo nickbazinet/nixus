@@ -7,7 +7,7 @@ import { Sparkles } from "lucide-react";
 import { Button, Card, Eyebrow, Input, Label, focusRing } from "@nixus/shared";
 import { cn } from "@/lib/utils";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
-import { ChatMessage } from "./ChatMessage";
+import { ChatMessage, ThinkingMessage } from "./ChatMessage";
 import { useAgentChat } from "@/hooks/useAgentChat";
 import { chatErrorMessageKey } from "@/lib/chatError";
 import { getLastUsedAgentId, useAgents } from "@/lib/agents";
@@ -163,7 +163,8 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
         {hasHistory ? (
           <div className="mt-4 max-h-72 space-y-3 overflow-y-auto border-t border-line px-card-pad py-4">
             {lastUserMsg && <ChatMessage message={lastUserMsg} />}
-            {lastAiMsg && (
+            {streaming && messages[messages.length - 1]?.role === "user" && <ThinkingMessage />}
+            {lastAiMsg && !(streaming && messages[messages.length - 1]?.role === "user") && (
               <ChatMessage
                 message={lastAiMsg}
                 streaming={streaming && lastAiMsg === messages[messages.length - 1]}

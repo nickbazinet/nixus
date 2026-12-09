@@ -25,7 +25,7 @@ import {
   MessageScrollerViewport,
 } from "@/components/ai-elements/message-scroller";
 import { ChatComposer } from "@/components/chat/ChatComposer";
-import { ChatMessage } from "@/components/chat/ChatMessage";
+import { ChatMessage, ThinkingMessage } from "@/components/chat/ChatMessage";
 import { ConversationListPanel } from "@/components/chat/ConversationListPanel";
 import { useAgentChat } from "@/hooks/useAgentChat";
 import { useChatAttachment } from "@/hooks/useChatAttachment";
@@ -178,6 +178,12 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
                   </MessageScrollerItem>
                 );
               })}
+
+              {streaming && messages[messages.length - 1]?.role === "user" && (
+                <MessageScrollerItem>
+                  <ThinkingMessage />
+                </MessageScrollerItem>
+              )}
 
               {messages.length > 0 && !streaming && (
                 <MessageScrollerItem>

@@ -181,3 +181,21 @@ export function ChatMessage({
     </Message>
   );
 }
+
+/**
+ * The assistant's row while nothing of its answer exists yet. The AI SDK only creates the assistant
+ * message once its first content arrives, so between sending and that first token the transcript
+ * would end on the user's own message with nothing to say the model is working.
+ */
+export function ThinkingMessage() {
+  const { t } = useTranslation();
+  return (
+    <Message from="assistant">
+      <MessageContent from="assistant">
+        <div role="status" aria-label={t("chat.thinking")} data-testid="thinking-indicator">
+          <Shimmer className="text-caption">{t("chat.thinking")}</Shimmer>
+        </div>
+      </MessageContent>
+    </Message>
+  );
+}
