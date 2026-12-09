@@ -24,6 +24,7 @@ export {
   CardContent,
 } from "./card";
 export { Checkbox } from "./checkbox";
+export { Collapsible, CollapsibleTrigger, CollapsibleContent } from "./collapsible";
 export { DatePicker } from "./date-picker";
 export type { DatePickerProps } from "./date-picker";
 export {
@@ -62,6 +63,7 @@ export { focusRing } from "./focus";
 export { IconChip, IconGradientDefs } from "./icon-chip";
 export type { IconChipProps } from "./icon-chip";
 export { Input } from "./input";
+export { InputGroup, InputGroupAddon, InputGroupTextarea } from "./input-group";
 export { Label } from "./label";
 export { Meter } from "./meter";
 export type { MeterProps } from "./meter";
@@ -125,4 +127,5 @@ export {
   TooltipTrigger,
   TooltipContent,
 } from "./tooltip";
+export { Textarea } from "./textarea";
 export { BuyMeACoffeeIcon, BUY_ME_A_COFFEE_URL } from "./buymeacoffee-icon";
