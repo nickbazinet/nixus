@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseActionFromContent } from "@/components/chat/ChatMessageBubble";
+import { parseActionFromContent } from "@/components/chat/ActionCard";
 
 function actionBlock(payload: Record<string, unknown>): string {
   return "Here you go.\n```action\n" + JSON.stringify(payload) + "\n```";

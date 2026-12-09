@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
@@ -11,8 +11,8 @@ import {
   isSurfaceAgent,
   parseAgentMention,
 } from "@/lib/homeRouting";
-import { useAiStream } from "@/hooks/useAiStream";
-import type { ActionPayload } from "@/components/chat/ChatMessageBubble";
+import type { ActionPayload } from "@/components/chat/ActionCard";
+import { streamChatTurn } from "@/lib/tauriChatTransport";
 import type { HomeComposerAccess, HomeComposerReply, HomeWidget } from "@/lib/types";
 
 /** Every widget, resolved against live data on each read (FR-8). No AI call is involved. */
@@ -145,18 +145,6 @@ export function useHomeComposer() {
   const [busy, setBusy] = useState(false);
   const [chatStreaming, setChatStreaming] = useState(false);
   const [error, setError] = useState<ParsedAppError | null>(null);
-  const streamBufferRef = useRef("");
-
-  /* Enabled for as long as the panel is mounted rather than only mid-turn: `listen()` is async, so
-   * subscribing at send time would drop the opening chunks of the very turn it was meant to catch.
-   * R3 is still satisfied — `/` and `/ai/$agentId` are different routes, and `FloatingChatBar`,
-   * the one app-wide consumer, now only listens while it is open. */
-  useAiStream({
-    enabled: true,
-    setMessages,
-    setStreaming: setChatStreaming,
-    bufferRef: streamBufferRef,
-  });
 
   const displayFor = useCallback(
     (reply: HomeComposerReply): string | undefined => {
@@ -199,7 +187,6 @@ export function useHomeComposer() {
 
   const sendToChat = useCallback(
     async (message: string, agentId: string) => {
-      streamBufferRef.current = "";
       // The placeholder loses `pending` and gains the attribution: the stream fills its `content`
       // in place, and a spinner that never clears is worse than a bubble that fills in.
       setMessages((prev) => [
@@ -207,20 +194,58 @@ export function useHomeComposer() {
         { role: "assistant", content: "", answeredBy: agentId },
       ]);
       setChatStreaming(true);
-      try {
-        const result = await invoke<{ conversation_id: number }>("send_chat_message", {
-          message,
-          conversation_id: chatConversationId,
-          agent_id: agentId,
-          attachment_path: null,
+
+      const fillLastAssistant = (content: string, display?: string) =>
+        setMessages((prev) => {
+          const updated = [...prev];
+          const last = updated[updated.length - 1];
+          if (last && last.role === "assistant") updated[updated.length - 1] = { ...last, content, display };
+          return updated;
         });
-        setChatConversationId(result.conversation_id);
-      } catch (error) {
+
+      // One turn, one channel: nothing else's events can reach this transcript, so the panel no
+      // longer has to stay subscribed for the opening chunks.
+      let text = "";
+      try {
+        const result = await streamChatTurn(
+          {
+            mode: "send",
+            message,
+            conversationId: chatConversationId,
+            agentId,
+            attachmentPath: null,
+          },
+          (event) => {
+            switch (event.type) {
+              case "turn_started":
+                setChatConversationId(event.conversation_id);
+                break;
+              case "text_delta":
+                text += event.text;
+                fillLastAssistant(text);
+                break;
+              // The model is working, not answering yet: a looked-up fact or a card still arriving.
+              case "tool_started":
+              case "step_started":
+                text = "";
+                fillLastAssistant("", t("chat.tool.generic.running"));
+                break;
+              case "action_pending":
+                fillLastAssistant("", t("chat.preparingAction"));
+                break;
+              case "finished":
+              case "failed":
+                setChatStreaming(false);
+                break;
+            }
+          }
+        );
+        if (result) setChatConversationId(result.conversation_id);
+      } finally {
         setChatStreaming(false);
-        throw error;
       }
     },
-    [chatConversationId]
+    [chatConversationId, t]
   );
 
   /**

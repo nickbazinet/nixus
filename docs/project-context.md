@@ -227,6 +227,17 @@ The Car module (the `/car` destination: garage, vehicles, maintenance tasks, ser
 - **Car-only Rust commands start with the capability check**, before taking `DbState` (`commands/car_module_gate.rs`). The shared reads that free surfaces use stay ungated and are pinned by a test.
 - **Putting another feature behind a plan** follows the same pattern: use the `subscription-feature-gate` skill (`.agents/skills/subscription-feature-gate/`).
 
+### 16. Chat Turns Stream Over One Channel Each
+
+A chat turn is one `tauri::ipc::Channel<ChatStreamEvent>` passed to `send_chat_message`, `retry_chat_turn` or `regenerate_chat_turn`. There are no app-wide chat events.
+
+- **Rust emits its own snake_case `ChatStreamEvent`** (`ai/chat_stream.rs`); only the pure `toUiChunks` (`src/lib/chatStream.ts`) turns it into AI SDK chunks. A turn ends in exactly one `finished` or `failed`; `failed` carries the same `AppError` the command returns, never model text.
+- **The AI loop stays in Rust.** `useChat` runs on `TauriChatTransport`, which sends only the new message text; history is rebuilt from SQLite. The Home composer keeps its own message model and calls `streamChatTurn()` directly.
+- **Stop is `cancel_chat_turn(turn_id)`** (`ChatRuns`); a cancel that arrives before its turn registers is remembered. A stopped turn saves the text the user saw.
+- **Regenerate deletes the rows after the last user `chat` row** through `chat_db::delete_messages_after` (captured, so sync tombstones them) and is refused once a card has been acted on. Retry never deletes.
+- `FenceGate` hides the ```` ```tool_call ```` and ```` ```action ```` fences from the stream. `commands/chat.rs` keeps exactly two `stream_chat_response(` calls and two `build_history_turns(&db_state, conv_id)` calls (a source guard in `ai/backend.rs`).
+- **Playwright:** the mock's `args.on_event` is a `Channel` object whose `toJSON()` is `"__CHANNEL__:<id>"`; deliver `{ index, message }` per event, then `{ index, end: true }`, and resolve the command only after the last event.
+
 ## Code Organization Patterns
 
 ### Desktop App Structure

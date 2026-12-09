@@ -3,11 +3,13 @@ import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
 import { format, subMonths } from "date-fns";
 import { fr as frLocale } from "date-fns/locale";
-import { ArrowUp, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { Button, Card, Eyebrow, Input, Label, focusRing } from "@nixus/shared";
 import { cn } from "@/lib/utils";
-import { ChatMessageBubble } from "./ChatMessageBubble";
-import { useChat } from "@/hooks/useChat";
+import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
+import { ChatMessage } from "./ChatMessage";
+import { useAgentChat } from "@/hooks/useAgentChat";
+import { chatErrorMessageKey } from "@/lib/chatError";
 import { getLastUsedAgentId, useAgents } from "@/lib/agents";
 
 interface FloatingChatBarProps {
@@ -36,12 +38,10 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
   const freshnessDate = format(today, "PPP", { locale: dateLocale });
   const previousMonth = format(subMonths(today, 1), "LLLL", { locale: dateLocale });
 
-  /* Mounted app-wide but only live while open: without this it would keep listening to the
-   * app-global stream events behind a chat route that owns the turn (R3). */
-  const { messages, streaming, sendMessage, confirmAction, cancelAction } = useChat({
-    agentId: agent.id,
-    enabled: open,
-  });
+  /* Mounted app-wide, which is harmless now: a turn streams over its own channel, so a chat route
+   * behind this bar never hears this bar's events. */
+  const { messages, streaming, chatError, sendMessage, stop, confirmAction, cancelAction } =
+    useAgentChat({ agentId: agent.id });
 
   // Capture previous focus and auto-focus input
   useEffect(() => {
@@ -82,7 +82,7 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
   // Show only the latest query/response pair
   const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
   const lastAiMsg = [...messages].reverse().find((m) => m.role === "assistant");
-  const hasHistory = lastUserMsg !== undefined || lastAiMsg !== undefined;
+  const hasHistory = lastUserMsg !== undefined || lastAiMsg !== undefined || chatError !== null;
 
   const starterPrompts = agent.starterKeys.map((key) => t(key, { month: previousMonth }));
   const sendDisabled = streaming || input.trim() === "";
@@ -147,33 +147,34 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
             >
               {t("chat.escHint")}
             </kbd>
-            <Button
-              size="icon"
-              className="shrink-0"
-              onClick={() => handleSend(input)}
+            <PromptInputSubmit
+              streaming={streaming}
               disabled={sendDisabled}
-              aria-disabled={sendDisabled || undefined}
-              aria-label={t("chat.send")}
-              data-testid="floating-chat-send-button"
-            >
-              <ArrowUp aria-hidden="true" />
-            </Button>
+              onSend={() => handleSend(input)}
+              onStop={stop}
+              sendLabel={t("chat.send")}
+              stopLabel={t("chat.stop")}
+              sendTestId="floating-chat-send-button"
+              stopTestId="floating-chat-stop-button"
+            />
           </div>
         </div>
 
         {hasHistory ? (
           <div className="mt-4 max-h-72 space-y-3 overflow-y-auto border-t border-line px-card-pad py-4">
-            {lastUserMsg && <ChatMessageBubble role="user" content={lastUserMsg.content} />}
+            {lastUserMsg && <ChatMessage message={lastUserMsg} />}
             {lastAiMsg && (
-              <ChatMessageBubble
-                role="assistant"
-                content={lastAiMsg.content}
-                isStreaming={streaming}
-                actionHandled={lastAiMsg.actionHandled}
-                actionOutcome={lastAiMsg.actionOutcome}
-                onConfirm={(payload) => confirmAction(messages.indexOf(lastAiMsg), payload)}
-                onCancel={(payload) => cancelAction(messages.indexOf(lastAiMsg), payload)}
+              <ChatMessage
+                message={lastAiMsg}
+                streaming={streaming && lastAiMsg === messages[messages.length - 1]}
+                onConfirm={(payload) => confirmAction(lastAiMsg.id, payload)}
+                onCancel={(payload) => cancelAction(lastAiMsg.id, payload)}
               />
+            )}
+            {chatError && (
+              <p className="text-caption text-over-ink" role="alert" data-testid="floating-chat-error">
+                {t(chatErrorMessageKey(chatError))}
+              </p>
             )}
           </div>
         ) : (

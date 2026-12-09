@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { format, subMonths } from "date-fns";
@@ -15,10 +15,19 @@ import {
 } from "@nixus/shared";
 import { cn } from "@/lib/utils";
 import { SURFACE_HEADING_ID } from "@/components/shared/PageHeader";
+import { Suggestion } from "@/components/ai-elements/suggestion";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ai-elements/message-scroller";
 import { ChatComposer } from "@/components/chat/ChatComposer";
-import { ChatMessageBubble } from "@/components/chat/ChatMessageBubble";
+import { ChatMessage } from "@/components/chat/ChatMessage";
 import { ConversationListPanel } from "@/components/chat/ConversationListPanel";
-import { useChat } from "@/hooks/useChat";
+import { useAgentChat } from "@/hooks/useAgentChat";
 import { useChatAttachment } from "@/hooks/useChatAttachment";
 import { CarGate } from "@/components/car/CarGate";
 import { CAR_AGENT_ID, useAgents, setLastUsedAgentId } from "@/lib/agents";
@@ -49,13 +58,17 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
     chatError,
     setChatError,
     sendMessage,
+    stop,
+    retry,
+    regenerate,
+    canRetry,
+    canRegenerate,
     confirmAction,
     cancelAction,
-  } = useChat({ initialConversationId, agentId });
+  } = useAgentChat({ initialConversationId, agentId });
 
   const attachments = useChatAttachment();
   const [sendCount, setSendCount] = useState(0);
-  const messageAreaRef = useRef<HTMLDivElement>(null);
 
   /* Narrowed to the attachment refusal on purpose: the composer's clear is about the file the user
    * just changed, and must not silently discard a not_configured or hosted_ai alert. */
@@ -67,18 +80,6 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
   const today = useMemo(() => new Date(), []);
   const freshnessDate = format(today, "PPP", { locale: dateLocale });
   const previousMonth = format(subMonths(today, 1), "LLLL", { locale: dateLocale });
-
-  /* Scroll the log, never `scrollIntoView`: that walks up to whatever ancestor happens to be
-   * scrollable, and once a long card history outgrew this pane it scrolled the app shell instead —
-   * dragging the composer up off the viewport and leaving dead space under it.
-   *
-   * `streaming` is a dependency because the freshness line appears when a turn ENDS, not when a
-   * message changes — without it the log settles a line short of the bottom. */
-  useEffect(() => {
-    const log = messageAreaRef.current;
-    if (log === null) return;
-    log.scrollTop = log.scrollHeight;
-  }, [messages, streaming]);
 
   /* The one boundary every send passes through — the composer's submit AND the starter buttons,
    * which call this directly. Clearing here rather than in the composer is what stops a starter
@@ -125,96 +126,145 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
         </div>
       </div>
 
-      {/* role="log" without aria-live: streaming announcements are published per sentence by the
-        * bubble itself, so a live region here would re-announce every token. */}
-      <div
-        ref={messageAreaRef}
-        className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 py-5"
-        role="log"
-        data-testid="chat-message-area"
-      >
-        {chatError?.type === "not_configured" && (
-          <Alert variant="info" className="mx-auto max-w-md">
-            <AlertTitle>{t("settings.notConfiguredPrompt")}</AlertTitle>
-            <AlertDescription className="mt-2 flex flex-wrap gap-2">
-              <Button size="sm" render={<Link to="/settings" />}>
-                {t("settings.openSettings")}
-              </Button>
-            </AlertDescription>
-          </Alert>
-        )}
-        {chatError?.type === "hosted_ai" && chatError.code && (
-          <Alert variant="over" className="mx-auto max-w-md">
-            <AlertTitle>{t(hostedAiMessageKey(chatError.code))}</AlertTitle>
-            {hostedAiNeedsSignIn(chatError.code) && (
-              <AlertDescription className="mt-2">
-                <Button size="sm" render={<Link to="/settings" />}>
-                  {t("settings.openSettings")}
-                </Button>
-              </AlertDescription>
-            )}
-          </Alert>
-        )}
-        {chatError?.type === "validation" && (
-          <Alert variant="over" className="mx-auto max-w-md">
-            <AlertTitle>{t("chat.conversationNotFound")}</AlertTitle>
-            <AlertDescription className="mt-2">
-              <Button size="sm" variant="outline" onClick={onNewChat}>
-                {t("chat.startNew")}
-              </Button>
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {showStarters && agent && (
-          <Card className="mx-auto w-full max-w-2xl">
-            <EmptyState
-              className="max-w-xl"
-              icon={<agent.icon />}
-              title={t(agent.readyKey)}
-              description={t(agent.scopeKey)}
-            >
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                {starterPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => send(prompt)}
-                    className={cn(
-                      "min-h-target-min rounded-full border border-line-strong bg-card px-3.5 py-1.5 text-caption text-ink transition-colors hover:border-brand/40 hover:bg-hover",
-                      focusRing
-                    )}
-                    data-testid="chat-starter-prompt"
+      {/* The scroller follows a streaming answer only while the reader is at the bottom. Its
+        * content is the `role="log"` list, deliberately without aria-live: streaming announcements
+        * are published per sentence by each message itself, so a live region here would
+        * re-announce every token. The viewport is the one element that scrolls. */}
+      <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+        <MessageScroller>
+          <MessageScrollerViewport
+            aria-label={t("chat.messageLog")}
+            data-testid="chat-message-area"
+          >
+            <MessageScrollerContent>
+              {showStarters && agent && (
+                <Card className="mx-auto w-full max-w-2xl">
+                  <EmptyState
+                    className="max-w-xl"
+                    icon={<agent.icon />}
+                    title={t(agent.readyKey)}
+                    description={t(agent.scopeKey)}
                   >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </EmptyState>
-          </Card>
-        )}
+                    <div className="mt-5 flex flex-wrap justify-center gap-2">
+                      {starterPrompts.map((prompt) => (
+                        <Suggestion
+                          key={prompt}
+                          suggestion={prompt}
+                          onClick={send}
+                          data-testid="chat-starter-prompt"
+                        />
+                      ))}
+                    </div>
+                  </EmptyState>
+                </Card>
+              )}
 
-        {messages.map((msg, i) => (
-          <ChatMessageBubble
-            key={i}
-            role={msg.role}
-            content={msg.content}
-            isStreaming={streaming && msg.role === "assistant" && i === messages.length - 1}
-            actionHandled={msg.actionHandled}
-            actionOutcome={msg.actionOutcome}
-            onConfirm={(payload) => confirmAction(i, payload)}
-            onCancel={(payload) => cancelAction(i, payload)}
-          />
-        ))}
-        {messages.length > 0 && !streaming && (
-          <p className="pl-11 text-caption text-ink-faint" data-testid="chat-freshness">
-            {t("chat.freshness", { date: freshnessDate })}
-          </p>
-        )}
-      </div>
+              {messages.map((message, index) => {
+                const isLast = index === messages.length - 1;
+                return (
+                  <MessageScrollerItem key={message.id} messageId={message.id}>
+                    <ChatMessage
+                      message={message}
+                      streaming={streaming && isLast && message.role === "assistant"}
+                      showActions
+                      onRegenerate={
+                        isLast && canRegenerate
+                          ? () => regenerate(attachments.attachment ?? undefined)
+                          : undefined
+                      }
+                      onConfirm={(payload) => confirmAction(message.id, payload)}
+                      onCancel={(payload) => cancelAction(message.id, payload)}
+                    />
+                  </MessageScrollerItem>
+                );
+              })}
+
+              {messages.length > 0 && !streaming && (
+                <MessageScrollerItem>
+                  <p className="pl-11 text-caption text-ink-faint" data-testid="chat-freshness">
+                    {t("chat.freshness", { date: freshnessDate })}
+                  </p>
+                </MessageScrollerItem>
+              )}
+
+              {canRetry && !chatError && (
+                <MessageScrollerItem>
+                  <div className="pl-11">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => retry(attachments.attachment ?? undefined)}
+                      data-testid="chat-retry"
+                    >
+                      {t("chat.retry")}
+                    </Button>
+                  </div>
+                </MessageScrollerItem>
+              )}
+
+              {chatError?.type === "not_configured" && (
+                <MessageScrollerItem>
+                  <Alert variant="info" className="mx-auto max-w-md">
+                    <AlertTitle>{t("settings.notConfiguredPrompt")}</AlertTitle>
+                    <AlertDescription className="mt-2 flex flex-wrap gap-2">
+                      <Button size="sm" render={<Link to="/settings" />}>
+                        {t("settings.openSettings")}
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                </MessageScrollerItem>
+              )}
+              {chatError?.type === "hosted_ai" && chatError.code && (
+                <MessageScrollerItem>
+                  <Alert variant="over" className="mx-auto max-w-md">
+                    <AlertTitle>{t(hostedAiMessageKey(chatError.code))}</AlertTitle>
+                    <AlertDescription className="mt-2 flex flex-wrap gap-2">
+                      {hostedAiNeedsSignIn(chatError.code) && (
+                        <Button size="sm" render={<Link to="/settings" />}>
+                          {t("settings.openSettings")}
+                        </Button>
+                      )}
+                      {chatError.recoverable && canRetry && (
+                        <RetryButton onRetry={() => retry(attachments.attachment ?? undefined)} />
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                </MessageScrollerItem>
+              )}
+              {chatError?.type === "validation" && (
+                <MessageScrollerItem>
+                  <Alert variant="over" className="mx-auto max-w-md">
+                    <AlertTitle>{t("chat.conversationNotFound")}</AlertTitle>
+                    <AlertDescription className="mt-2">
+                      <Button size="sm" variant="outline" onClick={onNewChat}>
+                        {t("chat.startNew")}
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                </MessageScrollerItem>
+              )}
+              {chatError?.type === "generic" && (
+                <MessageScrollerItem>
+                  <Alert variant="over" className="mx-auto max-w-md" data-testid="chat-error">
+                    <AlertTitle>{t("chat.genericError")}</AlertTitle>
+                    {canRetry && (
+                      <AlertDescription className="mt-2">
+                        <RetryButton onRetry={() => retry(attachments.attachment ?? undefined)} />
+                      </AlertDescription>
+                    )}
+                  </Alert>
+                </MessageScrollerItem>
+              )}
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton label={t("chat.jumpToLatest")} />
+        </MessageScroller>
+      </MessageScrollerProvider>
 
       <ChatComposer
         onSend={send}
+        streaming={streaming}
+        onStop={stop}
         busy={streaming || loading}
         attachments={attachments}
         sendErrorKey={
@@ -224,6 +274,15 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
         sendCount={sendCount}
       />
     </div>
+  );
+}
+
+function RetryButton({ onRetry }: { onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <Button size="sm" variant="outline" onClick={onRetry} data-testid="chat-retry">
+      {t("chat.retry")}
+    </Button>
   );
 }
 

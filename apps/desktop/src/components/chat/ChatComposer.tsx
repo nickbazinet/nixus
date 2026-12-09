@@ -1,12 +1,20 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUp, Paperclip, Sparkles, X } from "lucide-react";
-import { Alert, Button, Input, Label } from "@nixus/shared";
-import { cn } from "@/lib/utils";
+import { Paperclip, Sparkles, X } from "lucide-react";
+import { Alert, Button, InputGroupAddon, Label } from "@nixus/shared";
+import {
+  PromptInput,
+  PromptInputSubmit,
+  PromptInputTextarea,
+} from "@/components/ai-elements/prompt-input";
 import type { ChatAttachmentState } from "@/hooks/useChatAttachment";
 
 interface ChatComposerProps {
   onSend: (text: string) => void;
+  /** A turn is running: Send becomes Stop. */
+  streaming: boolean;
+  onStop: () => void;
+  /** Nothing can be typed or sent, whether a turn is running or the history is still loading. */
   busy: boolean;
   attachments: ChatAttachmentState;
   /** Refusal raised by `send_chat_message` itself, shown in the same slot as a pick-time one. */
@@ -35,6 +43,8 @@ function splitBasename(name: string): { stem: string; extension: string } {
 
 export function ChatComposer({
   onSend,
+  streaming,
+  onStop,
   busy,
   attachments,
   sendErrorKey,
@@ -134,62 +144,55 @@ export function ChatComposer({
 
         {/* One white pill on the page: the gradient spark names what the box is for, the gradient
           * round button is the only primary action in this pane. */}
-        <div
-          className={cn(
-            "flex items-center gap-2 rounded-full border border-line bg-card py-2 pr-2 pl-4",
-            "focus-within:border-brand/40"
-          )}
-        >
-          <Sparkles
-            aria-hidden="true"
-            className="icon-gradient size-[18px] shrink-0"
-            strokeWidth={1.75}
-          />
+        <PromptInput>
+          <InputGroupAddon>
+            <Sparkles
+              aria-hidden="true"
+              className="icon-gradient size-[18px] shrink-0"
+              strokeWidth={1.75}
+            />
+          </InputGroupAddon>
           <Label htmlFor="agent-chat-input" className="sr-only">
             {t("chat.placeholder")}
           </Label>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            className="shrink-0 text-ink-dim"
-            onClick={() => void openPicker()}
-            disabled={attachDisabled}
-            aria-disabled={attachDisabled || undefined}
-            aria-label={t("chat.attachFile")}
-            data-testid="chat-attach-button"
-          >
-            <Paperclip aria-hidden="true" />
-          </Button>
-          <Input
+          <InputGroupAddon>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="shrink-0 text-ink-dim"
+              onClick={() => void openPicker()}
+              disabled={attachDisabled}
+              aria-disabled={attachDisabled || undefined}
+              aria-label={t("chat.attachFile")}
+              data-testid="chat-attach-button"
+            >
+              <Paperclip aria-hidden="true" />
+            </Button>
+          </InputGroupAddon>
+          <PromptInputTextarea
             id="agent-chat-input"
-            type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                submit();
-              }
-            }}
+            onSubmit={submit}
             placeholder={t("chat.placeholder")}
             disabled={busy}
             aria-disabled={busy || undefined}
-            className="h-8 border-0 bg-transparent px-0 focus-visible:outline-0"
             data-testid="chat-input"
             autoFocus
           />
-          <Button
-            size="icon"
-            className="shrink-0"
-            onClick={submit}
-            disabled={sendDisabled}
-            aria-disabled={sendDisabled || undefined}
-            aria-label={t("chat.send")}
-            data-testid="chat-send-button"
-          >
-            <ArrowUp aria-hidden="true" />
-          </Button>
-        </div>
+          <InputGroupAddon align="end">
+            <PromptInputSubmit
+              streaming={streaming}
+              disabled={sendDisabled}
+              onSend={submit}
+              onStop={onStop}
+              sendLabel={t("chat.send")}
+              stopLabel={t("chat.stop")}
+              sendTestId="chat-send-button"
+              stopTestId="chat-stop-button"
+            />
+          </InputGroupAddon>
+        </PromptInput>
       </div>
     </div>
   );

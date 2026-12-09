@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { chatAttachmentMessageKey } from "@/lib/appError";
-import type { ChatAttachment } from "@/hooks/useChat";
+import type { ChatAttachment } from "@/hooks/useAgentChat";
 
 /**
  * The extensions offered by the native picker. `ai/attachment.rs` holds the matching list
