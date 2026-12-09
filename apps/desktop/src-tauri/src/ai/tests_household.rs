@@ -331,6 +331,63 @@ fn a_chat_in_household_view_is_never_captured_so_the_partner_can_never_see_it() 
     );
 }
 
+/// A tool step is a chat row like any other: native tool use added row shapes, not a table, so a
+/// household turn that looks things up and proposes a change still leaves nothing for a peer.
+#[test]
+fn tool_rows_in_household_view_write_no_sync_log_rows() {
+    use crate::ai::chat_rows::{encode_call, encode_results, StoredResult, StoredToolUse};
+
+    let tool_turn = |dataset: &ActiveDataset| {
+        dataset
+            .write(|tx| {
+                let conversation =
+                    crate::db::chat::create_conversation(tx, Some("Lookups"), "budget-helper")?;
+                let id = conversation.id;
+                crate::db::chat::insert_message(tx, id, "user", "Compare months", "chat")?;
+                crate::db::chat::insert_message(
+                    tx,
+                    id,
+                    "assistant",
+                    &encode_call(
+                        "Checking.",
+                        vec![StoredToolUse {
+                            id: "tooluse_a".to_string(),
+                            name: "query_expenses".to_string(),
+                            input: serde_json::json!({ "limit": 5 }),
+                        }],
+                    ),
+                    "tool_call",
+                )?;
+                crate::db::chat::insert_message(
+                    tx,
+                    id,
+                    "user",
+                    &encode_results(vec![StoredResult {
+                        id: "tooluse_a".to_string(),
+                        is_error: false,
+                        text: "2 expense(s) found".to_string(),
+                        summary: None,
+                        outcome: None,
+                    }]),
+                    "tool_result",
+                )?;
+                Ok(())
+            })
+            .expect("the tool rows write")
+    };
+
+    let (_dir, household) = dataset_in(ScopedRegistry::HOUSEHOLD);
+    tool_turn(&household);
+    assert_eq!(sync_log_rows(&household), 0);
+
+    let (_personal_dir, personal) = dataset_in(ScopedRegistry::PERSONAL);
+    tool_turn(&personal);
+    assert!(
+        sync_log_rows(&personal) > 0,
+        "personal tool rows sync like the rest of the chat"
+    );
+}
+
 /// FR-44: provider routing is the CALLER's own capability question, and nothing about which ledger
 /// is open may enter it. Asserted on the source because the claim is an absence: a household turn
 /// and a personal turn reach `ai::backend` through the same path with the same inputs.

@@ -161,6 +161,7 @@ pub async fn generate_trends_insight(
             system: AiSystemBlock::plain(system_prompt),
             turns: vec![AiTurn::user(user_prompt)],
             attachment: None,
+            tools: Vec::new(),
         },
         &backend::ignore_deltas(),
     )

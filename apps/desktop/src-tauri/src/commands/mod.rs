@@ -9,6 +9,8 @@ pub mod budget_template;
 pub mod capability_gate;
 pub mod car_module_gate;
 pub mod chat;
+pub mod chat_proposal;
+pub mod chat_transcript;
 pub mod cloud_ai;
 pub mod cloud_link;
 pub mod danger_zone;

@@ -360,6 +360,7 @@ pub fn run() {
             commands::chat::cancel_chat_turn,
             commands::chat::validate_chat_attachment,
             commands::chat::get_chat_messages,
+            commands::chat::get_chat_transcript,
             commands::chat::execute_chat_action,
             commands::chat::record_chat_action_cancelled,
             commands::chat::list_conversations,

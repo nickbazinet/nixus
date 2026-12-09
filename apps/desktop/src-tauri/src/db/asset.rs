@@ -83,6 +83,15 @@ fn reject_stock(field: &str) -> AppError {
     }
 }
 
+/// A stock asset's value is derived from its holding, so it cannot be typed over. Checked by the
+/// write and by a chat proposal alike.
+pub fn ensure_value_editable(conn: &Connection, id: i64) -> Result<(), AppError> {
+    if is_stock(conn, id)? {
+        return Err(reject_stock("value_cents"));
+    }
+    Ok(())
+}
+
 fn is_stock(conn: &Connection, id: i64) -> Result<bool, AppError> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM passive_assets WHERE id = ?1 AND asset_type = ?2)",
@@ -139,9 +148,7 @@ pub fn update_asset_value(
     id: i64,
     value_cents: i64,
 ) -> Result<(i64, PassiveAsset), AppError> {
-    if is_stock(conn, id)? {
-        return Err(reject_stock("value_cents"));
-    }
+    ensure_value_editable(conn, id)?;
 
     set_value_cents(conn, id, value_cents)
 }

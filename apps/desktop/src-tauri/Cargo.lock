@@ -4575,6 +4575,7 @@ dependencies = [
  "aws-sdk-s3",
  "aws-smithy-mocks",
  "aws-smithy-runtime-api",
+ "aws-smithy-types",
  "base64 0.22.1",
  "chrono",
  "futures-util",

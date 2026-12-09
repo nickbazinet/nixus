@@ -183,10 +183,10 @@ async fn an_invalid_first_reply_gets_one_corrective_turn_with_the_specific_error
     let seen = script.seen.borrow();
     let retry = seen[1].turns.last().expect("a corrective turn");
     assert_eq!(retry.role, AiRole::User);
-    assert!(retry.text.contains("net_worth_by_month"));
-    assert!(retry.text.contains("not a whitelisted data source"));
+    assert!(retry.text().contains("net_worth_by_month"));
+    assert!(retry.text().contains("not a whitelisted data source"));
     assert_eq!(
-        seen[1].turns[seen[1].turns.len() - 2].text,
+        seen[1].turns[seen[1].turns.len() - 2].text(),
         invalid,
         "the model sees its own reply"
     );
@@ -320,10 +320,9 @@ async fn no_seeded_financial_value_appears_in_any_outbound_generation_request() 
         request: "show me my net worth growth month over month".to_string(),
         history: vec![
             AiTurn::user("add a spending trend"),
-            AiTurn {
-                role: AiRole::Assistant,
-                text: "```action\n{\"action\":true,\"action_type\":\"propose_home_surface_change\"}\n```".to_string(),
-            },
+            AiTurn::assistant(
+                "```action\n{\"action\":true,\"action_type\":\"propose_home_surface_change\"}\n```",
+            ),
         ],
         current: home_db::list_summaries(&conn).unwrap(),
         locale: "en".to_string(),
@@ -348,7 +347,7 @@ async fn no_seeded_financial_value_appears_in_any_outbound_generation_request() 
         let mut outbound = backend::join_system(&request.system);
         for turn in &request.turns {
             outbound.push('\n');
-            outbound.push_str(&turn.text);
+            outbound.push_str(&turn.text());
         }
         for needle in &known.needles {
             assert!(
@@ -391,10 +390,7 @@ fn the_reply_language_follows_the_locale() {
 
 #[test]
 fn history_is_alternating_bounded_and_ends_before_the_new_request() {
-    let turn = |role, text: &str| AiTurn {
-        role,
-        text: text.to_string(),
-    };
+    let turn = |role, text: &str| AiTurn::new(role, text);
     let turns = alternate(vec![
         turn(AiRole::Assistant, "orphan"),
         turn(AiRole::User, "a"),
@@ -403,7 +399,7 @@ fn history_is_alternating_bounded_and_ends_before_the_new_request() {
         turn(AiRole::User, "unanswered"),
     ]);
     assert_eq!(turns.len(), 2);
-    assert_eq!(turns[0].text, "a\n\nb");
+    assert_eq!(turns[0].text(), "a\n\nb");
     assert_eq!(turns[1].role, AiRole::Assistant);
 
     let long: Vec<AiTurn> = (0..20)
@@ -457,7 +453,7 @@ async fn a_category_filter_naming_no_category_gets_one_corrective_turn() {
 
     assert_eq!(generated.attempts, 2);
     let seen = script.seen.borrow();
-    let correction = &seen[1].turns.last().unwrap().text;
+    let correction = &seen[1].turns.last().unwrap().text();
     assert!(correction.contains("\"car insurance\" matches none"));
     assert!(
         !correction.contains("Groceries"),

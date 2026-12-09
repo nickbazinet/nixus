@@ -163,6 +163,26 @@ pub fn get_conversation_messages_all(
     Ok(messages)
 }
 
+/// A conversation's tool rows (`tool_call` and `tool_result`), oldest first. How a proposal is found
+/// again by its id, and how a second confirm of it is noticed.
+pub fn get_tool_rows(
+    conn: &Connection,
+    conversation_id: i64,
+) -> Result<Vec<ChatMessage>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, conversation_id, role, content, message_type, created_at
+         FROM chat_messages
+         WHERE conversation_id = ?1 AND message_type IN ('tool_call', 'tool_result')
+         ORDER BY id ASC",
+    )?;
+
+    let rows = stmt
+        .query_map(params![conversation_id], map_message_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(rows)
+}
+
 /// The agent a conversation belongs to, or `None` when there is no such conversation.
 pub fn conversation_agent(
     conn: &Connection,

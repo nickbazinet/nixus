@@ -442,10 +442,7 @@ fn history_turns(
                     "assistant" => AiRole::Assistant,
                     _ => return None,
                 };
-                Some(AiTurn {
-                    role,
-                    text: message.content,
-                })
+                Some(AiTurn::new(role, message.content))
             })
             .collect(),
     )

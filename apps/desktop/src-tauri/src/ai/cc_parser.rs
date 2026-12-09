@@ -380,6 +380,7 @@ pub async fn parse_cc_statement(
                 "Extract all transactions, both money out and money in, from this statement.",
             )],
             attachment: Some(attachment),
+            tools: Vec::new(),
         },
         &backend::ignore_deltas(),
     )

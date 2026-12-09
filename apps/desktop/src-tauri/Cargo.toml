@@ -39,6 +39,9 @@ tempfile = "3"
 base64 = "0.22"
 aws-config = "1.13.4"
 aws-sdk-bedrockruntime = "1.158.0"
+# Direct only for `Document`, which the SDK does not re-export: a tool call's input is a Document on the
+# BYO Bedrock path. Already in Cargo.lock at this line, so it adds no new crate.
+aws-smithy-types = "1"
 # Pinned exactly: the sync object-store adapter reads HTTP status codes and error
 # codes off SdkError to distinguish 200/304/404/409/412/403, which is a contract
 # with this SDK's error surface rather than a public API a caret range protects.

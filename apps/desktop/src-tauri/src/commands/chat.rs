@@ -1,20 +1,29 @@
-use aws_sdk_bedrockruntime::types::ConversationRole;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::future::Future;
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 use tauri::State;
 use tracing::{error, info};
 
-use crate::ai::agents::{self, AgentKind};
+use crate::ai::action_preview::ActionPreview;
+use crate::ai::agents::{self, AgentKind, AgentSpec};
 use crate::ai::attachment as chat_attachment;
-use crate::ai::backend::{AiAttachment, AiTurn};
-use crate::ai::chat as chat_ai;
+use crate::ai::backend::{
+    AiAttachment, AiBlock, AiEvent, AiEventSink, AiReply, AiRole, AiTurn, ToolUse,
+};
+use crate::ai::chat::{self as chat_ai, ChatInvocation, PromptParts};
+use crate::ai::chat_rows::{self, ActionOutcome, StoredResult, StoredToolUse};
 use crate::ai::chat_stream::{
     ChatRun, ChatRuns, ChatStreamEvent, EventSink, FinishReason, ToolSummary, VisibleText,
 };
 use crate::ai::context;
+use crate::ai::tools::{self, Params, ToolKind};
 use crate::ai::{clone_provider, AiProvider, AiState};
 use crate::commands::car_module_gate;
+use crate::commands::chat_proposal::{self, CategoryPlan};
+use crate::commands::chat_transcript::{self, LegacyStep, TranscriptSources};
 use crate::commands::home;
 use crate::db::account as account_db;
 use crate::db::asset as asset_db;
@@ -24,9 +33,8 @@ use crate::db::chat as chat_db;
 use crate::db::expense as expense_db;
 use crate::db::household_ai as household_ai_db;
 use crate::db::maintenance as maintenance_db;
-use crate::db::{DbState, WriteTx};
+use crate::db::{ActiveDataset, DbState, WriteTx};
 use crate::error::AppError;
-use crate::models::{CreateAccountInput, CreateBudgetCategory, CreateExpenseInput};
 
 #[derive(Serialize)]
 pub struct SendMessageResult {
@@ -50,43 +58,12 @@ pub fn validate_chat_attachment(file_path: String) -> Result<ChatAttachmentInfo,
     })
 }
 
-// Filtering internal tool messages out of the history can leave two user turns adjacent, and
-// Bedrock rejects any history that repeats a role or opens with the assistant. Same-role runs
-// are merged instead of dropped so no user turn is lost.
-fn alternating_turns(db_messages: &[chat_db::ChatMessage]) -> Vec<(ConversationRole, String)> {
-    let mut turns: Vec<(ConversationRole, String)> = Vec::new();
-
-    for msg in db_messages {
-        let role = match msg.role.as_str() {
-            "user" => ConversationRole::User,
-            "assistant" => ConversationRole::Assistant,
-            _ => continue,
-        };
-        match turns.last_mut() {
-            Some((last_role, content)) if *last_role == role => {
-                content.push_str("\n\n");
-                content.push_str(&msg.content);
-            }
-            _ => turns.push((role, msg.content.clone())),
-        }
-    }
-
-    if turns
-        .first()
-        .is_some_and(|(role, _)| *role == ConversationRole::Assistant)
-    {
-        turns.remove(0);
-    }
-
-    // A trailing assistant turn means the previous turn never got its answer back.
-    if turns
-        .last()
-        .is_some_and(|(role, _)| *role == ConversationRole::Assistant)
-    {
-        turns.pop();
-    }
-
-    turns
+/// The stored rows of a conversation as the turns the model is sent: legacy rows as text, tool rows
+/// as blocks, every tool use paired with its result, and the roles strictly alternating. Pairing and
+/// alternation are repaired in memory each time, so a stopped turn or a crash never reaches Bedrock
+/// as a dangling tool use.
+fn alternating_turns(db_messages: &[chat_db::ChatMessage]) -> Vec<AiTurn> {
+    chat_rows::normalize(chat_rows::turns_from_rows(db_messages))
 }
 
 const MAX_CHAT_HISTORY_TURNS: usize = 24;
@@ -106,13 +83,23 @@ struct ChatHistory {
     trimmed: bool,
 }
 
+fn turn_bytes(turn: &AiTurn) -> usize {
+    turn.blocks
+        .iter()
+        .map(|block| match block {
+            AiBlock::Text(text) => text.len(),
+            AiBlock::ToolUse { input, name, .. } => name.len() + input.to_string().len(),
+            AiBlock::ToolResult { text, .. } => text.len(),
+        })
+        .sum()
+}
+
 /// The newest turns that fit the turn and byte limits, always starting on a user turn.
 ///
 /// The newest turn is never dropped, so a single message over the byte budget is still sent and
-/// left to the server's own ceiling rather than silently vanishing from the question.
-fn cap_history(
-    mut turns: Vec<(ConversationRole, String)>,
-) -> (Vec<(ConversationRole, String)>, bool) {
+/// left to the server's own ceiling rather than silently vanishing from the question. A cut can
+/// leave a tool result without the use it answered, so the kept turns are repaired again.
+fn cap_history(mut turns: Vec<AiTurn>) -> (Vec<AiTurn>, bool) {
     let mut dropped = 0;
 
     if turns.len() > MAX_CHAT_HISTORY_TURNS {
@@ -120,12 +107,7 @@ fn cap_history(
         dropped = excess.div_ceil(HISTORY_DROP_STEP) * HISTORY_DROP_STEP;
     }
 
-    let bytes_from = |from: usize| -> usize {
-        turns[from..]
-            .iter()
-            .map(|(_, content)| content.len())
-            .sum::<usize>()
-    };
+    let bytes_from = |from: usize| -> usize { turns[from..].iter().map(turn_bytes).sum::<usize>() };
     while dropped + 1 < turns.len() && bytes_from(dropped) > MAX_CHAT_HISTORY_BYTES {
         dropped += HISTORY_DROP_STEP;
     }
@@ -133,29 +115,17 @@ fn cap_history(
     // Never past the newest turn, and never onto an assistant turn, which Bedrock refuses as the
     // first message. Alternation makes the second loop a one-step correction at most.
     dropped = dropped.min(turns.len().saturating_sub(1));
-    while dropped + 1 < turns.len() && turns[dropped].0 != ConversationRole::User {
+    while dropped + 1 < turns.len() && turns[dropped].role != AiRole::User {
         dropped += 1;
     }
 
     turns.drain(..dropped);
-    (turns, dropped > 0)
+    (chat_rows::repair_after_cut(turns), dropped > 0)
 }
 
-fn build_history_turns(db_state: &State<DbState>, conv_id: i64) -> Result<ChatHistory, AppError> {
-    let active = db_state.0.lock().map_err(|e| AppError::Database {
-        message: e.to_string(),
-    })?;
-    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
-    let db_messages = chat_db::get_conversation_messages_for_ai(conn, conv_id)?;
-
-    let (turns, trimmed) = cap_history(alternating_turns(&db_messages));
-    Ok(ChatHistory {
-        turns: turns
-            .into_iter()
-            .map(|(role, content)| chat_ai::build_turn(role, &content))
-            .collect(),
-        trimmed,
-    })
+fn history_from_rows(db_messages: &[chat_db::ChatMessage]) -> ChatHistory {
+    let (turns, trimmed) = cap_history(alternating_turns(db_messages));
+    ChatHistory { turns, trimmed }
 }
 
 /// Assembles one agent's static context.
@@ -293,6 +263,19 @@ fn open_user_turn(
     Ok((conv_id, user_msg.id))
 }
 
+/// Whether a proposal made after `after_message_id` was confirmed, cancelled or failed.
+fn turn_has_settled_proposal(
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+    after_message_id: i64,
+) -> Result<bool, AppError> {
+    Ok(chat_db::get_tool_rows(conn, conversation_id)?
+        .iter()
+        .filter(|row| row.id > after_message_id)
+        .filter_map(|row| chat_rows::decode_results(&row.content))
+        .any(|stored| stored.results.iter().any(|result| result.outcome.is_some())))
+}
+
 /// Finds the conversation a retry or a regenerate re-runs, and the user message it re-asks.
 ///
 /// `discard_answer` is regenerate: the rows after the question (the answer and the tool exchange
@@ -344,8 +327,9 @@ fn reopen_turn(
     }
 
     // A second answer row is a confirmed or cancelled card's note: the action already ran, and
-    // deleting the note would let the model propose it again.
-    if turn.answers > 1 {
+    // deleting the note would let the model propose it again. A card from native tools is a tool
+    // row rather than an answer, so its settled result is what says it was acted on.
+    if turn.answers > 1 || turn_has_settled_proposal(conn, conversation_id, turn.user_message_id)? {
         return Err(AppError::Validation {
             message: "That answer has already been acted on".to_string(),
             field: Some("conversation_id".to_string()),
@@ -407,10 +391,8 @@ async fn drive_turn(
 
     match finished {
         Some(result) => {
-            result?;
-            emit(ChatStreamEvent::Finished {
-                reason: FinishReason::Completed,
-            });
+            let reason = result?;
+            emit(ChatStreamEvent::Finished { reason });
         }
         None => {
             let partial = visible.take();
@@ -432,133 +414,447 @@ async fn drive_turn(
     Ok(())
 }
 
+/// Most model calls one visible answer may use. Quota is one unit per call (AD-5), so this is also
+/// the most one answer can cost. The last call is told no more lookups are available, and a
+/// model that asks for one anyway has its text kept and the answer ends there.
+pub const MAX_MODEL_CALLS_PER_TURN: usize = 4;
+
+/// Added to the tool-result turn of the last call, so the model answers with what it has instead of
+/// asking for a lookup that cannot run.
+const LAST_CALL_NUDGE: &str =
+    "No more lookups are available for this answer. Answer with what you have.";
+
+const INVALID_TOOL_INPUT: &str = "The tool input was not a valid JSON object.";
+const LOOKUP_FAILED: &str = "The lookup could not be completed.";
+
+/// A lookup that ran: what the model reads, and the structured step the UI shows.
+struct QueryRun {
+    text: String,
+    summary: ToolSummary,
+}
+
+/// Everything one step of the loop needs from outside it. The database and the model sit behind
+/// this so the loop itself — the step cap, the proposal rule, what goes back to the model — is
+/// exercised without a Tauri runtime or a network.
+trait TurnPorts {
+    /// The conversation as it stands now. Called once per step, never reused: each model call is
+    /// routed on its own (AD-9) and must be built from what was stored since the last one.
+    fn load_history(&self) -> Result<ChatHistory, AppError>;
+
+    /// One routed model call.
+    fn call_model(
+        &self,
+        invocation: ChatInvocation,
+        sink: AiEventSink<'_>,
+    ) -> impl Future<Output = Result<AiReply, AppError>> + Send;
+
+    /// An assistant step that asked for tools, stored before any of them runs: the history has to
+    /// show what the model asked for even when running it then fails.
+    fn store_call(&self, text: &str, tool_uses: Vec<StoredToolUse>) -> Result<(), AppError>;
+    fn store_results(&self, results: Vec<StoredResult>) -> Result<(), AppError>;
+    /// The model's answer, which ends the turn.
+    fn store_answer(&self, text: &str) -> Result<(), AppError>;
+
+    fn run_query(&self, name: &str, input: &Value) -> Result<QueryRun, AppError>;
+    /// Checks a proposal as the confirmed write would, read-only, and builds its card.
+    fn check_proposal(&self, action_type: &str, input: &Value) -> Result<ActionPreview, AppError>;
+}
+
+/// What stays the same across the steps of one answer.
+struct TurnPlan<'a> {
+    agent: &'static AgentSpec,
+    prompt: &'a PromptParts,
+    attachment: Option<AiAttachment>,
+}
+
+/// One model call's request, rebuilt from the history as it is now.
+fn build_request(history: ChatHistory, plan: &TurnPlan<'_>, step: usize) -> ChatInvocation {
+    let mut turns = history.turns;
+
+    if step + 1 == MAX_MODEL_CALLS_PER_TURN {
+        if let Some(last) = turns.last_mut().filter(|turn| {
+            turn.role == AiRole::User
+                && turn
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(block, AiBlock::ToolResult { .. }))
+        }) {
+            last.blocks.push(AiBlock::Text(LAST_CALL_NUDGE.to_string()));
+        }
+    }
+
+    ChatInvocation {
+        turns,
+        system: plan.prompt.blocks(history.trimmed),
+        attachment: plan.attachment.clone(),
+        tools: tools::specs_for(plan.agent),
+    }
+}
+
+/// The message a model may read about a failure: a validation message is written for it to act on,
+/// anything else (a database fault, a lock) is not its business and never carries detail.
+fn safe_message(error: &AppError) -> String {
+    match error {
+        AppError::Validation { message, .. } => message.clone(),
+        _ => LOOKUP_FAILED.to_string(),
+    }
+}
+
+fn error_result(id: &str, text: impl Into<String>) -> StoredResult {
+    StoredResult {
+        id: id.to_string(),
+        is_error: true,
+        text: text.into(),
+        summary: None,
+        outcome: None,
+    }
+}
+
+fn empty_summary() -> ToolSummary {
+    ToolSummary {
+        applied: serde_json::json!({}),
+        row_count: 0,
+        truncated: false,
+    }
+}
+
+/// What the tool use wrote, if it is a JSON object. Anything else is answered with an error.
+fn parse_tool_input(input_json: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(input_json)
+        .ok()
+        .filter(Value::is_object)
+}
+
+enum Settled {
+    /// Every tool use was answered: the model gets its results and continues.
+    Continue,
+    /// A valid proposal is on screen and the turn waits for the user.
+    Proposed,
+}
+
+/// Runs, refuses or proposes each tool use of one reply, stores their results, and says which of the
+/// two ways the step ended.
+///
+/// A change tool only ever proposes, and a valid proposal ends the turn: the others in the same
+/// reply are answered "not run" rather than executed beside a card the user has not seen. A proposal
+/// that fails its check goes back to the model as an error, which is what lets it ask the user
+/// instead of drawing a card that would be refused.
+fn settle_step<P: TurnPorts>(
+    ports: &P,
+    agent: &AgentSpec,
+    uses: &[ToolUse],
+    inputs: &[Option<Value>],
+    started: &Mutex<HashSet<String>>,
+    emit: EventSink<'_>,
+) -> Result<Settled, AppError> {
+    let announce_start = |tool_use: &ToolUse| {
+        let first = started
+            .lock()
+            .map(|mut seen| seen.insert(tool_use.id.clone()))
+            .unwrap_or(true);
+        if first {
+            emit(ChatStreamEvent::ToolStarted {
+                call_id: tool_use.id.clone(),
+                tool: tool_use.name.clone(),
+            });
+        }
+    };
+    let announce_error = |tool_use: &ToolUse| {
+        announce_start(tool_use);
+        emit(ChatStreamEvent::ToolFinished {
+            call_id: tool_use.id.clone(),
+            tool: tool_use.name.clone(),
+            summary: empty_summary(),
+            is_error: true,
+        });
+    };
+
+    let allows = |name: &str| {
+        tools::find(name).is_some()
+            && (agent.tools.contains(&name) || agent.actions.contains(&name))
+    };
+    let proposes = |tool_use: &ToolUse| {
+        tools::is_action(&tool_use.name) && agent.actions.contains(&tool_use.name.as_str())
+    };
+    let any_proposal = uses.iter().any(proposes);
+
+    let mut results: Vec<Option<StoredResult>> = vec![None; uses.len()];
+    let mut proposal: Option<(usize, ActionPreview)> = None;
+
+    for (index, tool_use) in uses.iter().enumerate() {
+        let input = inputs[index].as_ref();
+
+        if !allows(&tool_use.name) {
+            info!("Tool call refused, not in this agent's allowlist");
+            results[index] = Some(error_result(
+                &tool_use.id,
+                chat_ai::not_available_result(&tool_use.name),
+            ));
+            announce_error(tool_use);
+            continue;
+        }
+
+        if any_proposal {
+            if proposes(tool_use) && proposal.is_none() {
+                let checked = match input {
+                    None => Err(AppError::Validation {
+                        message: INVALID_TOOL_INPUT.to_string(),
+                        field: None,
+                    }),
+                    Some(input) => ports.check_proposal(&tool_use.name, input),
+                };
+                match checked {
+                    Ok(preview) => proposal = Some((index, preview)),
+                    Err(error) => {
+                        results[index] = Some(error_result(&tool_use.id, safe_message(&error)));
+                        announce_error(tool_use);
+                    }
+                }
+            } else {
+                results[index] = Some(error_result(&tool_use.id, tools::NOT_RUN_BESIDE_ACTION));
+                announce_error(tool_use);
+            }
+            continue;
+        }
+
+        announce_start(tool_use);
+        let ran = match input {
+            None => Err(AppError::Validation {
+                message: INVALID_TOOL_INPUT.to_string(),
+                field: None,
+            }),
+            Some(input) => ports.run_query(&tool_use.name, input),
+        };
+        match ran {
+            Ok(run) => {
+                emit(ChatStreamEvent::ToolFinished {
+                    call_id: tool_use.id.clone(),
+                    tool: tool_use.name.clone(),
+                    summary: run.summary.clone(),
+                    is_error: false,
+                });
+                results[index] = Some(StoredResult {
+                    id: tool_use.id.clone(),
+                    is_error: false,
+                    text: run.text,
+                    summary: Some(run.summary),
+                    outcome: None,
+                });
+            }
+            Err(error) => {
+                results[index] = Some(error_result(&tool_use.id, safe_message(&error)));
+                announce_error(tool_use);
+            }
+        }
+    }
+
+    let answered: Vec<StoredResult> = results.into_iter().flatten().collect();
+    if !answered.is_empty() {
+        ports.store_results(answered)?;
+    }
+
+    match proposal {
+        Some((index, preview)) => {
+            emit(ChatStreamEvent::ActionProposed {
+                call_id: uses[index].id.clone(),
+                action_type: uses[index].name.clone(),
+                preview,
+            });
+            Ok(Settled::Proposed)
+        }
+        None => Ok(Settled::Continue),
+    }
+}
+
+/// The model loop of one visible answer: up to `MAX_MODEL_CALLS_PER_TURN` calls, each routed on its
+/// own, until the model answers, proposes a change, or runs out of calls.
+async fn run_steps<P: TurnPorts>(
+    ports: &P,
+    plan: &TurnPlan<'_>,
+    emit: EventSink<'_>,
+) -> Result<FinishReason, AppError> {
+    let started: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+
+    // The step shows as soon as the model starts writing the call, while its input is still
+    // arriving. A change tool is not a step: it surfaces as a card once the proposal is checked.
+    let sink = |event: AiEvent<'_>| match event {
+        AiEvent::TextDelta(text) => emit(ChatStreamEvent::TextDelta {
+            text: text.to_string(),
+        }),
+        AiEvent::ToolUseStarted { id, name } => {
+            let is_lookup =
+                tools::kind_of(name) == Some(ToolKind::Query) && plan.agent.tools.contains(&name);
+            let first = started
+                .lock()
+                .map(|mut seen| seen.insert(id.to_string()))
+                .unwrap_or(false);
+            if is_lookup && first {
+                emit(ChatStreamEvent::ToolStarted {
+                    call_id: id.to_string(),
+                    tool: name.to_string(),
+                });
+            }
+        }
+    };
+
+    for step in 0..MAX_MODEL_CALLS_PER_TURN {
+        let history = ports.load_history()?;
+        let invocation = build_request(history, plan, step);
+        if step > 0 {
+            emit(ChatStreamEvent::StepStarted);
+        }
+
+        let reply = ports.call_model(invocation, &sink).await?;
+
+        if reply.tool_uses.is_empty() {
+            ports.store_answer(&reply.text)?;
+            return Ok(FinishReason::Completed);
+        }
+
+        info!(
+            "Chat step {} asked for {} tool calls",
+            step,
+            reply.tool_uses.len()
+        );
+
+        let inputs: Vec<Option<Value>> = reply
+            .tool_uses
+            .iter()
+            .map(|tool_use| parse_tool_input(&tool_use.input_json))
+            .collect();
+        ports.store_call(
+            &reply.text,
+            reply
+                .tool_uses
+                .iter()
+                .zip(&inputs)
+                .map(|(tool_use, input)| StoredToolUse {
+                    id: tool_use.id.clone(),
+                    name: tool_use.name.clone(),
+                    input: input.clone().unwrap_or_else(|| serde_json::json!({})),
+                })
+                .collect(),
+        )?;
+
+        let last_call = step + 1 == MAX_MODEL_CALLS_PER_TURN;
+        let proposes = reply.tool_uses.iter().any(|tool_use| {
+            tools::is_action(&tool_use.name) && plan.agent.actions.contains(&tool_use.name.as_str())
+        });
+        // A lookup asked for on the last call has no call left to answer it, so it is not run. A
+        // proposal needs no further call, so it is still checked and shown.
+        if last_call && !proposes {
+            return Ok(FinishReason::LookupLimit);
+        }
+
+        match settle_step(ports, plan.agent, &reply.tool_uses, &inputs, &started, emit)? {
+            Settled::Proposed => return Ok(FinishReason::Completed),
+            Settled::Continue if last_call => return Ok(FinishReason::LookupLimit),
+            Settled::Continue => {}
+        }
+    }
+
+    Ok(FinishReason::LookupLimit)
+}
+
+/// The production ports: SQLite for storage and checks, the provider port for the model.
+struct DbPorts<'a, 'b> {
+    db_state: &'a State<'b, DbState>,
+    byo: Option<AiProvider>,
+    conv_id: i64,
+    agent: &'static AgentSpec,
+}
+
+impl DbPorts<'_, '_> {
+    fn store(&self, role: &str, content: &str, message_type: &str) -> Result<(), AppError> {
+        let active = self.db_state.0.lock().map_err(|e| AppError::Database {
+            message: e.to_string(),
+        })?;
+        active
+            .write(|tx| chat_db::insert_message(tx, self.conv_id, role, content, message_type))?;
+        Ok(())
+    }
+}
+
+impl TurnPorts for DbPorts<'_, '_> {
+    fn load_history(&self) -> Result<ChatHistory, AppError> {
+        let active = self.db_state.0.lock().map_err(|e| AppError::Database {
+            message: e.to_string(),
+        })?;
+        let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+        let rows = chat_db::get_conversation_messages_for_ai(conn, self.conv_id)?;
+        Ok(history_from_rows(&rows))
+    }
+
+    async fn call_model(
+        &self,
+        invocation: ChatInvocation,
+        sink: AiEventSink<'_>,
+    ) -> Result<AiReply, AppError> {
+        chat_ai::stream_chat_step(self.byo.as_ref(), sink, invocation)
+            .await
+            .map_err(|e| {
+                error!("Chat AI error: {}", e);
+                e
+            })
+    }
+
+    fn store_call(&self, text: &str, tool_uses: Vec<StoredToolUse>) -> Result<(), AppError> {
+        self.store(
+            "assistant",
+            &chat_rows::encode_call(text, tool_uses),
+            "tool_call",
+        )
+    }
+
+    fn store_results(&self, results: Vec<StoredResult>) -> Result<(), AppError> {
+        self.store("user", &chat_rows::encode_results(results), "tool_result")
+    }
+
+    fn store_answer(&self, text: &str) -> Result<(), AppError> {
+        self.store("assistant", text, "chat")
+    }
+
+    fn run_query(&self, name: &str, input: &Value) -> Result<QueryRun, AppError> {
+        run_lookup(self.db_state, name, input)
+    }
+
+    fn check_proposal(&self, action_type: &str, input: &Value) -> Result<ActionPreview, AppError> {
+        let active = self.db_state.0.lock().map_err(|e| AppError::Database {
+            message: e.to_string(),
+        })?;
+        let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+        chat_proposal::preview_action(conn, self.agent.actions, action_type, input)
+    }
+}
+
 async fn run_model_loop(
     db_state: State<'_, DbState>,
     agent_id: &str,
     conv_id: i64,
     inputs: TurnInputs,
     emit: EventSink<'_>,
-) -> Result<(), AppError> {
+) -> Result<FinishReason, AppError> {
     let TurnInputs { byo, attachment } = inputs;
 
-    // Build context and system prompt
     let spec = agents::spec(agent_id)?;
     let context = build_context(&db_state, agent_id)?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let household = household_prompt_facts(&db_state)?;
     let prompt = chat_ai::build_system_prompt(agent_id, &today, &context, household.as_ref())?;
 
-    // Load conversation history (includes user message just inserted above)
-    let history = build_history_turns(&db_state, conv_id)?;
+    let ports = DbPorts {
+        db_state: &db_state,
+        byo,
+        conv_id,
+        agent: spec,
+    };
+    let plan = TurnPlan {
+        agent: spec,
+        prompt: &prompt,
+        attachment,
+    };
 
-    // First LLM call. Routed through the port on its own, so the second
-    // (post-tool-call) invocation below re-evaluates precedence independently and
-    // may legitimately resolve to a different provider (AD-9).
-    let first_response = chat_ai::stream_chat_response(
-        byo.as_ref(),
-        emit,
-        chat_ai::ChatInvocation {
-            turns: history.turns,
-            system: prompt.blocks(history.trimmed),
-            attachment: attachment.clone(),
-        },
-    )
-    .await
-    .map_err(|e| {
-        error!("Chat AI error: {}", e);
-        e
-    })?;
-
-    // Check for tool call. The allowlist decision is made inside `parse_model_block`, so this
-    // site never sees a tool the agent is not entitled to run.
-    let final_response =
-        if let Some(block) = chat_ai::parse_model_block(&first_response, spec.tools) {
-            // Save tool-call assistant message. Before executing, deliberately: the history has to
-            // show what the model asked for even when running it then fails.
-            {
-                let active = db_state.0.lock().map_err(|e| AppError::Database {
-                    message: e.to_string(),
-                })?;
-                active.write(|tx| {
-                    chat_db::insert_message(tx, conv_id, "assistant", &first_response, "tool_call")
-                })?;
-            }
-
-            let tool_result = match block {
-                chat_ai::ModelBlock::Tool(tool_call) => {
-                    info!("Tool call detected: {}", tool_call.tool);
-                    let call_id = "call_1".to_string();
-                    emit(ChatStreamEvent::ToolStarted {
-                        call_id: call_id.clone(),
-                        tool: tool_call.tool.clone(),
-                    });
-                    let (result, summary) = execute_tool_call(&db_state, &tool_call)?;
-                    emit(ChatStreamEvent::ToolFinished {
-                        call_id,
-                        tool: tool_call.tool,
-                        summary,
-                    });
-                    result
-                }
-                // The tool NAME only. Its params are model-authored text derived from user data and
-                // must not reach a log (AD-11).
-                chat_ai::ModelBlock::ToolNotAllowed(tool) => {
-                    info!("Tool call refused, not in this agent's allowlist: {}", tool);
-                    chat_ai::tool_not_allowed_result(&tool)
-                }
-            };
-
-            // Save tool-result user message
-            {
-                let active = db_state.0.lock().map_err(|e| AppError::Database {
-                    message: e.to_string(),
-                })?;
-                active.write(|tx| {
-                    chat_db::insert_message(tx, conv_id, "user", &tool_result, "tool_result")
-                })?;
-            }
-
-            // Reload full history (now includes tool-call and tool-result saved above)
-            let history2 = build_history_turns(&db_state, conv_id)?;
-
-            emit(ChatStreamEvent::StepStarted);
-
-            // A second, fully independent routing decision: quota may have changed
-            // between the two Bedrock invocations of this one visible turn.
-            chat_ai::stream_chat_response(
-                byo.as_ref(),
-                emit,
-                chat_ai::ChatInvocation {
-                    turns: history2.turns,
-                    system: prompt.blocks(history2.trimmed),
-                    attachment,
-                },
-            )
-            .await
-            .map_err(|e| {
-                error!("Chat AI error (tool follow-up): {}", e);
-                e
-            })?
-        } else {
-            first_response
-        };
-
-    // Strip any residual tool_call blocks from final response (1-round limit)
-    let final_response = regex::Regex::new(r"```tool_call\s*\n[\s\S]*?```")
-        .map(|re| re.replace_all(&final_response, "").trim().to_string())
-        .unwrap_or(final_response);
-
-    // Save final AI response
-    {
-        let active = db_state.0.lock().map_err(|e| AppError::Database {
-            message: e.to_string(),
-        })?;
-        active.write(|tx| {
-            chat_db::insert_message(tx, conv_id, "assistant", &final_response, "chat")
-        })?;
-    }
-
-    Ok(())
+    run_steps(&ports, &plan, emit).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -690,44 +986,14 @@ pub fn cancel_chat_turn(runs: State<'_, ChatRuns>, turn_id: String) -> Result<()
     runs.cancel(&turn_id)
 }
 
-// The model quotes integers about as often as it emits them bare.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum LooseInt {
-    Int(i64),
-    Text(String),
-}
-
-impl LooseInt {
-    fn value(&self) -> Option<i64> {
-        match self {
-            Self::Int(v) => Some(*v),
-            Self::Text(s) => s.trim().parse().ok(),
-        }
-    }
-}
-
-// `category_id` is captured only to reject it: a numeric id echoed back by the model can be
-// guessed or carried over from an earlier turn, so names are the only category reference.
-#[derive(Debug, Clone, Default, Deserialize)]
-struct AiExpenseQuery {
-    date_from: Option<String>,
-    date_to: Option<String>,
-    merchant: Option<String>,
-    category_name: Option<serde_json::Value>,
-    category_id: Option<serde_json::Value>,
-    limit: Option<LooseInt>,
-    sort: Option<String>,
-}
-
-fn invalid_category_name(message: impl Into<String>) -> AppError {
+pub(super) fn invalid_category_name(message: impl Into<String>) -> AppError {
     AppError::Validation {
         message: message.into(),
         field: Some("category_name".to_string()),
     }
 }
 
-fn invalid_group_name(message: impl Into<String>) -> AppError {
+pub(super) fn invalid_group_name(message: impl Into<String>) -> AppError {
     AppError::Validation {
         message: message.into(),
         field: Some("group_name".to_string()),
@@ -737,64 +1003,7 @@ fn invalid_group_name(message: impl Into<String>) -> AppError {
 /// The placeholder a category gets when the user never named a target, matching the
 /// statement-import flow's own placeholder. `create_budget_category` rejects zero, so the
 /// default cannot be 0 and the user edits it in the budget screen afterwards.
-const DEFAULT_CATEGORY_TARGET_CENTS: i64 = 100;
-
-fn required_name(params: &serde_json::Value, key: &str) -> Option<String> {
-    params
-        .get(key)
-        .and_then(|value| value.as_str())
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-}
-
-/// The group a new category is filed under. Never auto-created: a group is a structural
-/// choice the user owns, and inventing one silently reshapes their budget.
-fn resolve_action_group_id(
-    conn: &rusqlite::Connection,
-    params: &serde_json::Value,
-) -> Result<i64, AppError> {
-    let name = required_name(params, "group_name").ok_or_else(|| {
-        invalid_group_name("group_name is required — ask which budget group to use")
-    })?;
-
-    match budget_db::resolve_group_id_by_name(conn, &name)? {
-        budget_db::GroupNameMatch::Unique(id) => Ok(id),
-        budget_db::GroupNameMatch::Missing => Err(invalid_group_name(format!(
-            "No budget group named \"{}\" — ask the user which existing group to use",
-            name
-        ))),
-        budget_db::GroupNameMatch::Ambiguous => Err(invalid_group_name(format!(
-            "More than one budget group is named \"{}\" — ask for a more specific group",
-            name
-        ))),
-    }
-}
-
-/// Target in cents, defaulting to the placeholder when the model omitted it.
-///
-/// An explicitly supplied non-positive or non-integer target is refused rather than
-/// silently replaced by the default: the user saw that figure on the confirmation card.
-fn action_target_cents(params: &serde_json::Value) -> Result<i64, AppError> {
-    let invalid = || AppError::Validation {
-        message: "target_cents must be a whole number of cents greater than 0".to_string(),
-        field: Some("target_cents".to_string()),
-    };
-
-    match params.get("target_cents") {
-        None | Some(serde_json::Value::Null) => Ok(DEFAULT_CATEGORY_TARGET_CENTS),
-        Some(value) => {
-            let cents = match value {
-                serde_json::Value::Number(number) => number.as_i64().ok_or_else(invalid)?,
-                serde_json::Value::String(text) => text.trim().parse().map_err(|_| invalid())?,
-                _ => return Err(invalid()),
-            };
-            if cents <= 0 {
-                return Err(invalid());
-            }
-            Ok(cents)
-        }
-    }
-}
+pub(super) const DEFAULT_CATEGORY_TARGET_CENTS: i64 = 100;
 
 /// Creates the category the confirmation card described, or reports that it already exists.
 ///
@@ -806,89 +1015,27 @@ fn create_budget_category_action(
     conn: &rusqlite::Connection,
     params: &serde_json::Value,
 ) -> Result<String, AppError> {
-    let name = required_name(params, "category_name")
-        .ok_or_else(|| invalid_category_name("category_name is required"))?;
+    match chat_proposal::plan_category(conn, params)? {
+        CategoryPlan::Exists(name) => Ok(format!("\"{}\" already exists in your budget.", name)),
+        CategoryPlan::Create { input, .. } => {
+            let category = budget_db::create_budget_category(conn, &input)?;
 
-    // Resolved before the group so a repeat confirm is a no-op even when the model dropped or
-    // changed the group name on the second card.
-    match budget_db::resolve_active_category_id_by_name(conn, &name)? {
-        budget_db::CategoryNameMatch::Unique(_) => {
-            return Ok(format!("\"{}\" already exists in your budget.", name));
+            Ok(format!(
+                "Done. Category \"{}\" added with a ${:.2} target.",
+                category.name,
+                category.target_cents as f64 / 100.0
+            ))
         }
-        budget_db::CategoryNameMatch::Ambiguous => {
-            return Err(invalid_category_name(format!(
-                "More than one budget category is already named \"{}\"",
-                name
-            )));
-        }
-        budget_db::CategoryNameMatch::Missing => {}
     }
-
-    let group_id = resolve_action_group_id(conn, params)?;
-    let target_cents = action_target_cents(params)?;
-
-    let category = budget_db::create_budget_category(
-        conn,
-        &CreateBudgetCategory {
-            group_id,
-            name,
-            target_cents,
-        },
-    )?;
-
-    Ok(format!(
-        "Done. Category \"{}\" added with a ${:.2} target.",
-        category.name,
-        category.target_cents as f64 / 100.0
-    ))
 }
 
 fn expense_filters_from_params(
     params: &serde_json::Value,
 ) -> Result<expense_db::ExpenseSearchFilters, AppError> {
-    let query: AiExpenseQuery =
-        serde_json::from_value(params.clone()).map_err(|e| AppError::Validation {
-            message: format!("query_expenses params are not valid: {}", e),
-            field: None,
-        })?;
-
-    let category_name = match query.category_name {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(name)) => {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return Err(invalid_category_name(
-                    "category_name must not be blank; omit it to search every category",
-                ));
-            }
-            Some(trimmed.to_string())
-        }
-        Some(_) => {
-            return Err(invalid_category_name(
-                "category_name must be the category's name as text",
-            ))
-        }
-    };
-
-    let has_category_id = query.category_id.is_some_and(|value| !value.is_null());
-    if has_category_id && category_name.is_none() {
-        return Err(invalid_category_name(
-            "query_expenses has no category_id parameter; pass the category's name as category_name",
-        ));
-    }
-
-    Ok(expense_db::ExpenseSearchFilters {
-        date_from: query.date_from,
-        date_to: query.date_to,
-        merchant: query.merchant,
-        category_id: None,
-        category_name,
-        limit: query.limit.and_then(|limit| limit.value()),
-        sort: query.sort,
-    })
+    tools::parse_expense_query(&Params::new(params))
 }
 
-fn resolve_action_category_id(
+pub(super) fn resolve_action_category_id(
     conn: &rusqlite::Connection,
     params: &serde_json::Value,
 ) -> Result<i64, AppError> {
@@ -919,15 +1066,8 @@ fn create_expense_action(
     conn: &rusqlite::Connection,
     params: &serde_json::Value,
 ) -> Result<String, AppError> {
-    let budget_category_id = resolve_action_category_id(conn, params)?;
-    let input = CreateExpenseInput {
-        merchant: params["merchant"].as_str().unwrap_or("").to_string(),
-        amount_cents: params["amount_cents"].as_i64().unwrap_or(0),
-        budget_category_id,
-        date: params["date"].as_str().unwrap_or("").to_string(),
-        account_id: None,
-    };
-    let expense = expense_db::insert_expense(conn, &input)?;
+    let plan = chat_proposal::plan_expense(conn, params)?;
+    let expense = expense_db::insert_expense(conn, &plan.input)?;
     Ok(format!(
         "Done. ${:.2} expense added for {}.",
         expense.amount_cents as f64 / 100.0,
@@ -935,13 +1075,16 @@ fn create_expense_action(
     ))
 }
 
-fn execute_tool_call(
-    db_state: &State<DbState>,
-    tool_call: &chat_ai::ToolCallRequest,
-) -> Result<(String, ToolSummary), AppError> {
-    match tool_call.tool.as_str() {
+/// Runs one lookup against the open dataset, which is the active ledger and no other (AD-6).
+///
+/// What the model reads is the existing formatted output. Its parameters are model-authored text
+/// derived from user data and never reach a log (AD-11): only the tool's name and a count do.
+fn run_lookup(db_state: &State<DbState>, name: &str, input: &Value) -> Result<QueryRun, AppError> {
+    let params = Params::new(input);
+
+    match name {
         "query_expenses" => {
-            let filters = expense_filters_from_params(&tool_call.params)?;
+            let filters = tools::parse_expense_query(&params)?;
             let active = db_state.0.lock().map_err(|e| AppError::Database {
                 message: e.to_string(),
             })?;
@@ -953,20 +1096,13 @@ fn execute_tool_call(
                 row_count: results.len() as i64,
                 truncated: results.len() as i64 >= filters.effective_limit(),
             };
-            Ok((chat_ai::format_tool_result(&filters, &results), summary))
+            Ok(QueryRun {
+                text: chat_ai::format_tool_result(&filters, &results),
+                summary,
+            })
         }
         "query_maintenance_status" => {
-            let filters = maintenance_db::MaintenanceStatusFilters {
-                vehicle_id: tool_call.params.get("vehicle_id").and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                }),
-                status_filter: tool_call
-                    .params
-                    .get("status_filter")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-            };
+            let filters = tools::parse_maintenance_status(&params);
             let active = db_state.0.lock().map_err(|e| AppError::Database {
                 message: e.to_string(),
             })?;
@@ -984,32 +1120,13 @@ fn execute_tool_call(
                 row_count: results.len() as i64,
                 truncated: false,
             };
-            Ok((chat_ai::format_maintenance_status_result(&results), summary))
+            Ok(QueryRun {
+                text: chat_ai::format_maintenance_status_result(&results),
+                summary,
+            })
         }
         "query_maintenance_history" => {
-            let vehicle_id = tool_call
-                .params
-                .get("vehicle_id")
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                })
-                .ok_or_else(|| AppError::Validation {
-                    message: "vehicle_id is required for query_maintenance_history".to_string(),
-                    field: Some("vehicle_id".to_string()),
-                })?;
-            let filters = maintenance_db::MaintenanceHistoryFilters {
-                vehicle_id,
-                task_type_key: tool_call
-                    .params
-                    .get("task_type_key")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                limit: tool_call.params.get("limit").and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                }),
-            };
+            let filters = tools::parse_maintenance_history(&params)?;
             let active = db_state.0.lock().map_err(|e| AppError::Database {
                 message: e.to_string(),
             })?;
@@ -1030,20 +1147,31 @@ fn execute_tool_call(
                     .limit
                     .is_some_and(|limit| results.len() as i64 >= limit),
             };
-            Ok((
-                chat_ai::format_maintenance_history_result(&results),
+            Ok(QueryRun {
+                text: chat_ai::format_maintenance_history_result(&results),
                 summary,
-            ))
+            })
         }
-        _ => Ok((
-            format!("Tool result: Unknown tool '{}'", tool_call.tool),
-            ToolSummary {
-                applied: serde_json::json!({}),
-                row_count: 0,
-                truncated: false,
-            },
-        )),
+        other => Err(AppError::Validation {
+            message: chat_ai::not_available_result(other),
+            field: None,
+        }),
     }
+}
+
+/// A `tool_call` fence from before native tools. Read only to show an old conversation's lookups
+/// again: nothing sends this protocol any more.
+#[derive(Debug, Clone, Deserialize)]
+struct LegacyToolCall {
+    tool: String,
+    params: serde_json::Value,
+}
+
+fn parse_legacy_tool_call(content: &str) -> Option<LegacyToolCall> {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"```tool_call\s*\n([\s\S]*?)```").unwrap());
+    let caps = RE.captures(content)?;
+    serde_json::from_str(caps.get(1)?.as_str().trim()).ok()
 }
 
 /// A tool lookup an earlier turn made, rebuilt from its stored exchange so a reopened conversation
@@ -1091,7 +1219,7 @@ fn loose_i64(params: &serde_json::Value, key: &str) -> Option<i64> {
 
 /// The step a stored tool call and its result stand for, or `None` when it was not a lookup that
 /// ran. The filters are re-derived from the stored params the same way the live call derived them.
-fn stored_tool_step(call: &chat_ai::ToolCallRequest, result: &str) -> Option<StoredToolStep> {
+fn stored_tool_step(call: &LegacyToolCall, result: &str) -> Option<StoredToolStep> {
     let row_count = stored_row_count(result)?;
     let (applied, truncated) = match call.tool.as_str() {
         "query_expenses" => {
@@ -1137,12 +1265,12 @@ fn stored_tool_step(call: &chat_ai::ToolCallRequest, result: &str) -> Option<Sto
 /// orphan is dropped rather than attached to a later turn.
 fn display_messages(rows: Vec<chat_db::ChatMessage>) -> Vec<DisplayMessage> {
     let mut pending: Vec<StoredToolStep> = Vec::new();
-    let mut open_call: Option<chat_ai::ToolCallRequest> = None;
+    let mut open_call: Option<LegacyToolCall> = None;
     let mut shown = Vec::new();
 
     for row in rows {
         match (row.message_type.as_str(), row.role.as_str()) {
-            ("tool_call", _) => open_call = chat_ai::parse_tool_call(&row.content),
+            ("tool_call", _) => open_call = parse_legacy_tool_call(&row.content),
             ("tool_result", _) => {
                 if let Some(step) = open_call
                     .take()
@@ -1187,6 +1315,43 @@ pub fn get_chat_messages(
     }
     let rows = chat_db::get_conversation_messages_all(conn, conversation_id)?;
     Ok(display_messages(rows))
+}
+
+/// A conversation as messages made of parts (text, lookups, proposals with what became of them),
+/// so a reloaded conversation looks the way the live one did. Legacy rows are read as before.
+#[tauri::command(rename_all = "snake_case")]
+pub fn get_chat_transcript(
+    state: State<DbState>,
+    conversation_id: i64,
+) -> Result<Vec<chat_transcript::TranscriptMessage>, AppError> {
+    let active = state.0.lock().map_err(|e| AppError::Database {
+        message: e.to_string(),
+    })?;
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+    let agent_id = chat_db::conversation_agent(conn, conversation_id)?.ok_or_else(|| {
+        AppError::Validation {
+            message: "Conversation not found".to_string(),
+            field: Some("conversation_id".to_string()),
+        }
+    })?;
+    let allowed = agents::spec(&agent_id)?.actions;
+    let rows = chat_db::get_conversation_messages_all(conn, conversation_id)?;
+
+    Ok(chat_transcript::build_transcript(
+        &rows,
+        &TranscriptSources {
+            preview: &|action_type, input| {
+                chat_proposal::preview_action(conn, allowed, action_type, input).ok()
+            },
+            legacy_step: &|call, result| {
+                let call = parse_legacy_tool_call(call)?;
+                stored_tool_step(&call, result).map(|step| LegacyStep {
+                    tool: step.tool,
+                    summary: step.summary,
+                })
+            },
+        },
+    ))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1238,7 +1403,7 @@ pub fn list_agents() -> Vec<AgentInfo> {
         .collect()
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct ActionResult {
     pub success: bool,
     pub message: String,
@@ -1276,7 +1441,7 @@ fn home_conversation_refused() -> AppError {
     }
 }
 
-fn unknown_action(action_type: &str) -> AppError {
+pub(super) fn unknown_action(action_type: &str) -> AppError {
     AppError::Validation {
         message: format!("Unknown action type: {}", action_type),
         field: None,
@@ -1367,20 +1532,9 @@ fn run_single_action(
             field: Some("action_type".to_string()),
         }),
         "update_balance" => {
-            let account_id = params["account_id"]
-                .as_i64()
-                .ok_or_else(|| AppError::Validation {
-                    message: "account_id is required".to_string(),
-                    field: Some("account_id".to_string()),
-                })?;
-            let balance_cents =
-                params["balance_cents"]
-                    .as_i64()
-                    .ok_or_else(|| AppError::Validation {
-                        message: "balance_cents is required".to_string(),
-                        field: Some("balance_cents".to_string()),
-                    })?;
-            let (_, account) = account_db::update_account_balance(conn, account_id, balance_cents)?;
+            let parsed = tools::parse_update_balance(&Params::new(params))?;
+            let (_, account) =
+                account_db::update_account_balance(conn, parsed.account_id, parsed.balance_cents)?;
             Ok(format!(
                 "Done. {} balance updated to ${:.2}.",
                 account.name,
@@ -1388,33 +1542,14 @@ fn run_single_action(
             ))
         }
         "create_account" => {
-            let input = CreateAccountInput {
-                name: params["name"].as_str().unwrap_or("").to_string(),
-                institution: params["institution"].as_str().unwrap_or("").to_string(),
-                account_type: params["account_type"]
-                    .as_str()
-                    .unwrap_or("chequing")
-                    .to_string(),
-                currency: params["currency"].as_str().unwrap_or("CAD").to_string(),
-            };
+            let input = chat_proposal::plan_account(params)?;
             let account = account_db::insert_account(conn, &input)?;
             Ok(format!("Done. Account \"{}\" created.", account.name))
         }
         "update_asset_value" => {
-            let asset_id = params["asset_id"]
-                .as_i64()
-                .ok_or_else(|| AppError::Validation {
-                    message: "asset_id is required".to_string(),
-                    field: Some("asset_id".to_string()),
-                })?;
-            let value_cents =
-                params["value_cents"]
-                    .as_i64()
-                    .ok_or_else(|| AppError::Validation {
-                        message: "value_cents is required".to_string(),
-                        field: Some("value_cents".to_string()),
-                    })?;
-            let (_, asset) = asset_db::update_asset_value(conn, asset_id, value_cents)?;
+            let parsed = tools::parse_update_asset_value(&Params::new(params))?;
+            let (_, asset) =
+                asset_db::update_asset_value(conn, parsed.asset_id, parsed.value_cents)?;
             Ok(format!(
                 "Done. {} value updated to ${:.2}.",
                 asset.name,
@@ -1425,11 +1560,6 @@ fn run_single_action(
     }
 }
 
-/// Sanity cap on a single confirmed batch. Not a hard product limit — just a guard against a
-/// runaway request stalling the UI on one Tauri call; a user with more items than this splits
-/// across two confirms.
-const MAX_BATCH_ACTIONS: usize = 200;
-
 /// Runs every item in one confirmed `batch_actions` card through the SAME dispatch every
 /// single-item card uses, so a batch of expenses, categories, balances, etc. — in any mix —
 /// gets identical validation and idempotency to confirming each one individually.
@@ -1439,31 +1569,14 @@ const MAX_BATCH_ACTIONS: usize = 200;
 /// unknown category, say) must not erase the rest that were fine. Every item's own outcome is
 /// reported so the model can see exactly what to fix and re-propose only the failures.
 fn batch_actions_action(tx: &WriteTx<'_>, params: &serde_json::Value) -> Result<String, AppError> {
-    let items = params
-        .get("actions")
-        .and_then(|v| v.as_array())
-        .filter(|arr| !arr.is_empty())
-        .ok_or_else(|| AppError::Validation {
-            message: "actions must be a non-empty array".to_string(),
-            field: Some("actions".to_string()),
-        })?;
-
-    if items.len() > MAX_BATCH_ACTIONS {
-        return Err(AppError::Validation {
-            message: format!("A batch may contain at most {} actions", MAX_BATCH_ACTIONS),
-            field: Some("actions".to_string()),
-        });
-    }
+    let items = tools::parse_batch(&Params::new(params))?;
 
     let mut succeeded: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
 
     for (index, item) in items.iter().enumerate() {
         let position = index + 1;
-        let item_type = item
-            .get("action_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let item_type = item.action_type.as_str();
 
         if item_type.is_empty() {
             failed.push(format!("#{}: action_type is required", position));
@@ -1477,16 +1590,13 @@ fn batch_actions_action(tx: &WriteTx<'_>, params: &serde_json::Value) -> Result<
             continue;
         }
 
-        let item_params = item
-            .get("params")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
+        let item_params = &item.params;
 
         // One SAVEPOINT per item, which is what keeps "best effort" honest now that the whole
         // batch is one captured transaction (AD-3): rolling the savepoint back discards the failed
         // item's rows AND the changes capture buffered for them together, so the batch can never
         // ship a message describing a row that was rolled back.
-        match tx.savepoint(|conn| run_single_action(conn, item_type, &item_params)) {
+        match tx.savepoint(|conn| run_single_action(conn, item_type, item_params)) {
             Ok(message) => succeeded.push(message),
             Err(error) => failed.push(format!("#{} ({}): {}", position, item_type, error)),
         }
@@ -1503,16 +1613,188 @@ fn batch_actions_action(tx: &WriteTx<'_>, params: &serde_json::Value) -> Result<
     Ok(message)
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub fn execute_chat_action(
-    state: State<DbState>,
+/// A proposal found again from its id: what the model asked for, and whether it was answered.
+struct StoredProposal {
+    action_type: String,
+    input: serde_json::Value,
+    answered: bool,
+}
+
+/// Finds the proposal the model made under `tool_use_id` in this conversation's stored tool rows.
+///
+/// The webview names a proposal and nothing else: the parameters that run are the ones stored when
+/// the proposal was checked, so a card can only ever execute what was validated. Any result row for
+/// the id means it was answered (confirmed, cancelled, failed or refused), which is how a second
+/// confirm is noticed.
+fn find_proposal(
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+    tool_use_id: &str,
+) -> Result<StoredProposal, AppError> {
+    let mut found: Option<StoredToolUse> = None;
+    let mut answered = false;
+
+    for row in chat_db::get_tool_rows(conn, conversation_id)? {
+        if let Some(call) = chat_rows::decode_call(&row.content) {
+            if let Some(tool_use) = call
+                .tool_uses
+                .into_iter()
+                .find(|tool_use| tool_use.id == tool_use_id)
+            {
+                found = Some(tool_use);
+            }
+        } else if let Some(stored) = chat_rows::decode_results(&row.content) {
+            answered |= stored.results.iter().any(|result| result.id == tool_use_id);
+        }
+    }
+
+    let missing = || AppError::Validation {
+        message: "That proposal was not found in this conversation".to_string(),
+        field: Some("tool_use_id".to_string()),
+    };
+    let found = found.ok_or_else(missing)?;
+    if !tools::is_action(&found.name) {
+        return Err(missing());
+    }
+
+    Ok(StoredProposal {
+        action_type: found.name,
+        input: found.input,
+        answered,
+    })
+}
+
+fn already_answered() -> AppError {
+    AppError::Validation {
+        message: "That action was already confirmed or cancelled".to_string(),
+        field: Some("tool_use_id".to_string()),
+    }
+}
+
+/// The answer to a proposal, stored as the `tool_result` the model's `tool_use` is paired with.
+fn proposal_result_row(tool_use_id: &str, outcome: ActionOutcome, text: &str) -> String {
+    chat_rows::encode_results(vec![StoredResult {
+        id: tool_use_id.to_string(),
+        is_error: outcome == ActionOutcome::Failed,
+        text: text.to_string(),
+        summary: None,
+        outcome: Some(outcome),
+    }])
+}
+
+/// Records that a proposal did not complete: its answer and the fixed line the model reads next
+/// turn, one write. Without it a failure is volatile and the model proposes the identical card
+/// forever. A failure to record must not mask the error being reported, so its own is dropped.
+fn record_proposal_failed(active: &ActiveDataset, conversation_id: i64, tool_use_id: &str) {
+    let _ = active.write(|tx| {
+        chat_db::insert_message(
+            tx,
+            conversation_id,
+            "user",
+            &proposal_result_row(tool_use_id, ActionOutcome::Failed, ACTION_FAILED_TEXT),
+            "tool_result",
+        )?;
+        chat_db::insert_message(tx, conversation_id, "assistant", ACTION_FAILED_TEXT, "chat")
+    });
+}
+
+/// Runs the stored proposal. The action, its audit row, its answer and the chat line the user sees
+/// are one write: either all of them describe what happened, or none does.
+fn confirm_proposal(
+    active: &ActiveDataset,
+    conversation_id: i64,
+    tool_use_id: &str,
+) -> Result<ActionResult, AppError> {
+    let proposal = {
+        let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+        let proposal = find_proposal(conn, conversation_id, tool_use_id)?;
+        if proposal.answered {
+            return Err(already_answered());
+        }
+        if !conversation_allows_action(conn, conversation_id, &proposal.action_type)? {
+            None
+        } else {
+            Some(proposal)
+        }
+    };
+
+    let Some(proposal) = proposal else {
+        let refused = {
+            let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+            find_proposal(conn, conversation_id, tool_use_id)?.action_type
+        };
+        record_proposal_failed(active, conversation_id, tool_use_id);
+        info!(
+            "Chat action refused, not in this agent's allowlist: {}",
+            refused
+        );
+        return Err(action_not_allowed(&refused));
+    };
+
+    let StoredProposal {
+        action_type, input, ..
+    } = proposal;
+
+    let outcome = active.write(|tx| {
+        let message = run_chat_action(tx, &action_type, &input)?;
+        let details = serde_json::to_string(&input).unwrap_or_default();
+        audit_db::insert_audit_log(tx, &action_type, 0, "chat_action", None, Some(&details))?;
+        chat_db::insert_message(
+            tx,
+            conversation_id,
+            "user",
+            &proposal_result_row(tool_use_id, ActionOutcome::Confirmed, &message),
+            "tool_result",
+        )?;
+        chat_db::insert_message(tx, conversation_id, "assistant", &message, "chat")?;
+        Ok(message)
+    });
+
+    match outcome {
+        Ok(message) => {
+            // The action type only: `message` carries the merchant and amount, which is
+            // transaction content and must not reach an app log (AD-11). The user's own audit-log
+            // row above is the intended record and stays complete.
+            info!("Chat action executed: {}", action_type);
+            Ok(ActionResult {
+                success: true,
+                message,
+            })
+        }
+        Err(error) => {
+            record_proposal_failed(active, conversation_id, tool_use_id);
+            info!("Chat action failed: {}", action_type);
+            Err(error)
+        }
+    }
+}
+
+/// A card from before native tools, confirmed by the type and params it carried. Kept for one
+/// release for conversations that already hold one, and refused for any type this conversation has
+/// a stored proposal of, so a webview cannot confirm by params what a stored proposal should own.
+fn confirm_legacy_action(
+    active: &ActiveDataset,
+    conversation_id: i64,
     action_type: String,
     params: serde_json::Value,
-    conversation_id: i64,
 ) -> Result<ActionResult, AppError> {
-    let active = state.0.lock().map_err(|e| AppError::Database {
-        message: e.to_string(),
-    })?;
+    {
+        let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+        let has_proposal = chat_db::get_tool_rows(conn, conversation_id)?
+            .iter()
+            .filter_map(|row| chat_rows::decode_call(&row.content))
+            .any(|call| {
+                call.tool_uses
+                    .iter()
+                    .any(|tool_use| tool_use.name == action_type)
+            });
+        if has_proposal {
+            return Err(AppError::Validation {
+                message: "This action is confirmed by its proposal id".to_string(),
+                field: Some("tool_use_id".to_string()),
+            });
+        }
+    }
 
     let allowed = {
         let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
@@ -1530,7 +1812,7 @@ pub fn execute_chat_action(
     }
 
     if action_type == home::HOME_SURFACE_ACTION {
-        return match home::confirm_change(&active, &params, conversation_id) {
+        return match home::confirm_change(active, &params, conversation_id) {
             Ok(message) => Ok(ActionResult {
                 success: true,
                 message,
@@ -1591,6 +1873,72 @@ pub fn execute_chat_action(
     })
 }
 
+/// Confirms a proposal by its id, or (legacy) a card by its type and params.
+///
+/// With `tool_use_id` the webview supplies nothing else: whatever `action_type` or `params` ride
+/// along are never read.
+#[tauri::command(rename_all = "snake_case")]
+pub fn execute_chat_action(
+    state: State<DbState>,
+    conversation_id: i64,
+    tool_use_id: Option<String>,
+    action_type: Option<String>,
+    params: Option<serde_json::Value>,
+) -> Result<ActionResult, AppError> {
+    let active = state.0.lock().map_err(|e| AppError::Database {
+        message: e.to_string(),
+    })?;
+
+    match (tool_use_id, action_type) {
+        (Some(id), _) => confirm_proposal(&active, conversation_id, &id),
+        (None, Some(action_type)) => confirm_legacy_action(
+            &active,
+            conversation_id,
+            action_type,
+            params.unwrap_or(serde_json::Value::Null),
+        ),
+        (None, None) => Err(AppError::Validation {
+            message: "tool_use_id or action_type is required".to_string(),
+            field: Some("tool_use_id".to_string()),
+        }),
+    }
+}
+
+fn cancel_proposal(
+    active: &ActiveDataset,
+    conversation_id: i64,
+    tool_use_id: &str,
+) -> Result<(), AppError> {
+    let action_type = {
+        let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+        let proposal = find_proposal(conn, conversation_id, tool_use_id)?;
+        if proposal.answered {
+            return Err(already_answered());
+        }
+        proposal.action_type
+    };
+
+    active.write(|tx| {
+        chat_db::insert_message(
+            tx,
+            conversation_id,
+            "user",
+            &proposal_result_row(tool_use_id, ActionOutcome::Cancelled, ACTION_CANCELLED_TEXT),
+            "tool_result",
+        )?;
+        chat_db::insert_message(
+            tx,
+            conversation_id,
+            "assistant",
+            ACTION_CANCELLED_TEXT,
+            "chat",
+        )
+    })?;
+
+    info!("Chat action cancelled: {}", action_type);
+    Ok(())
+}
+
 /// Records that the user declined a confirmed action, so the model stops re-proposing it.
 ///
 /// Deliberately narrow: it takes no message text. The inserted line is a fixed server-owned
@@ -1600,15 +1948,25 @@ pub fn execute_chat_action(
 pub fn record_chat_action_cancelled(
     state: State<DbState>,
     conversation_id: i64,
-    action_type: String,
+    tool_use_id: Option<String>,
+    action_type: Option<String>,
 ) -> Result<(), AppError> {
+    let active = state.0.lock().map_err(|e| AppError::Database {
+        message: e.to_string(),
+    })?;
+
+    if let Some(id) = tool_use_id {
+        return cancel_proposal(&active, conversation_id, &id);
+    }
+
+    let action_type = action_type.ok_or_else(|| AppError::Validation {
+        message: "tool_use_id or action_type is required".to_string(),
+        field: Some("tool_use_id".to_string()),
+    })?;
     if !ACTION_TYPES.contains(&action_type.as_str()) {
         return Err(unknown_action(&action_type));
     }
 
-    let active = state.0.lock().map_err(|e| AppError::Database {
-        message: e.to_string(),
-    })?;
     active.write(|tx| {
         chat_db::insert_message(
             tx,
@@ -1704,8 +2062,8 @@ mod tests {
         }
     }
 
-    fn roles(turns: &[(ConversationRole, String)]) -> Vec<ConversationRole> {
-        turns.iter().map(|(role, _)| role.clone()).collect()
+    fn roles(turns: &[AiTurn]) -> Vec<AiRole> {
+        turns.iter().map(|turn| turn.role).collect()
     }
 
     /// The fixture connection as a LOCAL-ONLY dataset, which is what lets these tests drive the
@@ -2531,21 +2889,21 @@ mod tests {
         assert!(expense_rows(&conn).is_empty());
     }
 
-    fn numbered_turns(count: usize, bytes_each: usize) -> Vec<(ConversationRole, String)> {
+    fn numbered_turns(count: usize, bytes_each: usize) -> Vec<AiTurn> {
         (0..count)
             .map(|index| {
                 let role = if index % 2 == 0 {
-                    ConversationRole::User
+                    AiRole::User
                 } else {
-                    ConversationRole::Assistant
+                    AiRole::Assistant
                 };
-                (role, format!("{index:04}{}", "x".repeat(bytes_each)))
+                AiTurn::new(role, format!("{index:04}{}", "x".repeat(bytes_each)))
             })
             .collect()
     }
 
-    fn first_index(turns: &[(ConversationRole, String)]) -> usize {
-        turns[0].1[..4].parse().unwrap()
+    fn first_index(turns: &[AiTurn]) -> usize {
+        turns[0].text()[..4].parse().unwrap()
     }
 
     #[test]
@@ -2564,8 +2922,11 @@ mod tests {
             assert!(trimmed, "{count} turns");
             assert!(kept.len() <= MAX_CHAT_HISTORY_TURNS, "{count} turns");
             assert_eq!(first_index(&kept) % HISTORY_DROP_STEP, 0, "{count} turns");
-            assert_eq!(kept[0].0, ConversationRole::User, "{count} turns");
-            assert_eq!(kept.last().unwrap().1[..4], format!("{:04}", count - 1));
+            assert_eq!(kept[0].role, AiRole::User, "{count} turns");
+            assert_eq!(
+                kept.last().unwrap().text()[..4],
+                format!("{:04}", count - 1)
+            );
         }
     }
 
@@ -2587,9 +2948,9 @@ mod tests {
         let (kept, trimmed) = cap_history(numbered_turns(20, each));
 
         assert!(trimmed);
-        assert!(kept.iter().map(|(_, text)| text.len()).sum::<usize>() <= MAX_CHAT_HISTORY_BYTES);
-        assert_eq!(kept[0].0, ConversationRole::User);
-        assert_eq!(kept.last().unwrap().1[..4], *"0019");
+        assert!(kept.iter().map(turn_bytes).sum::<usize>() <= MAX_CHAT_HISTORY_BYTES);
+        assert_eq!(kept[0].role, AiRole::User);
+        assert_eq!(kept.last().unwrap().text()[..4], *"0019");
     }
 
     #[test]
@@ -2597,7 +2958,7 @@ mod tests {
         let (kept, _) = cap_history(numbered_turns(1, MAX_CHAT_HISTORY_BYTES * 2));
 
         assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].0, ConversationRole::User);
+        assert_eq!(kept[0].role, AiRole::User);
     }
 
     #[test]
@@ -2609,9 +2970,9 @@ mod tests {
 
         let turns = alternating_turns(&history);
 
-        assert_eq!(roles(&turns), vec![ConversationRole::User]);
-        assert!(turns[0].1.contains("cloud costs?"));
-        assert!(turns[0].1.contains("vacation expenses?"));
+        assert_eq!(roles(&turns), vec![AiRole::User]);
+        assert!(turns[0].text().contains("cloud costs?"));
+        assert!(turns[0].text().contains("vacation expenses?"));
     }
 
     #[test]
@@ -2644,13 +3005,9 @@ mod tests {
 
         assert_eq!(
             roles(&turns),
-            vec![
-                ConversationRole::User,
-                ConversationRole::Assistant,
-                ConversationRole::User,
-            ]
+            vec![AiRole::User, AiRole::Assistant, AiRole::User,]
         );
-        assert!(!turns[0].1.contains("leftover answer"));
+        assert!(!turns[0].text().contains("leftover answer"));
     }
 
     #[test]
@@ -2662,7 +3019,7 @@ mod tests {
 
         let turns = alternating_turns(&history);
 
-        assert_eq!(roles(&turns), vec![ConversationRole::User]);
+        assert_eq!(roles(&turns), vec![AiRole::User]);
     }
 
     #[test]
@@ -2677,11 +3034,7 @@ mod tests {
 
         assert_eq!(
             roles(&turns),
-            vec![
-                ConversationRole::User,
-                ConversationRole::Assistant,
-                ConversationRole::User,
-            ]
+            vec![AiRole::User, AiRole::Assistant, AiRole::User,]
         );
     }
 
@@ -2699,8 +3052,8 @@ mod tests {
 
         let turns = alternating_turns(&history);
 
-        assert_eq!(roles(&turns), vec![ConversationRole::User]);
-        assert_eq!(turns[0].1, "vacation expenses?");
+        assert_eq!(roles(&turns), vec![AiRole::User]);
+        assert_eq!(turns[0].text(), "vacation expenses?");
     }
 
     fn conversations_db() -> Connection {
@@ -2896,5 +3249,780 @@ mod tests {
 
         assert_eq!(shown.len(), 3);
         assert!(shown[2].tool_steps.is_empty());
+    }
+}
+
+/// The step loop, driven through fake ports: no Tauri runtime, no database, no network. History is
+/// still rebuilt from the stored rows by the real code, so what a step sends is what a real one would.
+#[cfg(test)]
+mod tests_turn_loop {
+    use super::*;
+    use crate::ai::backend::AiStopReason;
+    use crate::ai::chat_rows::{decode_call, decode_results};
+    use serde_json::json;
+    use std::collections::VecDeque;
+
+    struct Sent {
+        turns: Vec<AiTurn>,
+        tool_names: Vec<&'static str>,
+        has_attachment: bool,
+    }
+
+    struct FakePorts {
+        agent: &'static AgentSpec,
+        replies: Mutex<VecDeque<AiReply>>,
+        rows: Mutex<Vec<chat_db::ChatMessage>>,
+        sent: Mutex<Vec<Sent>>,
+        queries: Mutex<Vec<String>>,
+        proposals: Mutex<Vec<String>>,
+    }
+
+    impl FakePorts {
+        fn new(agent_id: &str, replies: Vec<AiReply>) -> Self {
+            let ports = FakePorts {
+                agent: agents::spec(agent_id).unwrap(),
+                replies: Mutex::new(replies.into()),
+                rows: Mutex::new(Vec::new()),
+                sent: Mutex::new(Vec::new()),
+                queries: Mutex::new(Vec::new()),
+                proposals: Mutex::new(Vec::new()),
+            };
+            ports.push("user", "how did I spend?", "chat");
+            ports
+        }
+
+        fn push(&self, role: &str, content: &str, kind: &str) {
+            let mut rows = self.rows.lock().unwrap();
+            let id = rows.len() as i64 + 1;
+            rows.push(chat_db::ChatMessage {
+                id,
+                conversation_id: 1,
+                role: role.to_string(),
+                content: content.to_string(),
+                message_type: kind.to_string(),
+                created_at: String::new(),
+            });
+        }
+
+        fn kinds(&self) -> Vec<String> {
+            self.rows
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|row| row.message_type.clone())
+                .collect()
+        }
+    }
+
+    impl TurnPorts for FakePorts {
+        /// The same selection `get_conversation_messages_for_ai` makes: every chat row, plus the
+        /// tool rows after the last chat row.
+        fn load_history(&self) -> Result<ChatHistory, AppError> {
+            let rows = self.rows.lock().unwrap();
+            let last_chat = rows
+                .iter()
+                .rposition(|row| row.message_type == "chat")
+                .map(|index| rows[index].id)
+                .unwrap_or(0);
+            let visible: Vec<_> = rows
+                .iter()
+                .filter(|row| row.message_type == "chat" || row.id > last_chat)
+                .cloned()
+                .collect();
+            Ok(history_from_rows(&visible))
+        }
+
+        fn call_model(
+            &self,
+            invocation: ChatInvocation,
+            sink: AiEventSink<'_>,
+        ) -> impl Future<Output = Result<AiReply, AppError>> + Send {
+            self.sent.lock().unwrap().push(Sent {
+                turns: invocation.turns.clone(),
+                tool_names: invocation.tools.iter().map(|spec| spec.name).collect(),
+                has_attachment: invocation.attachment.is_some(),
+            });
+            let reply = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("the model was called more often than the test scripted");
+            if !reply.text.is_empty() {
+                sink(AiEvent::TextDelta(&reply.text));
+            }
+            for tool_use in &reply.tool_uses {
+                sink(AiEvent::ToolUseStarted {
+                    id: &tool_use.id,
+                    name: &tool_use.name,
+                });
+            }
+            std::future::ready(Ok(reply))
+        }
+
+        fn store_call(&self, text: &str, tool_uses: Vec<StoredToolUse>) -> Result<(), AppError> {
+            self.push(
+                "assistant",
+                &chat_rows::encode_call(text, tool_uses),
+                "tool_call",
+            );
+            Ok(())
+        }
+
+        fn store_results(&self, results: Vec<StoredResult>) -> Result<(), AppError> {
+            self.push("user", &chat_rows::encode_results(results), "tool_result");
+            Ok(())
+        }
+
+        fn store_answer(&self, text: &str) -> Result<(), AppError> {
+            self.push("assistant", text, "chat");
+            Ok(())
+        }
+
+        fn run_query(&self, name: &str, _input: &Value) -> Result<QueryRun, AppError> {
+            self.queries.lock().unwrap().push(name.to_string());
+            Ok(QueryRun {
+                text: "2 expense(s) found".to_string(),
+                summary: ToolSummary {
+                    applied: json!({ "limit": 50 }),
+                    row_count: 2,
+                    truncated: false,
+                },
+            })
+        }
+
+        fn check_proposal(
+            &self,
+            action_type: &str,
+            input: &Value,
+        ) -> Result<ActionPreview, AppError> {
+            self.proposals.lock().unwrap().push(action_type.to_string());
+            if input.get("bad").is_some() {
+                return Err(AppError::Validation {
+                    message: "No active budget category named \"Nope\"".to_string(),
+                    field: None,
+                });
+            }
+            Ok(ActionPreview::single(Vec::new()))
+        }
+    }
+
+    fn lookup(id: &str) -> ToolUse {
+        ToolUse {
+            id: id.to_string(),
+            name: "query_expenses".to_string(),
+            input_json: "{}".to_string(),
+        }
+    }
+
+    fn action(id: &str, input_json: &str) -> ToolUse {
+        ToolUse {
+            id: id.to_string(),
+            name: "create_expense".to_string(),
+            input_json: input_json.to_string(),
+        }
+    }
+
+    fn asks(text: &str, tool_uses: Vec<ToolUse>) -> AiReply {
+        AiReply {
+            text: text.to_string(),
+            tool_uses,
+            stop: AiStopReason::ToolUse,
+        }
+    }
+
+    fn answer(text: &str) -> AiReply {
+        AiReply::text_only(text.to_string())
+    }
+
+    /// Runs the loop and returns how it ended with the events it emitted, as short labels.
+    fn drive(ports: &FakePorts, attachment: bool) -> (FinishReason, Vec<String>) {
+        let prompt =
+            chat_ai::build_system_prompt(ports.agent.id, "2026-12-09", "data", None).unwrap();
+        let plan = TurnPlan {
+            agent: ports.agent,
+            prompt: &prompt,
+            attachment: attachment.then(|| AiAttachment::Document {
+                format: crate::ai::backend::AiDocumentFormat::Csv,
+                bytes: vec![1],
+            }),
+        };
+        let events = Mutex::new(Vec::<String>::new());
+        let emit = |event: ChatStreamEvent| {
+            events.lock().unwrap().push(match event {
+                ChatStreamEvent::TextDelta { .. } => "text".to_string(),
+                ChatStreamEvent::ToolStarted { call_id, .. } => format!("started:{call_id}"),
+                ChatStreamEvent::ToolFinished {
+                    call_id, is_error, ..
+                } => format!(
+                    "finished:{call_id}:{}",
+                    if is_error { "error" } else { "ok" }
+                ),
+                ChatStreamEvent::ActionProposed { call_id, .. } => format!("proposed:{call_id}"),
+                ChatStreamEvent::StepStarted => "step".to_string(),
+                other => format!("{other:?}"),
+            })
+        };
+
+        let reason = tauri::async_runtime::block_on(run_steps(ports, &plan, &emit)).unwrap();
+        let events = events.into_inner().unwrap();
+        (reason, events)
+    }
+
+    fn last_turn(ports: &FakePorts, call: usize) -> AiTurn {
+        ports.sent.lock().unwrap()[call]
+            .turns
+            .last()
+            .unwrap()
+            .clone()
+    }
+
+    fn result_texts(turn: &AiTurn) -> Vec<(bool, String)> {
+        turn.blocks
+            .iter()
+            .filter_map(|block| match block {
+                AiBlock::ToolResult { text, is_error, .. } => Some((*is_error, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_answer_with_no_lookup_is_one_model_call_and_one_chat_row() {
+        let ports = FakePorts::new("budget-helper", vec![answer("You spent $40.")]);
+
+        let (reason, events) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(events, vec!["text"]);
+        assert_eq!(ports.sent.lock().unwrap().len(), 1);
+        assert_eq!(ports.kinds(), vec!["chat", "chat"]);
+    }
+
+    #[test]
+    fn one_lookup_is_two_calls_each_built_from_the_history_as_it_then_stood() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![asks("Checking.", vec![lookup("a")]), answer("Found two.")],
+        );
+
+        let (reason, events) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(
+            events,
+            vec!["text", "started:a", "finished:a:ok", "step", "text"]
+        );
+        assert_eq!(
+            ports.kinds(),
+            vec!["chat", "tool_call", "tool_result", "chat"]
+        );
+        let sent = ports.sent.lock().unwrap();
+        assert_eq!(
+            sent[0].turns.len(),
+            1,
+            "the first call sees only the question"
+        );
+        assert_eq!(
+            sent[1].turns.len(),
+            3,
+            "the second sees the exchange stored since"
+        );
+        assert!(sent
+            .iter()
+            .all(|call| call.tool_names.contains(&"query_expenses")));
+        assert!(sent
+            .iter()
+            .all(|call| call.tool_names.contains(&"create_expense")));
+    }
+
+    #[test]
+    fn three_lookups_then_an_answer_uses_all_four_calls_and_the_last_is_told_to_answer() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![
+                asks("", vec![lookup("a")]),
+                asks("", vec![lookup("b")]),
+                asks("", vec![lookup("c")]),
+                answer("Done."),
+            ],
+        );
+
+        let (reason, _) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(ports.sent.lock().unwrap().len(), MAX_MODEL_CALLS_PER_TURN);
+        assert_eq!(ports.queries.lock().unwrap().len(), 3);
+
+        let nudged = last_turn(&ports, 3);
+        assert!(matches!(
+            nudged.blocks.last(),
+            Some(AiBlock::Text(text)) if text == LAST_CALL_NUDGE
+        ));
+        assert!(
+            !matches!(last_turn(&ports, 2).blocks.last(), Some(AiBlock::Text(_))),
+            "only the last call is nudged"
+        );
+    }
+
+    #[test]
+    fn reaching_the_cap_keeps_the_text_stops_there_and_runs_nothing_it_cannot_answer() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![
+                asks("", vec![lookup("a")]),
+                asks("", vec![lookup("b")]),
+                asks("", vec![lookup("c")]),
+                asks("Still looking.", vec![lookup("d")]),
+            ],
+        );
+
+        let (reason, _) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::LookupLimit);
+        assert_eq!(ports.sent.lock().unwrap().len(), MAX_MODEL_CALLS_PER_TURN);
+        assert_eq!(
+            ports.queries.lock().unwrap().len(),
+            3,
+            "the fourth lookup has no call left"
+        );
+        let rows = ports.rows.lock().unwrap();
+        let last = rows.last().unwrap();
+        assert_eq!(last.message_type, "tool_call");
+        assert_eq!(decode_call(&last.content).unwrap().text, "Still looking.");
+    }
+
+    #[test]
+    fn parallel_lookups_run_one_after_another_and_are_answered_together() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![asks("", vec![lookup("a"), lookup("b")]), answer("Both.")],
+        );
+
+        let (_, events) = drive(&ports, false);
+
+        assert_eq!(
+            events,
+            vec![
+                "started:a",
+                "started:b",
+                "finished:a:ok",
+                "finished:b:ok",
+                "step",
+                "text"
+            ]
+        );
+        let rows = ports.rows.lock().unwrap();
+        let results = decode_results(&rows[2].content).unwrap().results;
+        assert_eq!(
+            results.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert_eq!(rows.len(), 4, "one results row, not one per lookup");
+    }
+
+    #[test]
+    fn a_valid_proposal_ends_the_turn_and_a_lookup_beside_it_is_not_run() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![asks(
+                "Here is a card.",
+                vec![lookup("q"), action("p", "{}")],
+            )],
+        );
+
+        let (reason, events) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(
+            ports.sent.lock().unwrap().len(),
+            1,
+            "a proposal waits for the user"
+        );
+        assert!(ports.queries.lock().unwrap().is_empty());
+        assert_eq!(events.last().unwrap(), "proposed:p");
+        let rows = ports.rows.lock().unwrap();
+        let answered = decode_results(&rows.last().unwrap().content)
+            .unwrap()
+            .results;
+        assert_eq!(
+            answered.len(),
+            1,
+            "the proposal itself has no result until it is acted on"
+        );
+        assert!(answered[0].is_error);
+        assert_eq!(answered[0].text, tools::NOT_RUN_BESIDE_ACTION);
+    }
+
+    #[test]
+    fn an_invalid_proposal_goes_back_to_the_model_as_an_error_and_the_loop_continues() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![
+                asks("", vec![action("p", r#"{"bad":true}"#)]),
+                answer("Which category do you mean?"),
+            ],
+        );
+
+        let (reason, events) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert!(!events.iter().any(|event| event.starts_with("proposed")));
+        assert!(events.contains(&"finished:p:error".to_string()));
+        assert_eq!(ports.sent.lock().unwrap().len(), 2);
+        let seen = result_texts(&last_turn(&ports, 1));
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].0);
+        assert!(seen[0].1.contains("No active budget category"));
+    }
+
+    #[test]
+    fn a_tool_the_agent_was_never_offered_is_refused_without_running_anything() {
+        let ports = FakePorts::new(
+            "car-maintenance",
+            vec![
+                asks("", vec![lookup("a"), action("b", "{}")]),
+                answer("Sorry."),
+            ],
+        );
+
+        let (_, events) = drive(&ports, false);
+
+        assert!(ports.queries.lock().unwrap().is_empty());
+        assert!(ports.proposals.lock().unwrap().is_empty());
+        assert!(events.contains(&"finished:a:error".to_string()));
+        assert!(events.contains(&"finished:b:error".to_string()));
+        assert!(result_texts(&last_turn(&ports, 1))
+            .iter()
+            .all(|(is_error, text)| *is_error && text.contains("not available to this agent")));
+        let sent = ports.sent.lock().unwrap();
+        assert!(!sent[0].tool_names.contains(&"query_expenses"));
+    }
+
+    #[test]
+    fn a_tool_input_that_is_not_a_json_object_is_answered_with_an_error() {
+        let bad = ToolUse {
+            input_json: "{\"limit\":".to_string(),
+            ..lookup("a")
+        };
+        let ports = FakePorts::new("budget-helper", vec![asks("", vec![bad]), answer("Ok.")]);
+
+        drive(&ports, false);
+
+        assert!(ports.queries.lock().unwrap().is_empty());
+        let rows = ports.rows.lock().unwrap();
+        let stored = decode_call(&rows[1].content).unwrap();
+        assert_eq!(stored.tool_uses[0].input, json!({}));
+        assert_eq!(result_texts(&last_turn(&ports, 1))[0].1, INVALID_TOOL_INPUT);
+    }
+
+    #[test]
+    fn a_proposal_on_the_last_call_is_still_shown() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![
+                asks("", vec![lookup("a")]),
+                asks("", vec![lookup("b")]),
+                asks("", vec![lookup("c")]),
+                asks("Here.", vec![action("p", "{}")]),
+            ],
+        );
+
+        let (reason, events) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(events.last().unwrap(), "proposed:p");
+    }
+
+    #[test]
+    fn the_attachment_is_resupplied_on_every_step() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![asks("", vec![lookup("a")]), answer("Done.")],
+        );
+
+        drive(&ports, true);
+
+        assert!(ports
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| call.has_attachment));
+    }
+
+    #[test]
+    fn a_stopped_turn_leaves_a_history_the_next_question_can_continue() {
+        let ports = FakePorts::new("budget-helper", vec![asks("", vec![lookup("a")])]);
+        // The reply is stored, then the turn is stopped before its result: a dangling tool use.
+        ports
+            .store_call(
+                "",
+                vec![StoredToolUse {
+                    id: "a".to_string(),
+                    name: "query_expenses".to_string(),
+                    input: json!({}),
+                }],
+            )
+            .unwrap();
+        ports.push("user", "never mind, what is my budget?", "chat");
+
+        let history = ports.load_history().unwrap();
+
+        assert_eq!(
+            history.turns.len(),
+            1,
+            "the abandoned exchange does not reach the model"
+        );
+        assert!(history.turns[0]
+            .blocks
+            .iter()
+            .all(|block| matches!(block, AiBlock::Text(_))));
+    }
+}
+
+/// Confirming and cancelling a proposal by its id, against a migrated in-memory ledger.
+#[cfg(test)]
+mod tests_confirm {
+    use super::*;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    const PROPOSAL: &str = "tooluse_p1";
+
+    fn ledger(agent_id: &str, merchant_category: &str) -> (ActiveDataset, i64) {
+        let conn = Connection::open_in_memory().expect("database");
+        crate::db::run_migrations(&conn).expect("migrate");
+        conn.execute_batch(
+            "INSERT INTO budget_groups (id, name, sort_order) VALUES (1, 'Needs', 1);
+             INSERT INTO budget_categories (id, group_id, name, target_cents) VALUES (11, 1, 'Groceries', 50000);",
+        )
+        .unwrap();
+        let conversation = chat_db::create_conversation(&conn, Some("t"), agent_id).unwrap();
+        chat_db::insert_message(&conn, conversation.id, "user", "add lunch", "chat").unwrap();
+        chat_db::insert_message(
+            &conn,
+            conversation.id,
+            "assistant",
+            &chat_rows::encode_call(
+                "Here is a card.",
+                vec![StoredToolUse {
+                    id: PROPOSAL.to_string(),
+                    name: "create_expense".to_string(),
+                    input: json!({
+                        "merchant": "Costco",
+                        "amount_cents": 4500,
+                        "category_name": merchant_category,
+                        "date": "2026-03-14"
+                    }),
+                }],
+            ),
+            "tool_call",
+        )
+        .unwrap();
+
+        (
+            ActiveDataset {
+                read_only: crate::db::ReadOnly::No,
+                id: Some("confirm-test".to_string()),
+                conn: Some(conn),
+                capture: None,
+            },
+            conversation.id,
+        )
+    }
+
+    fn count(active: &ActiveDataset, sql: &str) -> i64 {
+        active
+            .conn
+            .as_ref()
+            .unwrap()
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn rows(active: &ActiveDataset, conversation: i64) -> Vec<chat_db::ChatMessage> {
+        chat_db::get_conversation_messages_all(active.conn.as_ref().unwrap(), conversation).unwrap()
+    }
+
+    #[test]
+    fn confirming_runs_the_stored_params_and_writes_the_audit_row_the_answer_and_the_line_together()
+    {
+        let (active, conversation) = ledger("budget-helper", "Groceries");
+
+        let result = confirm_proposal(&active, conversation, PROPOSAL).unwrap();
+
+        assert!(result.message.contains("Costco"));
+        assert_eq!(
+            count(&active, "SELECT COUNT(*) FROM expenses WHERE merchant = 'Costco' AND amount_cents = 4500 AND budget_category_id = 11 AND date = '2026-03-14'"),
+            1,
+            "exactly the proposed values"
+        );
+        assert_eq!(
+            count(&active, "SELECT COUNT(*) FROM audit_log WHERE entity_type = 'create_expense' AND action = 'chat_action'"),
+            1
+        );
+        let all = rows(&active, conversation);
+        let answer = all
+            .iter()
+            .find(|row| row.message_type == "tool_result")
+            .unwrap();
+        let stored = chat_rows::decode_results(&answer.content).unwrap();
+        assert_eq!(stored.results[0].id, PROPOSAL);
+        assert_eq!(stored.results[0].outcome, Some(ActionOutcome::Confirmed));
+        assert_eq!(all.last().unwrap().role, "assistant");
+        assert_eq!(all.last().unwrap().content, result.message);
+    }
+
+    #[test]
+    fn a_second_confirm_of_the_same_proposal_is_refused_and_writes_nothing_more() {
+        let (active, conversation) = ledger("budget-helper", "Groceries");
+        confirm_proposal(&active, conversation, PROPOSAL).unwrap();
+        let before = rows(&active, conversation).len();
+
+        let error = confirm_proposal(&active, conversation, PROPOSAL).unwrap_err();
+
+        assert!(
+            matches!(error, AppError::Validation { field: Some(ref f), .. } if f == "tool_use_id")
+        );
+        assert_eq!(count(&active, "SELECT COUNT(*) FROM expenses"), 1);
+        assert_eq!(rows(&active, conversation).len(), before);
+        assert!(cancel_proposal(&active, conversation, PROPOSAL).is_err());
+    }
+
+    #[test]
+    fn a_proposal_that_fails_at_confirmation_is_answered_so_it_cannot_be_replayed() {
+        let (active, conversation) = ledger("budget-helper", "Deleted category");
+
+        assert!(confirm_proposal(&active, conversation, PROPOSAL).is_err());
+
+        assert_eq!(count(&active, "SELECT COUNT(*) FROM expenses"), 0);
+        let all = rows(&active, conversation);
+        let answer = all
+            .iter()
+            .find(|row| row.message_type == "tool_result")
+            .unwrap();
+        let stored = chat_rows::decode_results(&answer.content).unwrap();
+        assert_eq!(stored.results[0].outcome, Some(ActionOutcome::Failed));
+        assert!(stored.results[0].is_error);
+        assert_eq!(all.last().unwrap().content, ACTION_FAILED_TEXT);
+        assert!(confirm_proposal(&active, conversation, PROPOSAL).is_err());
+    }
+
+    #[test]
+    fn the_agents_allowlist_is_still_enforced_for_a_stored_proposal() {
+        let (active, conversation) = ledger("car-maintenance", "Groceries");
+
+        let error = confirm_proposal(&active, conversation, PROPOSAL).unwrap_err();
+
+        assert!(
+            matches!(error, AppError::Validation { field: Some(ref f), .. } if f == "action_type")
+        );
+        assert_eq!(count(&active, "SELECT COUNT(*) FROM expenses"), 0);
+        assert!(
+            confirm_proposal(&active, conversation, PROPOSAL).is_err(),
+            "answered, not replayable"
+        );
+    }
+
+    #[test]
+    fn an_unknown_proposal_id_and_a_lookup_id_are_both_refused() {
+        let (active, conversation) = ledger("budget-helper", "Groceries");
+
+        assert!(confirm_proposal(&active, conversation, "tooluse_nope").is_err());
+        assert_eq!(count(&active, "SELECT COUNT(*) FROM expenses"), 0);
+
+        active
+            .write(|tx| {
+                chat_db::insert_message(
+                    tx,
+                    conversation,
+                    "assistant",
+                    &chat_rows::encode_call(
+                        "",
+                        vec![StoredToolUse {
+                            id: "tooluse_q".to_string(),
+                            name: "query_expenses".to_string(),
+                            input: json!({}),
+                        }],
+                    ),
+                    "tool_call",
+                )
+            })
+            .unwrap();
+        assert!(confirm_proposal(&active, conversation, "tooluse_q").is_err());
+    }
+
+    #[test]
+    fn cancelling_answers_the_proposal_and_writes_the_fixed_line_the_model_reads() {
+        let (active, conversation) = ledger("budget-helper", "Groceries");
+
+        cancel_proposal(&active, conversation, PROPOSAL).unwrap();
+
+        let all = rows(&active, conversation);
+        let answer = all
+            .iter()
+            .find(|row| row.message_type == "tool_result")
+            .unwrap();
+        let stored = chat_rows::decode_results(&answer.content).unwrap();
+        assert_eq!(stored.results[0].outcome, Some(ActionOutcome::Cancelled));
+        assert_eq!(all.last().unwrap().content, ACTION_CANCELLED_TEXT);
+        assert_eq!(count(&active, "SELECT COUNT(*) FROM expenses"), 0);
+        assert!(confirm_proposal(&active, conversation, PROPOSAL).is_err());
+    }
+
+    #[test]
+    fn the_legacy_path_is_refused_for_a_type_the_conversation_holds_a_proposal_of() {
+        let (active, conversation) = ledger("budget-helper", "Groceries");
+
+        let error = confirm_legacy_action(
+            &active,
+            conversation,
+            "create_expense".to_string(),
+            json!({ "merchant": "Evil", "amount_cents": 1, "category_name": "Groceries", "date": "2026-03-14" }),
+        )
+        .unwrap_err();
+
+        assert!(
+            matches!(error, AppError::Validation { field: Some(ref f), .. } if f == "tool_use_id")
+        );
+        assert_eq!(count(&active, "SELECT COUNT(*) FROM expenses"), 0);
+
+        // A type with no stored proposal still confirms the old way, for conversations that
+        // predate native tools.
+        confirm_legacy_action(
+            &active,
+            conversation,
+            "create_budget_category".to_string(),
+            json!({ "category_name": "House", "group_name": "Needs" }),
+        )
+        .unwrap();
+        assert_eq!(
+            count(
+                &active,
+                "SELECT COUNT(*) FROM budget_categories WHERE name = 'House'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn a_confirmed_turn_cannot_be_regenerated_because_its_note_is_the_second_answer() {
+        let (active, conversation) = ledger("budget-helper", "Groceries");
+        confirm_proposal(&active, conversation, PROPOSAL).unwrap();
+
+        let turn = chat_db::latest_user_turn(active.conn.as_ref().unwrap(), conversation)
+            .unwrap()
+            .unwrap();
+
+        // The proposal itself is a tool row, not a chat answer, so the card's own line is the only
+        // answer: regenerate has to notice the settled proposal by its result row instead.
+        assert_eq!(turn.answers, 1);
+        assert!(turn_has_settled_proposal(
+            active.conn.as_ref().unwrap(),
+            conversation,
+            turn.user_message_id
+        )
+        .unwrap());
     }
 }

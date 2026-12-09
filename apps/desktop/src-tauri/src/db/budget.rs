@@ -821,6 +821,28 @@ pub enum GroupNameMatch {
     Ambiguous,
 }
 
+/// The stored name of an active category, for a chat card that shows names and never ids.
+pub fn active_category_name(conn: &Connection, id: i64) -> Result<Option<String>, AppError> {
+    Ok(conn
+        .query_row(
+            "SELECT name FROM budget_categories WHERE id = ?1 AND deleted_at IS NULL",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// The stored name of an active budget group.
+pub fn active_group_name(conn: &Connection, id: i64) -> Result<Option<String>, AppError> {
+    Ok(conn
+        .query_row(
+            "SELECT name FROM budget_groups WHERE id = ?1 AND deleted_at IS NULL",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// The group counterpart of `resolve_active_category_id_by_name`.
 // SQLite `LOWER` folds ASCII only: accented or non-Latin names must match stored case.
 pub fn resolve_group_id_by_name(conn: &Connection, name: &str) -> Result<GroupNameMatch, AppError> {

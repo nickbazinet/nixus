@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::ai::backend::{
-    self, AiAttachment, AiImageFormat, AiOperation, AiRequest, AiRole, DeltaSink,
+    self, AiAttachment, AiBlock, AiEvent, AiEventSink, AiImageFormat, AiOperation, AiReply,
+    AiRequest, AiRole, AiStopReason, ToolUse,
 };
 use crate::ai::hosted_state::{self, HostedAiStatus};
 use crate::commands::auth::{self, AccessTokenAuth};
@@ -37,7 +38,7 @@ const MAX_NDJSON_LINE_BYTES: usize = 1024 * 1024;
 /// `PreOutput` and `Committed` is the whole point: only the former may fall back.
 pub enum HostedOutcome {
     Completed {
-        text: String,
+        reply: AiReply,
     },
     /// Failure before `messageStart`. Refunded server-side; fallback may be legal
     /// per the closed table.
@@ -123,6 +124,16 @@ enum WireContent {
         format: &'static str,
         data_base64: String,
     },
+    ToolUse {
+        tool_use_id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        status: &'static str,
+        text: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -152,11 +163,23 @@ enum WireSystem {
 }
 
 #[derive(Serialize)]
+struct WireToolSpec {
+    name: &'static str,
+    description: &'static str,
+    input_schema: serde_json::Value,
+}
+
+/// `tools` is the contract's one optional top-level field. It is left out entirely when empty, so
+/// every request that is not a chat turn with tools is byte-identical to what an older Lambda
+/// accepted: that Lambda answers any unknown field with `validation`, which never falls back.
+#[derive(Serialize)]
 struct WireInvokeRequest {
     operation: &'static str,
     system: WireSystem,
     messages: Vec<WireMessage>,
     client_request_id: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<WireToolSpec>,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +204,9 @@ struct WireStatus {
 
 /// NDJSON frame. `#[serde(tag = "type")]` makes an unknown frame a parse error
 /// rather than a silently ignored one.
+///
+/// The two tool frames are sent only to a request that carried `tools`, so a Lambda that predates
+/// them is never asked a question it would answer with a frame this enum does not know.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WireFrame {
@@ -188,8 +214,16 @@ enum WireFrame {
     Delta {
         text: String,
     },
+    ToolUseStart {
+        tool_use_id: String,
+        name: String,
+    },
+    ToolUse {
+        tool_use_id: String,
+        name: String,
+        input_json: String,
+    },
     End {
-        #[allow(dead_code)]
         stop_reason: String,
         /// Absent from a Lambda that predates caching, hence the defaults.
         #[serde(default)]
@@ -243,18 +277,32 @@ fn wire_system(request: &AiRequest) -> WireSystem {
     )
 }
 
+fn wire_block(block: &AiBlock) -> WireContent {
+    match block {
+        AiBlock::Text(text) => WireContent::Text { text: text.clone() },
+        AiBlock::ToolUse { id, name, input } => WireContent::ToolUse {
+            tool_use_id: id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+        },
+        AiBlock::ToolResult { id, text, is_error } => WireContent::ToolResult {
+            tool_use_id: id.clone(),
+            status: if *is_error { "error" } else { "success" },
+            text: text.clone(),
+        },
+    }
+}
+
 fn wire_body(request: &AiRequest) -> WireInvokeRequest {
     let mut messages: Vec<WireMessage> = Vec::with_capacity(request.turns.len());
     let carrier = backend::attachment_turn_index(&request.turns);
 
     for (index, turn) in request.turns.iter().enumerate() {
-        let mut content = vec![WireContent::Text {
-            text: turn.text.clone(),
-        }];
+        let mut content: Vec<WireContent> = turn.blocks.iter().map(wire_block).collect();
 
-        // Text first, then the media block: matches the contract's
-        // statement_import example, which the server validates positionally by
-        // count rather than order.
+        // The turn's own blocks first, then the media block: tool results lead a user message and
+        // nothing may precede them, and the contract's statement_import example validates
+        // positionally by count rather than order.
         if Some(index) == carrier {
             if let Some(attachment) = &request.attachment {
                 content.push(match attachment {
@@ -287,6 +335,15 @@ fn wire_body(request: &AiRequest) -> WireInvokeRequest {
         system: wire_system(request),
         messages,
         client_request_id: new_client_request_id(),
+        tools: request
+            .tools
+            .iter()
+            .map(|spec| WireToolSpec {
+                name: spec.name,
+                description: spec.description,
+                input_schema: spec.input_schema.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -308,13 +365,13 @@ fn apply_error_cache_rules(status: u16, subject_sub: &str) {
     }
 }
 
-pub async fn try_invoke(request: &AiRequest, on_delta: DeltaSink<'_>) -> HostedOutcome {
-    invoke_with_auth(request, on_delta, false).await
+pub async fn try_invoke(request: &AiRequest, sink: AiEventSink<'_>) -> HostedOutcome {
+    invoke_with_auth(request, sink, false).await
 }
 
 /// The single refresh+retry the closed table permits for a `401`.
-pub async fn retry_after_refresh(request: &AiRequest, on_delta: DeltaSink<'_>) -> HostedOutcome {
-    invoke_with_auth(request, on_delta, true).await
+pub async fn retry_after_refresh(request: &AiRequest, sink: AiEventSink<'_>) -> HostedOutcome {
+    invoke_with_auth(request, sink, true).await
 }
 
 fn reauthentication_required() -> HostedOutcome {
@@ -362,7 +419,7 @@ async fn hosted_auth(force_refresh: bool) -> Result<AccessTokenAuth, AppError> {
 
 async fn invoke_with_auth(
     request: &AiRequest,
-    on_delta: DeltaSink<'_>,
+    sink: AiEventSink<'_>,
     force_refresh: bool,
 ) -> HostedOutcome {
     let Some(base) = base_url() else {
@@ -402,7 +459,7 @@ async fn invoke_with_auth(
         None => return unavailable("Hosted AI status could not be read."),
     }
 
-    post_invoke(&base, &access_token, &subject_sub, request, on_delta).await
+    post_invoke(&base, &access_token, &subject_sub, request, sink).await
 }
 
 /// The one hosted-AI fact outside this crate may know: whether the signed-in account's
@@ -633,7 +690,7 @@ async fn post_invoke(
     access_token: &str,
     subject_sub: &str,
     request: &AiRequest,
-    on_delta: DeltaSink<'_>,
+    sink: AiEventSink<'_>,
 ) -> HostedOutcome {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -687,7 +744,7 @@ async fn post_invoke(
         return HostedOutcome::PreOutput { code, message };
     }
 
-    read_ndjson_stream(response, request, on_delta).await
+    read_ndjson_stream(response, request, sink).await
 }
 
 /// Maps an HTTP status with a non-canonical body onto the closed code union.
@@ -706,11 +763,13 @@ fn code_for_status(status: u16) -> &'static str {
 async fn read_ndjson_stream(
     response: reqwest::Response,
     request: &AiRequest,
-    on_delta: DeltaSink<'_>,
+    sink: AiEventSink<'_>,
 ) -> HostedOutcome {
     let mut stream = response.bytes_stream();
     let mut buffer: Vec<u8> = Vec::new();
     let mut text = String::new();
+    let mut tool_uses: Vec<ToolUse> = Vec::new();
+    let mut stop = AiStopReason::Other;
     let mut committed = false;
     let mut ended = false;
 
@@ -760,12 +819,43 @@ async fn read_ndjson_stream(
                         return interrupted(false, request);
                     }
                     text.push_str(&delta);
-                    on_delta(&delta);
+                    sink(AiEvent::TextDelta(&delta));
+                }
+                Ok(WireFrame::ToolUseStart { tool_use_id, name }) => {
+                    if !committed {
+                        tracing::error!(
+                            "Hosted AI sent a tool frame before meta (operation={})",
+                            request.operation.wire_name()
+                        );
+                        return interrupted(false, request);
+                    }
+                    sink(AiEvent::ToolUseStarted {
+                        id: &tool_use_id,
+                        name: &name,
+                    });
+                }
+                Ok(WireFrame::ToolUse {
+                    tool_use_id,
+                    name,
+                    input_json,
+                }) => {
+                    if !committed {
+                        tracing::error!(
+                            "Hosted AI sent a tool frame before meta (operation={})",
+                            request.operation.wire_name()
+                        );
+                        return interrupted(false, request);
+                    }
+                    tool_uses.push(ToolUse {
+                        id: tool_use_id,
+                        name,
+                        input_json,
+                    });
                 }
                 Ok(WireFrame::End {
+                    stop_reason,
                     cache_read_input_tokens,
                     cache_write_input_tokens,
-                    ..
                 }) => {
                     if !committed {
                         tracing::error!(
@@ -781,6 +871,7 @@ async fn read_ndjson_stream(
                         cache_read_input_tokens,
                         cache_write_input_tokens
                     );
+                    stop = AiStopReason::from_wire(&stop_reason);
                     ended = true;
                 }
                 Ok(WireFrame::Error { code, message }) => {
@@ -807,7 +898,13 @@ async fn read_ndjson_stream(
         return interrupted(committed, request);
     }
 
-    HostedOutcome::Completed { text }
+    HostedOutcome::Completed {
+        reply: AiReply {
+            text,
+            tool_uses,
+            stop,
+        },
+    }
 }
 
 /// A broken stream before the commit point is still a refundable pre-output
@@ -832,7 +929,7 @@ fn interrupted(committed: bool, request: &AiRequest) -> HostedOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::backend::{AiDocumentFormat, AiOperation, AiSystemBlock, AiTurn};
+    use crate::ai::backend::{AiBlock, AiDocumentFormat, AiOperation, AiSystemBlock, AiTurn};
     use crate::error::AppError;
 
     /// `base_url()` reads a process-wide env var, so the tests that set it must not
@@ -871,6 +968,7 @@ mod tests {
             system: AiSystemBlock::plain("You are helpful."),
             turns: vec![AiTurn::user("hello")],
             attachment: None,
+            tools: Vec::new(),
         }
     }
 
@@ -883,6 +981,7 @@ mod tests {
                 format: AiDocumentFormat::Pdf,
                 bytes: vec![1, 2, 3, 4],
             }),
+            tools: Vec::new(),
         }
     }
 
@@ -1002,7 +1101,13 @@ mod tests {
     /// No model id and no token limit may ever be client-supplied (AD-8).
     #[test]
     fn the_body_never_carries_a_model_or_token_limit() {
-        let serialized = serde_json::to_string(&wire_body(&chat_request())).unwrap();
+        // The keys are what the contract closes, so they are checked as keys: a tool's description
+        // is free text and may use any word.
+        let body = body_json(&chat_request());
+        for key in body.as_object().unwrap().keys() {
+            assert!(!key.contains("model") && !key.contains("token"), "{key}");
+        }
+        let serialized = serde_json::to_string(&body).unwrap();
 
         assert!(!serialized.contains("model"));
         assert!(!serialized.contains("max_tokens"));
@@ -1036,6 +1141,7 @@ mod tests {
                     format,
                     bytes: vec![9],
                 }),
+                tools: Vec::new(),
             };
             let body = body_json(&request);
             assert_eq!(body["messages"][0]["content"][1]["type"], "image");
@@ -1066,16 +1172,14 @@ mod tests {
             system: AiSystemBlock::plain("You are helpful."),
             turns: vec![
                 AiTurn::user("first question"),
-                AiTurn {
-                    role: AiRole::Assistant,
-                    text: "first answer".to_string(),
-                },
+                AiTurn::new(AiRole::Assistant, "first answer".to_string()),
                 AiTurn::user("what is in this file?"),
             ],
             attachment: Some(AiAttachment::Document {
                 format,
                 bytes: vec![5, 6],
             }),
+            tools: Vec::new(),
         }
     }
 
@@ -1136,12 +1240,13 @@ mod tests {
     /// serialized proof (AD-11).
     #[test]
     fn a_chat_attachment_never_puts_a_file_name_on_the_wire() {
-        let serialized =
-            serde_json::to_string(&wire_body(&chat_with_attachment(AiDocumentFormat::Xlsx)))
-                .unwrap();
+        // Scoped to the messages: a tool spec has a `name` of its own, and the rule is about what
+        // the attachment carries, which is the message content and never a file name.
+        let body = body_json(&chat_with_attachment(AiDocumentFormat::Xlsx));
+        let messages = serde_json::to_string(&body["messages"]).unwrap();
 
-        assert!(!serialized.contains("name"));
-        assert!(!serialized.contains(".xlsx"));
+        assert!(!messages.contains("name"));
+        assert!(!serde_json::to_string(&body).unwrap().contains(".xlsx"));
     }
 
     #[test]
@@ -1151,12 +1256,10 @@ mod tests {
             system: AiSystemBlock::plain("s"),
             turns: vec![
                 AiTurn::user("one"),
-                AiTurn {
-                    role: AiRole::Assistant,
-                    text: "two".to_string(),
-                },
+                AiTurn::new(AiRole::Assistant, "two".to_string()),
             ],
             attachment: None,
+            tools: Vec::new(),
         };
 
         let body = body_json(&request);
@@ -1236,6 +1339,160 @@ mod tests {
             ),
             Ok(WireFrame::Error { .. })
         ));
+    }
+
+    fn chat_with_tools() -> AiRequest {
+        AiRequest {
+            tools: vec![crate::ai::backend::ToolSpec {
+                name: "query_expenses",
+                description: "Searches expenses.",
+                input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            }],
+            ..chat_request()
+        }
+    }
+
+    #[test]
+    fn a_request_without_tools_has_no_tools_key_and_stays_byte_identical() {
+        for request in [chat_request(), cached_chat(), statement_request()] {
+            assert!(body_json(&request).get("tools").is_none());
+        }
+    }
+
+    #[test]
+    fn a_chat_request_with_tools_adds_exactly_one_optional_top_level_field() {
+        let body = body_json(&chat_with_tools());
+        let mut keys: Vec<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+
+        assert_eq!(
+            keys,
+            vec![
+                "client_request_id",
+                "messages",
+                "operation",
+                "system",
+                "tools"
+            ]
+        );
+        assert_eq!(body["tools"][0]["name"], "query_expenses");
+        assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+        assert!(body["tools"][0].get("display").is_none());
+        // Tool specs name themselves; the messages, which the attachment rule is about, do not.
+        assert!(!serde_json::to_string(&body["messages"])
+            .unwrap()
+            .contains("name"));
+    }
+
+    #[test]
+    fn tool_blocks_travel_in_the_contracts_shape_with_results_before_the_attachment() {
+        let request = AiRequest {
+            turns: vec![
+                AiTurn::user("what is in this file?"),
+                AiTurn {
+                    role: AiRole::Assistant,
+                    blocks: vec![AiBlock::ToolUse {
+                        id: "t1".to_string(),
+                        name: "query_expenses".to_string(),
+                        input: serde_json::json!({ "limit": 5 }),
+                    }],
+                },
+                AiTurn {
+                    role: AiRole::User,
+                    blocks: vec![
+                        AiBlock::ToolResult {
+                            id: "t1".to_string(),
+                            text: "3 found".to_string(),
+                            is_error: true,
+                        },
+                        AiBlock::Text("No more lookups are available.".to_string()),
+                    ],
+                },
+            ],
+            attachment: Some(AiAttachment::Document {
+                format: AiDocumentFormat::Csv,
+                bytes: vec![1],
+            }),
+            ..chat_with_tools()
+        };
+
+        let body = body_json(&request);
+
+        assert_eq!(
+            body["messages"][1]["content"][0],
+            serde_json::json!({ "type": "tool_use", "tool_use_id": "t1", "name": "query_expenses", "input": { "limit": 5 } })
+        );
+        let last = body["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(
+            last[0],
+            serde_json::json!({ "type": "tool_result", "tool_use_id": "t1", "status": "error", "text": "3 found" })
+        );
+        assert_eq!(last[1]["type"], "text");
+        assert_eq!(last[2]["type"], "document");
+        assert_eq!(body["messages"][0]["content"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_tool_frames_parse_and_the_old_frame_set_still_does() {
+        assert!(matches!(
+            serde_json::from_str::<WireFrame>(
+                r#"{"type":"tool_use_start","tool_use_id":"a","name":"query_expenses"}"#
+            ),
+            Ok(WireFrame::ToolUseStart { .. })
+        ));
+        assert!(matches!(
+            serde_json::from_str::<WireFrame>(
+                r#"{"type":"tool_use","tool_use_id":"a","name":"query_expenses","input_json":"{}"}"#
+            ),
+            Ok(WireFrame::ToolUse { .. })
+        ));
+        assert_eq!(AiStopReason::from_wire("tool_use"), AiStopReason::ToolUse);
+        assert_eq!(AiStopReason::from_wire("end_turn"), AiStopReason::EndTurn);
+        assert_eq!(
+            AiStopReason::from_wire("content_filtered"),
+            AiStopReason::Other
+        );
+    }
+
+    /// The same fixtures the Lambda's contract test validates, so a field renamed on one side and
+    /// not the other fails here and there.
+    #[test]
+    fn the_shared_wire_fixtures_parse_as_desktop_frames_and_requests() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/shared/src/types/cloud-ai.fixtures.json");
+        let fixtures: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("fixtures")).expect("json");
+
+        for (name, frames) in fixtures["frames"].as_object().expect("frames") {
+            for frame in frames.as_array().expect("a frame list") {
+                serde_json::from_value::<WireFrame>(frame.clone())
+                    .unwrap_or_else(|e| panic!("{name}: {frame}: {e}"));
+            }
+        }
+
+        for (name, request) in fixtures["requests"].as_object().expect("requests") {
+            assert!(request["operation"] == "chat", "{name}");
+            for message in request["messages"].as_array().expect("messages") {
+                for block in message["content"].as_array().expect("content") {
+                    let kind = block["type"].as_str().expect("a type");
+                    assert!(
+                        ["text", "image", "document", "tool_use", "tool_result"].contains(&kind),
+                        "{name}: {kind}"
+                    );
+                    if kind == "tool_use" {
+                        assert!(block["tool_use_id"].is_string() && block["input"].is_object());
+                    }
+                    if kind == "tool_result" {
+                        assert!(["success", "error"].contains(&block["status"].as_str().unwrap()));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

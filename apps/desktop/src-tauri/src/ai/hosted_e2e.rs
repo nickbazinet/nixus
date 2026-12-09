@@ -347,6 +347,7 @@ fn chat_request() -> AiRequest {
         system: AiSystemBlock::plain("You are helpful."),
         turns: vec![AiTurn::user("How is my budget?")],
         attachment: None,
+        tools: Vec::new(),
     }
 }
 
@@ -356,16 +357,14 @@ fn chat_with_attachment() -> AiRequest {
         system: AiSystemBlock::plain("You are helpful."),
         turns: vec![
             AiTurn::user("How is my budget?"),
-            AiTurn {
-                role: crate::ai::backend::AiRole::Assistant,
-                text: "It looks fine.".to_string(),
-            },
+            AiTurn::assistant("It looks fine."),
             AiTurn::user("What is in this file?"),
         ],
         attachment: Some(crate::ai::backend::AiAttachment::Document {
             format: crate::ai::backend::AiDocumentFormat::Csv,
             bytes: b"date,amount\n2026-01-01,1000\n".to_vec(),
         }),
+        tools: Vec::new(),
     }
 }
 
@@ -378,6 +377,7 @@ fn statement_request() -> AiRequest {
             format: crate::ai::backend::AiDocumentFormat::Pdf,
             bytes: b"%PDF-1.7 fake".to_vec(),
         }),
+        tools: Vec::new(),
     }
 }
 
@@ -436,6 +436,94 @@ fn the_request_carries_the_bearer_token_and_the_closed_wire_body() {
     assert!(body["client_request_id"].is_string());
     assert!(body.get("model_id").is_none());
     assert!(body.get("max_tokens").is_none());
+}
+
+fn tool_turn_ndjson() -> String {
+    [
+        r#"{"type":"meta","operation":"chat","request_id":"r"}"#,
+        r#"{"type":"delta","text":"Let me check."}"#,
+        r#"{"type":"tool_use_start","tool_use_id":"tooluse_a","name":"query_expenses"}"#,
+        r#"{"type":"tool_use","tool_use_id":"tooluse_a","name":"query_expenses","input_json":"{\"limit\":5}"}"#,
+        r#"{"type":"tool_use_start","tool_use_id":"tooluse_b","name":"query_expenses"}"#,
+        r#"{"type":"tool_use","tool_use_id":"tooluse_b","name":"query_expenses","input_json":"{}"}"#,
+        r#"{"type":"end","stop_reason":"tool_use","input_tokens":11,"output_tokens":4,"cache_read_input_tokens":0,"cache_write_input_tokens":0}"#,
+        "",
+    ]
+    .join("\n")
+}
+
+/// A tool turn end to end through `invoke_reply`: the request carries `tools`, the stream's tool
+/// frames come back as calls in order, and the stop reason says the model wanted them run.
+#[test]
+fn a_tool_turn_round_trips_through_invoke_reply() {
+    let gateway = spawn_gateway(premium_status(), InvokeReply::Ndjson(tool_turn_ndjson()));
+    let _harness = Harness::new(&gateway);
+
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&events);
+    let sink = move |event: backend::AiEvent<'_>| {
+        seen.lock().unwrap().push(match event {
+            backend::AiEvent::TextDelta(text) => format!("text:{text}"),
+            backend::AiEvent::ToolUseStarted { id, name } => format!("start:{id}:{name}"),
+        })
+    };
+    let request = AiRequest {
+        tools: vec![backend::ToolSpec {
+            name: "query_expenses",
+            description: "Searches expenses.",
+            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+        }],
+        ..chat_request()
+    };
+
+    let reply = tauri::async_runtime::block_on(backend::invoke_reply(None, request, &sink))
+        .expect("the hosted tool turn succeeds");
+
+    assert_eq!(reply.text, "Let me check.");
+    assert_eq!(reply.stop, backend::AiStopReason::ToolUse);
+    assert_eq!(
+        reply
+            .tool_uses
+            .iter()
+            .map(|call| (call.id.as_str(), call.input_json.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("tooluse_a", "{\"limit\":5}"), ("tooluse_b", "{}")]
+    );
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            "text:Let me check.",
+            "start:tooluse_a:query_expenses",
+            "start:tooluse_b:query_expenses"
+        ]
+    );
+
+    let body: serde_json::Value =
+        serde_json::from_str(&gateway.bodies.lock().unwrap()[0]).expect("a JSON body");
+    assert_eq!(body["tools"][0]["name"], "query_expenses");
+    assert_eq!(gateway.invoke_calls.load(Ordering::SeqCst), 1);
+}
+
+/// The text-only port refuses a reply that asks for a tool instead of reading it as an empty
+/// answer, and the request it sent carried no `tools`.
+#[test]
+fn the_text_port_refuses_a_tool_reply_and_never_sends_tools() {
+    let gateway = spawn_gateway(premium_status(), InvokeReply::Ndjson(tool_turn_ndjson()));
+    let _harness = Harness::new(&gateway);
+
+    let deltas = Arc::new(Mutex::new(Vec::new()));
+    let error = run(chat_request(), &deltas).expect_err("a tool reply is refused");
+
+    assert!(matches!(
+        error,
+        AppError::AiService {
+            recoverable: false,
+            ..
+        }
+    ));
+    let body: serde_json::Value =
+        serde_json::from_str(&gateway.bodies.lock().unwrap()[0]).expect("a JSON body");
+    assert!(body.get("tools").is_none());
 }
 
 #[test]
@@ -846,6 +934,7 @@ fn a_text_only_surface_does_reach_the_openai_fallback() {
             system: AiSystemBlock::plain("s"),
             turns: vec![AiTurn::user("u")],
             attachment: None,
+            tools: Vec::new(),
         },
         &sink,
     ))
@@ -1168,6 +1257,7 @@ fn an_attachment_never_reaches_the_gateway_on_a_text_only_surface() {
             format: crate::ai::backend::AiDocumentFormat::Txt,
             bytes: b"date,amount\n".to_vec(),
         }),
+        tools: Vec::new(),
     };
 
     let deltas = Arc::new(Mutex::new(Vec::new()));
@@ -1287,6 +1377,7 @@ fn a_byo_provider_reaches_the_ai_surfaces_on_a_plan_that_grants_nothing() {
             system: AiSystemBlock::plain("Advise."),
             turns: vec![AiTurn::user("What should I save for?")],
             attachment: None,
+            tools: Vec::new(),
         },
         &sink,
     ));

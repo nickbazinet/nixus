@@ -4,7 +4,7 @@ use crate::error::AppError;
 use crate::models::{Account, CreateAccountInput, UpdateAccountInput};
 use crate::sync::capture::{self, BalanceCause};
 
-const VALID_ACCOUNT_TYPES: &[&str] = &[
+pub(crate) const VALID_ACCOUNT_TYPES: &[&str] = &[
     "chequing",
     "savings",
     "credit_card",
@@ -18,7 +18,7 @@ const VALID_ACCOUNT_TYPES: &[&str] = &[
     "crypto",
 ];
 
-const VALID_CURRENCIES: &[&str] = &["CAD", "USD"];
+pub(crate) const VALID_CURRENCIES: &[&str] = &["CAD", "USD"];
 
 /// Account types treated as liabilities (owed balances reduce net worth).
 pub const LIABILITY_ACCOUNT_TYPES: &[&str] =
@@ -81,6 +81,42 @@ pub fn balance_delta_cents(
     };
 
     sign * new_owed_cents
+}
+
+/// The checks a new account must pass, returned as its trimmed name and institution. Shared by the
+/// write and by a chat proposal, so a card for an account that would be refused is never drawn.
+pub fn validate_new_account(input: &CreateAccountInput) -> Result<(&str, &str), AppError> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(AppError::Validation {
+            message: "Account name is required".to_string(),
+            field: Some("name".to_string()),
+        });
+    }
+
+    let institution = input.institution.trim();
+    if institution.is_empty() {
+        return Err(AppError::Validation {
+            message: "Institution is required".to_string(),
+            field: Some("institution".to_string()),
+        });
+    }
+
+    if !VALID_ACCOUNT_TYPES.contains(&input.account_type.as_str()) {
+        return Err(AppError::Validation {
+            message: format!("Invalid account type: {}", input.account_type),
+            field: Some("account_type".to_string()),
+        });
+    }
+
+    if !VALID_CURRENCIES.contains(&input.currency.as_str()) {
+        return Err(AppError::Validation {
+            message: format!("Invalid currency: {}", input.currency),
+            field: Some("currency".to_string()),
+        });
+    }
+
+    Ok((name, institution))
 }
 
 /// CAPTURE-SANCTIONED (AD-3): every caller reaches this through `ActiveDataset::write`, the AI chat
@@ -178,35 +214,7 @@ pub fn get_cad_tfsa_balance_cents(conn: &Connection) -> Result<i64, AppError> {
 /// AD-5's absolute set: a brand-new account publishes the balance it was created with, so a replica
 /// has a base to add later deltas to instead of guessing the schema default.
 pub fn insert_account(conn: &Connection, input: &CreateAccountInput) -> Result<Account, AppError> {
-    let name = input.name.trim();
-    if name.is_empty() {
-        return Err(AppError::Validation {
-            message: "Account name is required".to_string(),
-            field: Some("name".to_string()),
-        });
-    }
-
-    let institution = input.institution.trim();
-    if institution.is_empty() {
-        return Err(AppError::Validation {
-            message: "Institution is required".to_string(),
-            field: Some("institution".to_string()),
-        });
-    }
-
-    if !VALID_ACCOUNT_TYPES.contains(&input.account_type.as_str()) {
-        return Err(AppError::Validation {
-            message: format!("Invalid account type: {}", input.account_type),
-            field: Some("account_type".to_string()),
-        });
-    }
-
-    if !VALID_CURRENCIES.contains(&input.currency.as_str()) {
-        return Err(AppError::Validation {
-            message: format!("Invalid currency: {}", input.currency),
-            field: Some("currency".to_string()),
-        });
-    }
+    let (name, institution) = validate_new_account(input)?;
 
     conn.execute(
         "INSERT INTO accounts (name, institution, account_type, currency) VALUES (?1, ?2, ?3, ?4)",

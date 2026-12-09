@@ -9,9 +9,11 @@ use async_openai::{
 };
 use aws_sdk_bedrockruntime::primitives::Blob;
 use aws_sdk_bedrockruntime::types::{
-    CachePointBlock, CachePointType, CacheTtl, ContentBlock, ConversationRole, DocumentBlock,
-    DocumentFormat, DocumentSource, ImageBlock, ImageFormat, ImageSource, Message,
-    SystemContentBlock,
+    CachePointBlock, CachePointType, CacheTtl, ContentBlock, ContentBlockDelta, ContentBlockStart,
+    ConversationRole, ConverseStreamOutput, DocumentBlock, DocumentFormat, DocumentSource,
+    ImageBlock, ImageFormat, ImageSource, Message, StopReason, SystemContentBlock, Tool,
+    ToolConfiguration, ToolInputSchema, ToolResultBlock, ToolResultContentBlock, ToolResultStatus,
+    ToolSpecification, ToolUseBlock,
 };
 use aws_sdk_bedrockruntime::Client as BedrockClient;
 use tracing::info;
@@ -84,19 +86,79 @@ pub enum AiRole {
     Assistant,
 }
 
+/// One block of a turn. A model reply is text plus, now, the tool calls it asked for; the answer to
+/// those calls travels back as `ToolResult` blocks in the next user turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AiBlock {
+    Text(String),
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        id: String,
+        text: String,
+        is_error: bool,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct AiTurn {
     pub role: AiRole,
-    pub text: String,
+    pub blocks: Vec<AiBlock>,
 }
 
 impl AiTurn {
-    pub fn user(text: impl Into<String>) -> Self {
+    pub fn new(role: AiRole, text: impl Into<String>) -> Self {
         AiTurn {
-            role: AiRole::User,
-            text: text.into(),
+            role,
+            blocks: vec![AiBlock::Text(text.into())],
         }
     }
+
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::new(AiRole::User, text)
+    }
+
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self::new(AiRole::Assistant, text)
+    }
+
+    /// Every text block, joined. What a provider with no tool blocks reads, and what the text-only
+    /// surfaces mean by "the turn's text".
+    pub fn text(&self) -> String {
+        self.blocks
+            .iter()
+            .filter_map(|block| match block {
+                AiBlock::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn has_text(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, AiBlock::Text(_)))
+    }
+
+    /// Appends to the last text block (or starts one), so a merge of same-role turns stays one block.
+    pub fn append_text(&mut self, extra: &str) {
+        match self.blocks.last_mut() {
+            Some(AiBlock::Text(text)) => text.push_str(extra),
+            _ => self.blocks.push(AiBlock::Text(extra.to_string())),
+        }
+    }
+}
+
+/// One tool the model may call: name, the description it reads, and a JSON Schema for the input.
+/// Chat sends the specs in its agent's allowlists and no other surface sends any.
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: serde_json::Value,
 }
 
 /// An attachment, already read into memory. Deliberately carries no file
@@ -187,10 +249,72 @@ pub struct AiRequest {
     pub system: Vec<AiSystemBlock>,
     pub turns: Vec<AiTurn>,
     pub attachment: Option<AiAttachment>,
+    /// Empty for every operation but chat. A request that carries tool blocks in its turns must
+    /// carry the specs too: Bedrock refuses a history with tool blocks and no tool config.
+    pub tools: Vec<ToolSpec>,
 }
 
 /// Receives incremental output. A no-op for the three non-streaming surfaces.
 pub type DeltaSink<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+/// What a streaming reply reports while it is still arriving.
+#[derive(Debug, Clone, Copy)]
+pub enum AiEvent<'a> {
+    TextDelta(&'a str),
+    /// The model started writing a tool call. Its input is not known yet.
+    ToolUseStarted {
+        id: &'a str,
+        name: &'a str,
+    },
+}
+
+pub type AiEventSink<'a> = &'a (dyn Fn(AiEvent<'_>) + Send + Sync);
+
+/// A tool call as the model wrote it. `input_json` is the raw text: the caller parses and validates
+/// it like every other model output, and answers an unparseable one with an error result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolUse {
+    pub id: String,
+    pub name: String,
+    pub input_json: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiStopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    Other,
+}
+
+impl AiStopReason {
+    pub fn from_wire(reason: &str) -> Self {
+        match reason {
+            "end_turn" => AiStopReason::EndTurn,
+            "tool_use" => AiStopReason::ToolUse,
+            "max_tokens" => AiStopReason::MaxTokens,
+            _ => AiStopReason::Other,
+        }
+    }
+}
+
+/// One finished model call: the text it wrote, the tools it asked for, and why it stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiReply {
+    pub text: String,
+    pub tool_uses: Vec<ToolUse>,
+    pub stop: AiStopReason,
+}
+
+impl AiReply {
+    pub fn text_only(text: String) -> Self {
+        AiReply {
+            text,
+            tool_uses: Vec::new(),
+            stop: AiStopReason::EndTurn,
+        }
+    }
+}
 
 pub fn ignore_deltas() -> impl Fn(&str) + Send + Sync {
     |_: &str| {}
@@ -306,33 +430,80 @@ fn check_attachment(request: &AiRequest) -> Result<(), AppError> {
     })
 }
 
-/// The single entry point every AI surface calls.
+/// Tools belong to chat alone. Refused here so a surface that never parses a tool call cannot
+/// advertise one, which the hosted server would also refuse as `validation` after a round-trip.
+fn check_tools(request: &AiRequest) -> Result<(), AppError> {
+    if request.tools.is_empty() || request.operation == AiOperation::Chat {
+        return Ok(());
+    }
+
+    Err(AppError::AiService {
+        message: format!(
+            "Tools are not accepted for {}.",
+            request.operation.wire_name()
+        ),
+        recoverable: false,
+    })
+}
+
+/// The single entry point for chat, which can answer with tool calls as well as text.
 ///
-/// Hosted Bedrock takes precedence whenever a signed-in premium user has quota —
-/// even over an explicitly configured OpenAI provider — and each invocation is
-/// evaluated independently, so two calls in one visible chat turn may resolve to
-/// different providers if quota state changed between them (accepted v1 behavior).
+/// Hosted Bedrock takes precedence whenever a signed-in premium user has quota — even over an
+/// explicitly configured OpenAI provider — and each invocation is evaluated independently, so the
+/// model calls of one visible chat answer may resolve to different providers if quota state changed
+/// between them (accepted v1 behavior). That is why the caller loops over this function instead of
+/// holding a provider: every step is its own routing decision (AD-9).
+pub async fn invoke_reply(
+    byo: Option<&AiProvider>,
+    request: AiRequest,
+    sink: AiEventSink<'_>,
+) -> Result<AiReply, AppError> {
+    check_attachment(&request)?;
+    check_tools(&request)?;
+    let outcome = hosted_bedrock::try_invoke(&request, sink).await;
+    settle(byo, &request, sink, outcome, true).await
+}
+
+/// The entry point for the four text-only surfaces. A reply that asks for a tool is refused, so
+/// none of them can receive a tool call by accident and silently treat it as an empty answer.
 pub async fn invoke(
     byo: Option<&AiProvider>,
     request: AiRequest,
     on_delta: DeltaSink<'_>,
 ) -> Result<String, AppError> {
-    check_attachment(&request)?;
-    let outcome = hosted_bedrock::try_invoke(&request, on_delta).await;
-    settle(byo, &request, on_delta, outcome, true).await
+    let sink = |event: AiEvent<'_>| {
+        if let AiEvent::TextDelta(text) = event {
+            on_delta(text);
+        }
+    };
+    let reply = invoke_reply(byo, request, &sink).await?;
+
+    text_only(reply)
+}
+
+/// A reply for a surface that offered no tools: its text, or a refusal if the model called one
+/// anyway, so the call is never silently read as an empty answer.
+fn text_only(reply: AiReply) -> Result<String, AppError> {
+    if !reply.tool_uses.is_empty() {
+        return Err(AppError::AiService {
+            message: "The AI provider asked for a tool this feature does not offer.".to_string(),
+            recoverable: false,
+        });
+    }
+    Ok(reply.text)
 }
 
 async fn settle(
     byo: Option<&AiProvider>,
     request: &AiRequest,
-    on_delta: DeltaSink<'_>,
+    sink: AiEventSink<'_>,
     outcome: HostedOutcome,
     refresh_allowed: bool,
-) -> Result<String, AppError> {
+) -> Result<AiReply, AppError> {
     match outcome {
-        HostedOutcome::Completed { text } => {
+        HostedOutcome::Completed { reply } => {
             log_selection(request.operation, "hosted");
-            Ok(text)
+            Ok(reply)
         }
 
         // Post-`messageStart`. Charged, reported in band, never retried and never
@@ -341,22 +512,22 @@ async fn settle(
 
         // Hosted was never attempted, so there is no hosted error to report if BYO
         // is also unavailable: `NotConfigured` is the honest answer.
-        HostedOutcome::Skipped => invoke_byo_or_fail(byo, request, on_delta).await,
+        HostedOutcome::Skipped => invoke_byo_or_fail(byo, request, sink).await,
 
         HostedOutcome::PreOutput { code, message } => {
             match route_pre_output(&code, refresh_allowed) {
                 PreOutputRoute::Fail => Err(hosted_error(&code, &message)),
 
                 PreOutputRoute::Refresh => {
-                    let retried = hosted_bedrock::retry_after_refresh(request, on_delta).await;
+                    let retried = hosted_bedrock::retry_after_refresh(request, sink).await;
                     // Boxed because this is a recursive async call; the recursion is
                     // depth-1 by construction since `refresh_allowed` is now false.
-                    Box::pin(settle(byo, request, on_delta, retried, false)).await
+                    Box::pin(settle(byo, request, sink, retried, false)).await
                 }
 
                 PreOutputRoute::Byo => {
-                    match invoke_byo_or_fail(byo, request, on_delta).await {
-                        Ok(text) => Ok(text),
+                    match invoke_byo_or_fail(byo, request, sink).await {
+                        Ok(reply) => Ok(reply),
                         // Surface the hosted reason rather than "not configured":
                         // the hosted failure is why the user is here, and for a
                         // Bedrock-only surface with no BYO Bedrock it is the whole
@@ -373,8 +544,8 @@ async fn settle(
 async fn invoke_byo_or_fail(
     byo: Option<&AiProvider>,
     request: &AiRequest,
-    on_delta: DeltaSink<'_>,
-) -> Result<String, AppError> {
+    sink: AiEventSink<'_>,
+) -> Result<AiReply, AppError> {
     let provider = byo.ok_or(AppError::NotConfigured)?;
     if !byo_supports(request.operation, provider) {
         return Err(AppError::NotConfigured);
@@ -386,17 +557,19 @@ async fn invoke_byo_or_fail(
             AiProvider::OpenAI(_) => "byo_openai",
         },
     );
-    invoke_byo(provider, request, on_delta).await
+    invoke_byo(provider, request, sink).await
 }
 
 async fn invoke_byo(
     provider: &AiProvider,
     request: &AiRequest,
-    on_delta: DeltaSink<'_>,
-) -> Result<String, AppError> {
+    sink: AiEventSink<'_>,
+) -> Result<AiReply, AppError> {
     match provider {
-        AiProvider::Bedrock(client) => invoke_byo_bedrock(client, request, on_delta).await,
-        AiProvider::OpenAI(client) => invoke_byo_openai(client, request).await,
+        AiProvider::Bedrock(client) => invoke_byo_bedrock(client, request, sink).await,
+        AiProvider::OpenAI(client) => invoke_byo_openai(client, request)
+            .await
+            .map(AiReply::text_only),
     }
 }
 
@@ -439,15 +612,17 @@ fn attachment_block(
     }
 }
 
-/// Which turn carries the attachment: the newest user turn, never turn zero.
+/// Which turn carries the attachment: the newest user turn that has a text block, never turn zero.
 ///
-/// Statement import sends exactly one user turn, so this is unchanged there. Chat sends
-/// the whole conversation, and an attachment pinned to turn zero would attach itself to
-/// the oldest question in the thread instead of the one the user just asked.
+/// Statement import sends exactly one user turn, so this is unchanged there. Chat sends the whole
+/// conversation, and an attachment pinned to turn zero would attach itself to the oldest question in
+/// the thread instead of the one the user just asked. A user turn that holds only tool results is
+/// skipped: the file belongs to the question, and the hosted server applies the same rule (a
+/// document block needs a text block beside it, and the carrier must be that question).
 pub fn attachment_turn_index(turns: &[AiTurn]) -> Option<usize> {
     turns
         .iter()
-        .rposition(|turn| matches!(turn.role, AiRole::User))
+        .rposition(|turn| matches!(turn.role, AiRole::User) && turn.has_text())
 }
 
 /// The lifetime of the Nth cached system block, matching the hosted service's rule: a longer
@@ -495,6 +670,63 @@ fn byo_system_blocks(request: &AiRequest) -> Result<Vec<SystemContentBlock>, App
     Ok(out)
 }
 
+fn build_failure(what: &str, error: impl std::fmt::Display) -> AppError {
+    AppError::AiService {
+        message: format!("Failed to build {what}: {error}"),
+        recoverable: false,
+    }
+}
+
+/// A JSON value as the SDK's document type, which is what a tool call's input is on the wire.
+fn to_document(value: &serde_json::Value) -> aws_smithy_types::Document {
+    use aws_smithy_types::{Document, Number};
+
+    match value {
+        serde_json::Value::Null => Document::Null,
+        serde_json::Value::Bool(flag) => Document::Bool(*flag),
+        serde_json::Value::Number(number) => Document::Number(if let Some(n) = number.as_u64() {
+            Number::PosInt(n)
+        } else if let Some(n) = number.as_i64() {
+            Number::NegInt(n)
+        } else {
+            Number::Float(number.as_f64().unwrap_or_default())
+        }),
+        serde_json::Value::String(text) => Document::String(text.clone()),
+        serde_json::Value::Array(items) => Document::Array(items.iter().map(to_document).collect()),
+        serde_json::Value::Object(map) => Document::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), to_document(item)))
+                .collect(),
+        ),
+    }
+}
+
+fn byo_content_block(block: &AiBlock) -> Result<ContentBlock, AppError> {
+    Ok(match block {
+        AiBlock::Text(text) => ContentBlock::Text(text.clone()),
+        AiBlock::ToolUse { id, name, input } => ContentBlock::ToolUse(
+            ToolUseBlock::builder()
+                .tool_use_id(id)
+                .name(name)
+                .input(to_document(input))
+                .build()
+                .map_err(|e| build_failure("tool use block", e))?,
+        ),
+        AiBlock::ToolResult { id, text, is_error } => ContentBlock::ToolResult(
+            ToolResultBlock::builder()
+                .tool_use_id(id)
+                .content(ToolResultContentBlock::Text(text.clone()))
+                .status(if *is_error {
+                    ToolResultStatus::Error
+                } else {
+                    ToolResultStatus::Success
+                })
+                .build()
+                .map_err(|e| build_failure("tool result block", e))?,
+        ),
+    })
+}
+
 fn byo_bedrock_messages(request: &AiRequest) -> Result<Vec<Message>, AppError> {
     let mut messages: Vec<Message> = Vec::with_capacity(request.turns.len());
     let carrier = attachment_turn_index(&request.turns);
@@ -505,13 +737,23 @@ fn byo_bedrock_messages(request: &AiRequest) -> Result<Vec<Message>, AppError> {
             AiRole::Assistant => ConversationRole::Assistant,
         });
 
-        if Some(index) == carrier {
-            if let Some(attachment) = &request.attachment {
-                builder = builder.content(attachment_block(request.operation, attachment)?);
-            }
-        }
+        // Tool results come first in a user message (Bedrock refuses them after other content), so
+        // the file goes after them and before the question's own text.
+        let attachment_at = (Some(index) == carrier && request.attachment.is_some()).then(|| {
+            turn.blocks
+                .iter()
+                .position(|block| matches!(block, AiBlock::Text(_)))
+                .unwrap_or(turn.blocks.len())
+        });
 
-        builder = builder.content(ContentBlock::Text(turn.text.clone()));
+        for (position, block) in turn.blocks.iter().enumerate() {
+            if attachment_at == Some(position) {
+                if let Some(attachment) = &request.attachment {
+                    builder = builder.content(attachment_block(request.operation, attachment)?);
+                }
+            }
+            builder = builder.content(byo_content_block(block)?);
+        }
 
         // Everything up to the newest message is what the next call of this turn starts with.
         if caches_prompt(request) && index + 1 == request.turns.len() {
@@ -520,24 +762,51 @@ fn byo_bedrock_messages(request: &AiRequest) -> Result<Vec<Message>, AppError> {
             )?));
         }
 
-        messages.push(builder.build().map_err(|e| AppError::AiService {
-            message: format!("Failed to build message: {}", e),
-            recoverable: false,
-        })?);
+        messages.push(builder.build().map_err(|e| build_failure("message", e))?);
     }
 
     Ok(messages)
 }
 
+/// The tool configuration, or `None` when there are no tools. With a cached prompt a one-hour
+/// checkpoint follows the last tool, so the order on the wire is tools 1h, system 1h, system 5m,
+/// last message 5m: four checkpoints, with the longer lifetimes first, as Bedrock requires.
+fn byo_tool_config(request: &AiRequest) -> Result<Option<ToolConfiguration>, AppError> {
+    if request.tools.is_empty() {
+        return Ok(None);
+    }
+
+    let mut config = ToolConfiguration::builder();
+    for spec in &request.tools {
+        config = config.tools(Tool::ToolSpec(
+            ToolSpecification::builder()
+                .name(spec.name)
+                .description(spec.description)
+                .input_schema(ToolInputSchema::Json(to_document(&spec.input_schema)))
+                .build()
+                .map_err(|e| build_failure("tool spec", e))?,
+        ));
+    }
+    if caches_prompt(request) {
+        config = config.tools(Tool::CachePoint(cache_point(CacheTtl::OneHour)?));
+    }
+
+    Ok(Some(
+        config
+            .build()
+            .map_err(|e| build_failure("tool config", e))?,
+    ))
+}
+
 async fn invoke_byo_bedrock(
     client: &BedrockClient,
     request: &AiRequest,
-    on_delta: DeltaSink<'_>,
-) -> Result<String, AppError> {
+    sink: AiEventSink<'_>,
+) -> Result<AiReply, AppError> {
     let messages = byo_bedrock_messages(request)?;
 
     if request.operation.streams_incrementally() {
-        return byo_bedrock_stream(client, request, messages, on_delta).await;
+        return byo_bedrock_stream(client, request, messages, sink).await;
     }
 
     let mut call = client.converse().model_id(BEDROCK_MODEL_ID);
@@ -567,25 +836,120 @@ async fn invoke_byo_bedrock(
         .and_then(|o| o.as_message().ok())
         .and_then(|m| m.content().first())
         .and_then(|c| c.as_text().ok())
-        .map(|s| s.to_string())
+        .map(|s| AiReply::text_only(s.to_string()))
         .ok_or_else(|| AppError::AiService {
             message: "No text response from the AI provider.".to_string(),
             recoverable: true,
         })
 }
 
+fn stop_reason_of(reason: &StopReason) -> AiStopReason {
+    match reason {
+        StopReason::EndTurn => AiStopReason::EndTurn,
+        StopReason::ToolUse => AiStopReason::ToolUse,
+        StopReason::MaxTokens => AiStopReason::MaxTokens,
+        _ => AiStopReason::Other,
+    }
+}
+
+/// A tool block as it streams in: the id and name arrive first, then the input in pieces.
+struct StreamingToolUse {
+    id: String,
+    name: String,
+    input_json: String,
+}
+
+/// What a BYO Bedrock stream adds up to. Split from the network loop so the handling of tool
+/// blocks (start, input pieces split across events, stop) is testable without a connection.
+#[derive(Default)]
+struct StreamAssembly {
+    text: String,
+    open: std::collections::HashMap<i32, StreamingToolUse>,
+    tool_uses: Vec<ToolUse>,
+    stop: Option<AiStopReason>,
+}
+
+impl StreamAssembly {
+    fn accept(&mut self, event: &ConverseStreamOutput, sink: AiEventSink<'_>) {
+        match event {
+            ConverseStreamOutput::ContentBlockStart(start) => {
+                if let Some(ContentBlockStart::ToolUse(tool)) = start.start() {
+                    sink(AiEvent::ToolUseStarted {
+                        id: tool.tool_use_id(),
+                        name: tool.name(),
+                    });
+                    self.open.insert(
+                        start.content_block_index(),
+                        StreamingToolUse {
+                            id: tool.tool_use_id().to_string(),
+                            name: tool.name().to_string(),
+                            input_json: String::new(),
+                        },
+                    );
+                }
+            }
+            ConverseStreamOutput::ContentBlockDelta(delta) => match delta.delta() {
+                Some(ContentBlockDelta::Text(text)) => {
+                    self.text.push_str(text);
+                    sink(AiEvent::TextDelta(text));
+                }
+                Some(ContentBlockDelta::ToolUse(piece)) => {
+                    if let Some(open) = self.open.get_mut(&delta.content_block_index()) {
+                        open.input_json.push_str(piece.input());
+                    }
+                }
+                _ => {}
+            },
+            ConverseStreamOutput::ContentBlockStop(stop) => {
+                if let Some(done) = self.open.remove(&stop.content_block_index()) {
+                    self.tool_uses.push(ToolUse {
+                        id: done.id,
+                        name: done.name,
+                        // A tool with no parameters can stream no input at all.
+                        input_json: if done.input_json.trim().is_empty() {
+                            "{}".to_string()
+                        } else {
+                            done.input_json
+                        },
+                    });
+                }
+            }
+            ConverseStreamOutput::MessageStop(stop) => {
+                self.stop = Some(stop_reason_of(stop.stop_reason()));
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self) -> AiReply {
+        let stop = self.stop.unwrap_or(if self.tool_uses.is_empty() {
+            AiStopReason::EndTurn
+        } else {
+            AiStopReason::ToolUse
+        });
+        AiReply {
+            text: self.text,
+            tool_uses: self.tool_uses,
+            stop,
+        }
+    }
+}
+
 async fn byo_bedrock_stream(
     client: &BedrockClient,
     request: &AiRequest,
     messages: Vec<Message>,
-    on_delta: DeltaSink<'_>,
-) -> Result<String, AppError> {
+    sink: AiEventSink<'_>,
+) -> Result<AiReply, AppError> {
     let mut call = client.converse_stream().model_id(BEDROCK_MODEL_ID);
     for block in byo_system_blocks(request)? {
         call = call.system(block);
     }
     for message in messages {
         call = call.messages(message);
+    }
+    if let Some(config) = byo_tool_config(request)? {
+        call = call.tool_config(config);
     }
 
     let mut response = call.send().await.map_err(|e| {
@@ -600,18 +964,10 @@ async fn byo_bedrock_stream(
         }
     })?;
 
-    let mut full = String::new();
+    let mut assembly = StreamAssembly::default();
     loop {
         match response.stream.recv().await {
-            Ok(Some(aws_sdk_bedrockruntime::types::ConverseStreamOutput::ContentBlockDelta(
-                delta,
-            ))) => {
-                if let Some(text) = delta.delta().and_then(|d| d.as_text().ok()) {
-                    full.push_str(text);
-                    on_delta(text);
-                }
-            }
-            Ok(Some(aws_sdk_bedrockruntime::types::ConverseStreamOutput::Metadata(metadata))) => {
+            Ok(Some(ConverseStreamOutput::Metadata(metadata))) => {
                 if let Some(usage) = metadata.usage() {
                     // Counts only, never content (AD-11): how a BYO user sees the cache working.
                     info!(
@@ -624,7 +980,7 @@ async fn byo_bedrock_stream(
                     );
                 }
             }
-            Ok(Some(_)) => {}
+            Ok(Some(event)) => assembly.accept(&event, sink),
             Ok(None) => break,
             Err(_) => {
                 tracing::error!("BYO Bedrock stream interrupted");
@@ -636,7 +992,7 @@ async fn byo_bedrock_stream(
         }
     }
 
-    Ok(full)
+    Ok(assembly.finish())
 }
 
 async fn invoke_byo_openai(
@@ -662,7 +1018,7 @@ async fn invoke_byo_openai(
         messages.push(match turn.role {
             AiRole::User => ChatCompletionRequestMessage::User(
                 ChatCompletionRequestUserMessageArgs::default()
-                    .content(turn.text.as_str())
+                    .content(turn.text())
                     .build()
                     .map_err(|e| {
                         build_error(format!("Failed to build OpenAI user message: {}", e))
@@ -670,7 +1026,7 @@ async fn invoke_byo_openai(
             ),
             AiRole::Assistant => ChatCompletionRequestMessage::Assistant(
                 ChatCompletionRequestAssistantMessageArgs::default()
-                    .content(turn.text.as_str())
+                    .content(turn.text())
                     .build()
                     .map_err(|e| {
                         build_error(format!("Failed to build OpenAI assistant message: {}", e))
@@ -977,6 +1333,7 @@ mod tests {
                 format: AiDocumentFormat::Pdf,
                 bytes: vec![1, 2, 3],
             }),
+            tools: Vec::new(),
         };
 
         let messages = byo_bedrock_messages(&request).expect("messages build");
@@ -997,6 +1354,7 @@ mod tests {
                 format,
                 bytes: vec![7, 8, 9],
             }),
+            tools: Vec::new(),
         }
     }
 
@@ -1008,10 +1366,7 @@ mod tests {
         let request = document_request(
             vec![
                 AiTurn::user("first"),
-                AiTurn {
-                    role: AiRole::Assistant,
-                    text: "answer".to_string(),
-                },
+                AiTurn::new(AiRole::Assistant, "answer".to_string()),
                 AiTurn::user("what is in this file?"),
             ],
             AiDocumentFormat::Csv,
@@ -1041,10 +1396,7 @@ mod tests {
         let request = document_request(
             vec![
                 AiTurn::user("look at this"),
-                AiTurn {
-                    role: AiRole::Assistant,
-                    text: "prefill".to_string(),
-                },
+                AiTurn::new(AiRole::Assistant, "prefill".to_string()),
             ],
             AiDocumentFormat::Txt,
         );
@@ -1055,43 +1407,75 @@ mod tests {
         assert_eq!(messages[1].content().len(), 1);
     }
 
-    /// The post-tool chat invocation, which is the history `commands/chat.rs` rebuilds for its
-    /// second `stream_chat_response` call: the original question, the assistant's tool-call
-    /// turn, then the tool result stored as a fresh user turn.
-    ///
-    /// Approved matrix row "Tool round-trip: the attachment remains available on the post-tool
-    /// invocation". Because each invocation is routed independently, the attachment is
-    /// re-supplied — and the newest-user rule must then land it on the tool-result turn, not
-    /// back on the original question. Getting this wrong is silent: the model still answers,
-    /// just without ever seeing the file on the call that produces the visible reply.
+    fn tool_exchange(nudge: bool) -> Vec<AiTurn> {
+        let mut results = AiTurn {
+            role: AiRole::User,
+            blocks: vec![AiBlock::ToolResult {
+                id: "t1".to_string(),
+                text: "3 expense(s) found".to_string(),
+                is_error: false,
+            }],
+        };
+        if nudge {
+            results
+                .blocks
+                .push(AiBlock::Text("No more lookups are available.".to_string()));
+        }
+        vec![
+            AiTurn::user("what is in this file?"),
+            AiTurn {
+                role: AiRole::Assistant,
+                blocks: vec![AiBlock::ToolUse {
+                    id: "t1".to_string(),
+                    name: "query_expenses".to_string(),
+                    input: serde_json::json!({}),
+                }],
+            },
+            results,
+        ]
+    }
+
+    /// The step after a lookup. Every step is routed on its own, so the attachment is supplied
+    /// again, and it belongs to the question: the newest user turn that has TEXT, which a turn
+    /// holding only tool results is not. This reverses the rule when chat's tool round-trip was
+    /// text, and it is the rule the hosted server enforces.
     #[test]
-    fn the_post_tool_invocation_carries_the_attachment_on_the_tool_result_turn() {
-        let request = document_request(
-            vec![
-                AiTurn::user("what is in this file?"),
-                AiTurn {
-                    role: AiRole::Assistant,
-                    text: "```tool_call\n{\"tool\":\"query_expenses\"}\n```".to_string(),
-                },
-                AiTurn::user("Tool result for query_expenses: 3 expense(s) found"),
-            ],
-            AiDocumentFormat::Csv,
-        );
+    fn a_tool_result_turn_never_steals_the_attachment_from_the_question() {
+        let request = document_request(tool_exchange(false), AiDocumentFormat::Csv);
 
         let messages = byo_bedrock_messages(&request).expect("messages build");
 
         assert_eq!(messages.len(), 3);
-        assert_eq!(*messages[2].role(), ConversationRole::User);
-
-        // Exactly on the newest turn: text plus the media block.
-        assert_eq!(messages[2].content().len(), 2);
-        assert!(messages[2].content()[0].as_document().is_ok());
-
-        // And absent from every earlier turn, so the file is not sent twice.
-        assert_eq!(messages[0].content().len(), 1);
-        assert!(messages[0].content()[0].as_text().is_ok());
+        assert_eq!(
+            messages[0].content().len(),
+            2,
+            "the file rides the question"
+        );
+        assert!(messages[0].content()[0].as_document().is_ok());
+        assert!(messages[0].content()[1].as_text().is_ok());
         assert_eq!(messages[1].content().len(), 1);
-        assert!(messages[1].content()[0].as_text().is_ok());
+        assert_eq!(
+            messages[2].content().len(),
+            1,
+            "the result turn is results only"
+        );
+        assert!(messages[2].content()[0].as_tool_result().is_ok());
+    }
+
+    /// The last permitted call adds a text block to the tool-result turn, which makes it the newest
+    /// user turn with text, so the file follows it there, after the tool results and before the text.
+    #[test]
+    fn on_the_last_call_the_attachment_follows_the_nudge_after_the_tool_results() {
+        let request = document_request(tool_exchange(true), AiDocumentFormat::Csv);
+
+        let messages = byo_bedrock_messages(&request).expect("messages build");
+
+        assert_eq!(messages[0].content().len(), 1);
+        let last = messages[2].content();
+        assert_eq!(last.len(), 3);
+        assert!(last[0].as_tool_result().is_ok());
+        assert!(last[1].as_document().is_ok());
+        assert!(last[2].as_text().is_ok());
     }
 
     /// Statement import sends exactly one user turn, so the newest-user rule must resolve
@@ -1104,10 +1488,7 @@ mod tests {
     #[test]
     fn a_history_with_no_user_turn_has_no_carrier() {
         assert_eq!(
-            attachment_turn_index(&[AiTurn {
-                role: AiRole::Assistant,
-                text: "orphan".to_string(),
-            }]),
+            attachment_turn_index(&[AiTurn::new(AiRole::Assistant, "orphan".to_string())]),
             None
         );
         assert_eq!(attachment_turn_index(&[]), None);
@@ -1272,6 +1653,7 @@ mod tests {
             system: AiSystemBlock::plain("s"),
             turns: vec![AiTurn::user("advise")],
             attachment: Some(document(AiDocumentFormat::Xlsx)),
+            tools: Vec::new(),
         })
         .expect_err("project advice takes no attachment");
 
@@ -1317,6 +1699,7 @@ mod tests {
                     system: AiSystemBlock::plain("s"),
                     turns: vec![AiTurn::user("t")],
                     attachment: Some(attachment),
+                    tools: Vec::new(),
                 })
                 .is_ok(),
                 "{operation:?}"
@@ -1339,6 +1722,7 @@ mod tests {
                 system: AiSystemBlock::plain("s"),
                 turns: vec![AiTurn::user("t")],
                 attachment: None,
+                tools: Vec::new(),
             })
             .is_ok());
         }
@@ -1353,14 +1737,12 @@ mod tests {
                     if index % 2 == 0 {
                         AiTurn::user("question")
                     } else {
-                        AiTurn {
-                            role: AiRole::Assistant,
-                            text: "answer".to_string(),
-                        }
+                        AiTurn::new(AiRole::Assistant, "answer".to_string())
                     }
                 })
                 .collect(),
             attachment: None,
+            tools: Vec::new(),
         }
     }
 
@@ -1502,13 +1884,11 @@ mod tests {
             system: AiSystemBlock::plain("s"),
             turns: vec![
                 AiTurn::user("hi"),
-                AiTurn {
-                    role: AiRole::Assistant,
-                    text: "hello".to_string(),
-                },
+                AiTurn::new(AiRole::Assistant, "hello".to_string()),
                 AiTurn::user("more"),
             ],
             attachment: None,
+            tools: Vec::new(),
         };
 
         let messages = byo_bedrock_messages(&request).expect("messages build");
@@ -1530,6 +1910,296 @@ mod tests {
         let debug = format!("{:?}", attachment);
         assert!(!debug.contains('/'));
         assert!(!debug.contains(".png"));
+    }
+
+    /* Native tool use on the BYO Bedrock path. */
+
+    fn tool_spec() -> ToolSpec {
+        ToolSpec {
+            name: "query_expenses",
+            description: "Searches expenses.",
+            input_schema: serde_json::json!({ "type": "object", "properties": { "limit": { "type": "integer" } } }),
+        }
+    }
+
+    fn chat_with_tools(system: Vec<AiSystemBlock>, turns: Vec<AiTurn>) -> AiRequest {
+        AiRequest {
+            operation: AiOperation::Chat,
+            system,
+            turns,
+            attachment: None,
+            tools: vec![tool_spec()],
+        }
+    }
+
+    #[test]
+    fn tool_blocks_become_bedrock_tool_use_and_tool_result_blocks() {
+        let request = chat_with_tools(AiSystemBlock::plain("s"), tool_exchange(false));
+
+        let messages = byo_bedrock_messages(&request).expect("builds");
+
+        let ContentBlock::ToolUse(tool_use) = &messages[1].content()[0] else {
+            panic!("a tool use block");
+        };
+        assert_eq!(tool_use.tool_use_id(), "t1");
+        assert_eq!(tool_use.name(), "query_expenses");
+        let ContentBlock::ToolResult(result) = &messages[2].content()[0] else {
+            panic!("a tool result block");
+        };
+        assert_eq!(result.tool_use_id(), "t1");
+        assert_eq!(result.status(), Some(&ToolResultStatus::Success));
+        assert_eq!(result.content().len(), 1);
+    }
+
+    #[test]
+    fn an_error_result_is_sent_with_the_error_status() {
+        let turn = AiTurn {
+            role: AiRole::User,
+            blocks: vec![AiBlock::ToolResult {
+                id: "t".to_string(),
+                text: "no such category".to_string(),
+                is_error: true,
+            }],
+        };
+
+        let block = byo_content_block(&turn.blocks[0]).expect("builds");
+
+        assert_eq!(
+            block.as_tool_result().unwrap().status(),
+            Some(&ToolResultStatus::Error)
+        );
+    }
+
+    #[test]
+    fn a_tool_input_keeps_its_numbers_strings_and_nesting_as_a_document() {
+        use aws_smithy_types::{Document, Number};
+        let input = serde_json::json!({ "limit": 5, "negative": -2, "name": "x", "nested": { "a": [true, null] } });
+
+        let Document::Object(map) = to_document(&input) else {
+            panic!("an object");
+        };
+
+        assert_eq!(map["limit"], Document::Number(Number::PosInt(5)));
+        assert_eq!(map["negative"], Document::Number(Number::NegInt(-2)));
+        assert_eq!(map["name"], Document::String("x".to_string()));
+        assert!(matches!(map["nested"], Document::Object(_)));
+    }
+
+    #[test]
+    fn no_tools_means_no_tool_config_at_all() {
+        let request = chat_with(AiSystemBlock::plain("s"), 1);
+
+        assert!(byo_tool_config(&request).expect("builds").is_none());
+    }
+
+    /// Four checkpoints at most, longest lifetime first: tools 1h, system 1h, system 5m, last
+    /// message 5m. The tools checkpoint exists only when the request asked for caching.
+    #[test]
+    fn the_tools_checkpoint_is_the_first_of_four_and_one_hour_long() {
+        let request = chat_with_tools(
+            vec![
+                AiSystemBlock::cached("stable"),
+                AiSystemBlock::cached("volatile"),
+            ],
+            tool_exchange(false),
+        );
+
+        let config = byo_tool_config(&request)
+            .expect("builds")
+            .expect("a config");
+        assert_eq!(config.tools().len(), 2);
+        assert!(config.tools()[0].is_tool_spec());
+        let point = config.tools()[1].as_cache_point().expect("a checkpoint");
+        assert_eq!(point.ttl(), Some(&CacheTtl::OneHour));
+        assert!(
+            config.tool_choice().is_none(),
+            "the model decides whether to call a tool"
+        );
+
+        let system = byo_system_blocks(&request).expect("builds");
+        let messages = byo_bedrock_messages(&request).expect("builds");
+        let checkpoints = 1
+            + system
+                .iter()
+                .filter(|block| matches!(block, SystemContentBlock::CachePoint(_)))
+                .count()
+            + messages
+                .iter()
+                .flat_map(|message| message.content())
+                .filter(|block| matches!(block, ContentBlock::CachePoint(_)))
+                .count();
+        assert_eq!(checkpoints, 4);
+    }
+
+    #[test]
+    fn a_chat_prompt_with_nothing_cached_gets_tools_but_no_tools_checkpoint() {
+        let request = chat_with_tools(AiSystemBlock::plain("s"), tool_exchange(false));
+
+        let config = byo_tool_config(&request)
+            .expect("builds")
+            .expect("a config");
+
+        assert_eq!(config.tools().len(), 1);
+    }
+
+    fn stream_event(json: &str) -> ConverseStreamOutput {
+        // Built through the SDK's own builders, as its stream would deliver them.
+        let value: serde_json::Value = serde_json::from_str(json).expect("json");
+        match value["event"].as_str().expect("an event") {
+            "start" => ConverseStreamOutput::ContentBlockStart(
+                aws_sdk_bedrockruntime::types::ContentBlockStartEvent::builder()
+                    .content_block_index(value["index"].as_i64().unwrap() as i32)
+                    .start(ContentBlockStart::ToolUse(
+                        aws_sdk_bedrockruntime::types::ToolUseBlockStart::builder()
+                            .tool_use_id(value["id"].as_str().unwrap())
+                            .name(value["name"].as_str().unwrap())
+                            .build()
+                            .unwrap(),
+                    ))
+                    .build()
+                    .unwrap(),
+            ),
+            "input" => ConverseStreamOutput::ContentBlockDelta(
+                aws_sdk_bedrockruntime::types::ContentBlockDeltaEvent::builder()
+                    .content_block_index(value["index"].as_i64().unwrap() as i32)
+                    .delta(ContentBlockDelta::ToolUse(
+                        aws_sdk_bedrockruntime::types::ToolUseBlockDelta::builder()
+                            .input(value["input"].as_str().unwrap())
+                            .build()
+                            .unwrap(),
+                    ))
+                    .build()
+                    .unwrap(),
+            ),
+            "text" => ConverseStreamOutput::ContentBlockDelta(
+                aws_sdk_bedrockruntime::types::ContentBlockDeltaEvent::builder()
+                    .content_block_index(value["index"].as_i64().unwrap() as i32)
+                    .delta(ContentBlockDelta::Text(
+                        value["text"].as_str().unwrap().to_string(),
+                    ))
+                    .build()
+                    .unwrap(),
+            ),
+            "stop" => ConverseStreamOutput::ContentBlockStop(
+                aws_sdk_bedrockruntime::types::ContentBlockStopEvent::builder()
+                    .content_block_index(value["index"].as_i64().unwrap() as i32)
+                    .build()
+                    .unwrap(),
+            ),
+            "message_stop" => ConverseStreamOutput::MessageStop(
+                aws_sdk_bedrockruntime::types::MessageStopEvent::builder()
+                    .stop_reason(StopReason::ToolUse)
+                    .build()
+                    .unwrap(),
+            ),
+            other => panic!("unknown event {other}"),
+        }
+    }
+
+    #[test]
+    fn a_stream_with_text_and_two_tool_blocks_with_split_input_assembles_into_one_reply() {
+        let seen = std::sync::Mutex::new(Vec::<String>::new());
+        let sink = |event: AiEvent<'_>| {
+            seen.lock().unwrap().push(match event {
+                AiEvent::TextDelta(text) => format!("text:{text}"),
+                AiEvent::ToolUseStarted { id, name } => format!("start:{id}:{name}"),
+            })
+        };
+        let mut assembly = StreamAssembly::default();
+
+        for event in [
+            r#"{"event":"text","index":0,"text":"Let me "}"#,
+            r#"{"event":"text","index":0,"text":"check."}"#,
+            r#"{"event":"stop","index":0}"#,
+            r#"{"event":"start","index":1,"id":"a","name":"query_expenses"}"#,
+            r#"{"event":"start","index":2,"id":"b","name":"query_expenses"}"#,
+            r#"{"event":"input","index":1,"input":"{\"limit\":"}"#,
+            r#"{"event":"input","index":2,"input":"{}"}"#,
+            r#"{"event":"input","index":1,"input":"5}"}"#,
+            r#"{"event":"stop","index":1}"#,
+            r#"{"event":"stop","index":2}"#,
+            r#"{"event":"message_stop"}"#,
+        ] {
+            assembly.accept(&stream_event(event), &sink);
+        }
+        let reply = assembly.finish();
+
+        assert_eq!(reply.text, "Let me check.");
+        assert_eq!(reply.stop, AiStopReason::ToolUse);
+        assert_eq!(
+            reply.tool_uses,
+            vec![
+                ToolUse {
+                    id: "a".to_string(),
+                    name: "query_expenses".to_string(),
+                    input_json: "{\"limit\":5}".to_string()
+                },
+                ToolUse {
+                    id: "b".to_string(),
+                    name: "query_expenses".to_string(),
+                    input_json: "{}".to_string()
+                },
+            ]
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "text:Let me ",
+                "text:check.",
+                "start:a:query_expenses",
+                "start:b:query_expenses"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_that_streams_no_input_is_an_empty_object() {
+        let mut assembly = StreamAssembly::default();
+        let sink = |_: AiEvent<'_>| {};
+
+        assembly.accept(
+            &stream_event(
+                r#"{"event":"start","index":0,"id":"a","name":"query_maintenance_status"}"#,
+            ),
+            &sink,
+        );
+        assembly.accept(&stream_event(r#"{"event":"stop","index":0}"#), &sink);
+
+        assert_eq!(assembly.finish().tool_uses[0].input_json, "{}");
+    }
+
+    #[test]
+    fn a_text_surface_refuses_a_reply_that_asks_for_a_tool() {
+        let reply = AiReply {
+            text: "hi".to_string(),
+            tool_uses: vec![ToolUse {
+                id: "a".to_string(),
+                name: "query_expenses".to_string(),
+                input_json: "{}".to_string(),
+            }],
+            stop: AiStopReason::ToolUse,
+        };
+
+        assert!(matches!(
+            text_only(reply),
+            Err(AppError::AiService {
+                recoverable: false,
+                ..
+            })
+        ));
+        assert_eq!(
+            text_only(AiReply::text_only("fine".to_string())).unwrap(),
+            "fine"
+        );
+    }
+
+    #[test]
+    fn only_chat_may_carry_tools() {
+        let mut request = chat_with_tools(AiSystemBlock::plain("s"), vec![AiTurn::user("q")]);
+        assert!(check_tools(&request).is_ok());
+
+        request.operation = AiOperation::ProjectAdvice;
+        assert!(check_tools(&request).is_err());
     }
 }
 
@@ -1944,23 +2614,65 @@ mod boundary_guards {
         }
     }
 
-    /// Both Bedrock invocations of one visible chat turn are routed separately, so
-    /// each obeys the closed table on its own (AD-9).
+    /// Every model call of a chat answer is routed on its own (AD-9): it is made from inside the
+    /// step loop, and the request is rebuilt from a fresh read of the history on each pass, so no
+    /// call can reuse a routing decision or a history from the one before it.
     #[test]
     fn the_chat_tool_loop_routes_each_invocation_independently() {
         let source = production_source("commands/chat.rs");
-        let calls = source.matches("stream_chat_response(").count();
 
-        assert_eq!(
-            calls, 2,
-            "expected the first call and the post-tool-call follow-up to be routed separately"
+        let start = source
+            .find("for step in 0..MAX_MODEL_CALLS_PER_TURN")
+            .expect("the model is called from a loop over the step cap");
+        let open = start + source[start..].find('{').expect("a loop body");
+        let mut depth = 0usize;
+        let mut close = open;
+        for (offset, ch) in source[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let body = &source[open..=close];
+
+        for needle in [".load_history()", "build_request(", ".call_model("] {
+            assert_eq!(
+                body.matches(needle).count(),
+                1,
+                "the step loop must contain exactly one `{needle}`"
+            );
+        }
+        assert!(
+            body.find(".load_history()") < body.find("build_request("),
+            "the request must be built from the history read in the same pass"
+        );
+        assert!(
+            body.find("build_request(") < body.find(".call_model("),
+            "the model is called with the request built in the same pass"
         );
         assert_eq!(
-            source
-                .matches("build_history_turns(&db_state, conv_id)")
+            source.matches(".call_model(").count(),
+            1,
+            "the model is reached from the step loop and nowhere else"
+        );
+
+        assert_eq!(
+            production_source("ai/chat.rs")
+                .matches("backend::invoke_reply(")
                 .count(),
-            2,
-            "each invocation must rebuild history rather than reuse a stale routing decision"
+            1,
+            "a chat step is exactly one routed provider call"
+        );
+        assert!(
+            !source.contains("backend::invoke("),
+            "chat must not fall back to the text-only port"
         );
     }
 }

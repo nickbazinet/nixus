@@ -243,8 +243,8 @@ pub fn alternate(turns: Vec<AiTurn>) -> Vec<AiTurn> {
     for turn in turns {
         match merged.last_mut() {
             Some(last) if last.role == turn.role => {
-                last.text.push_str("\n\n");
-                last.text.push_str(&turn.text);
+                last.append_text("\n\n");
+                last.append_text(&turn.text());
             }
             _ => merged.push(turn),
         }
@@ -340,6 +340,7 @@ where
             system: AiSystemBlock::plain(system.clone()),
             turns: turns.clone(),
             attachment: None,
+            tools: Vec::new(),
         })
         .await?;
 
@@ -354,10 +355,7 @@ where
         match checked {
             Ok(proposal) => return Ok(into_outcome(proposal)),
             Err(errors) => {
-                turns.push(AiTurn {
-                    role: AiRole::Assistant,
-                    text: reply,
-                });
+                turns.push(AiTurn::assistant(reply));
                 turns.push(AiTurn::user(correction_prompt(&errors)));
             }
         }

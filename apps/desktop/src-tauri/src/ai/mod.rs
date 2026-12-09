@@ -1,8 +1,10 @@
+pub mod action_preview;
 pub mod agents;
 pub mod attachment;
 pub mod backend;
 pub mod cc_parser;
 pub mod chat;
+pub mod chat_rows;
 pub mod chat_stream;
 pub mod context;
 pub mod home_surface;
@@ -14,6 +16,7 @@ pub mod project_advice;
 /// Story 40.3's acceptance criteria: the assistant in household view.
 #[cfg(test)]
 mod tests_household;
+pub mod tools;
 pub mod trends_insight;
 
 use async_openai::{config::OpenAIConfig, Client as OpenAIClient};
