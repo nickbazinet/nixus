@@ -20,6 +20,10 @@
  * top of labels (Plus on top of "Add Group", Chevron on top of month name). */
 @source "../../../packages/shared/src/**/*.{ts,tsx}";
 
+/* Streamdown ships its own utility classes (code blocks, tables, carets) as compiled JS, which
+ * Tailwind skips inside node_modules for the same reason as above. */
+@source "../node_modules/streamdown/dist/*.js";
+
 /* The desktop app's own scale, layered over the shared spine (later @theme
  * declarations win). Colour lives in the shared tokens; what changes here is
  * the charte's softer geometry and its more generous type: rounded cards,
@@ -84,6 +88,17 @@
   --shadow-feature: 0 14px 34px -18px rgba(138, 92, 216, 0.55);
   /* A whisper of depth under the active destination pill and primary button. */
   --shadow-action: 0 8px 20px -10px rgba(110, 80, 210, 0.7);
+
+  /* The "Preparing…" / "Thinking…" text: a highlight sweeping across dim ink. */
+  --animate-shimmer: shimmer 2.2s linear infinite;
+  @keyframes shimmer {
+    from {
+      background-position: 100% center;
+    }
+    to {
+      background-position: 0% center;
+    }
+  }
 }
 
 @layer base {

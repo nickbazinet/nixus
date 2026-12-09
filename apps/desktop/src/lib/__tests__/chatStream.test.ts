@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import type { UIMessageChunk } from "ai";
+import {
+  isTerminalEvent,
+  newChunkState,
+  toUiChunks,
+  type ChatStreamEvent,
+  type ToolSummary,
+} from "@/lib/chatStream";
+
+function run(events: ChatStreamEvent[]): UIMessageChunk[] {
+  const state = newChunkState();
+  return events.flatMap((event) => toUiChunks(event, state));
+}
+
+const SUMMARY: ToolSummary = {
+  applied: { category_name: "Groceries", limit: 50 },
+  row_count: 12,
+  truncated: false,
+};
+
+describe("toUiChunks", () => {
+  it("opens the message and hands the conversation id over as a transient data part", () => {
+    expect(run([{ type: "turn_started", conversation_id: 7 }])).toEqual([
+      { type: "start" },
+      { type: "data-conversation", data: { conversation_id: 7 }, transient: true },
+    ]);
+  });
+
+  it("opens one text part for a run of deltas and closes it when the turn finishes", () => {
+    expect(
+      run([
+        { type: "text_delta", text: "You " },
+        { type: "text_delta", text: "spent $40." },
+        { type: "finished", reason: "completed" },
+      ])
+    ).toEqual([
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: "You " },
+      { type: "text-delta", id: "text-1", delta: "spent $40." },
+      { type: "text-end", id: "text-1" },
+      { type: "finish" },
+    ]);
+  });
+
+  it("marks an action card as arriving with a stored data part, not a transient one", () => {
+    expect(run([{ type: "action_pending" }])).toEqual([
+      { type: "data-action-pending", id: "action", data: {} },
+    ]);
+  });
+
+  it("maps a tool turn onto a dynamic tool call between two steps, each with its own text part", () => {
+    expect(
+      run([
+        { type: "turn_started", conversation_id: 1 },
+        { type: "text_delta", text: "Let me look." },
+        { type: "tool_started", call_id: "call_1", tool: "query_expenses" },
+        { type: "tool_finished", call_id: "call_1", tool: "query_expenses", summary: SUMMARY },
+        { type: "step_started" },
+        { type: "text_delta", text: "12 purchases." },
+        { type: "finished", reason: "completed" },
+      ])
+    ).toEqual([
+      { type: "start" },
+      { type: "data-conversation", data: { conversation_id: 1 }, transient: true },
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: "Let me look." },
+      { type: "text-end", id: "text-1" },
+      {
+        type: "tool-input-available",
+        toolCallId: "call_1",
+        toolName: "query_expenses",
+        input: {},
+        dynamic: true,
+      },
+      { type: "tool-output-available", toolCallId: "call_1", output: SUMMARY, dynamic: true },
+      { type: "finish-step" },
+      { type: "start-step" },
+      { type: "text-start", id: "text-2" },
+      { type: "text-delta", id: "text-2", delta: "12 purchases." },
+      { type: "text-end", id: "text-2" },
+      { type: "finish" },
+    ]);
+  });
+
+  it("closes an open text part before a new step starts", () => {
+    const chunks = run([{ type: "text_delta", text: "Hi" }, { type: "step_started" }]);
+
+    expect(chunks.map((chunk) => chunk.type)).toEqual([
+      "text-start",
+      "text-delta",
+      "text-end",
+      "finish-step",
+      "start-step",
+    ]);
+  });
+
+  it("finishes a stopped turn with the partial text kept and a stopped marker", () => {
+    expect(
+      run([
+        { type: "text_delta", text: "You spe" },
+        { type: "finished", reason: "stopped" },
+      ])
+    ).toEqual([
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: "You spe" },
+      { type: "text-end", id: "text-1" },
+      { type: "finish", messageMetadata: { stopped: true } },
+    ]);
+  });
+
+  it("turns a failure after text started into an error chunk that carries the serialized AppError", () => {
+    const error = { type: "hosted_ai", code: "quota_exhausted", message: "No requests left" };
+
+    const chunks = run([
+      { type: "text_delta", text: "Partial" },
+      { type: "failed", error },
+    ]);
+
+    expect(chunks.slice(-2)).toEqual([
+      { type: "text-end", id: "text-1" },
+      { type: "error", errorText: JSON.stringify(error) },
+    ]);
+  });
+
+  it("treats only finished and failed as the end of a turn", () => {
+    expect(isTerminalEvent({ type: "finished", reason: "completed" })).toBe(true);
+    expect(isTerminalEvent({ type: "failed", error: {} })).toBe(true);
+    expect(isTerminalEvent({ type: "step_started" })).toBe(false);
+    expect(isTerminalEvent({ type: "text_delta", text: "x" })).toBe(false);
+  });
+});
