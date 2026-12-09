@@ -49,6 +49,8 @@ aws-sdk-s3 = "=1.152.0"
 # range would protect.
 aws-sdk-cognitoidentity = "=1.116.0"
 tokio = { version = "1.54.1", features = ["full"] }
+# `CancellationToken` for Stop on a chat turn (`ai/chat_stream.rs`); already in Cargo.lock transitively.
+tokio-util = "0.7"
 regex = "1"
 keyring = "4"
 keyring-core = "1"

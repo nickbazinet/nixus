@@ -1,15 +1,19 @@
 use aws_sdk_bedrockruntime::types::ConversationRole;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, State};
+use tauri::ipc::Channel;
+use tauri::State;
 use tracing::{error, info};
 
 use crate::ai::agents::{self, AgentKind};
 use crate::ai::attachment as chat_attachment;
 use crate::ai::backend::{AiAttachment, AiTurn};
 use crate::ai::chat as chat_ai;
+use crate::ai::chat_stream::{
+    ChatRun, ChatRuns, ChatStreamEvent, EventSink, FinishReason, ToolSummary, VisibleText,
+};
 use crate::ai::context;
-use crate::ai::{clone_provider, AiState};
+use crate::ai::{clone_provider, AiProvider, AiState};
 use crate::commands::car_module_gate;
 use crate::commands::home;
 use crate::db::account as account_db;
@@ -148,16 +152,17 @@ fn household_prompt_facts(
     }))
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn send_chat_message(
-    app: AppHandle,
-    db_state: State<'_, DbState>,
-    ai_state: State<'_, Mutex<AiState>>,
-    message: String,
-    conversation_id: Option<i64>,
-    agent_id: String,
-    attachment_path: Option<String>,
-) -> Result<SendMessageResult, AppError> {
+/// What a turn reads before it writes anything.
+struct TurnInputs {
+    byo: Option<AiProvider>,
+    attachment: Option<AiAttachment>,
+}
+
+async fn turn_inputs(
+    ai_state: &State<'_, Mutex<AiState>>,
+    agent_id: &str,
+    attachment_path: Option<&str>,
+) -> Result<TurnInputs, AppError> {
     // The car agent answers from the garage, so it is part of the Car module.
     if agent_id == agents::CAR_AGENT_ID {
         car_module_gate::require_car_module().await?;
@@ -167,7 +172,7 @@ pub async fn send_chat_message(
     // a conversation row behind, and must never reach the port (and so never charge a
     // quota unit). The bytes stay in this function's frame — the path is dropped here
     // and never persisted or logged (AD-11).
-    let attachment: Option<AiAttachment> = match attachment_path.as_deref() {
+    let attachment: Option<AiAttachment> = match attachment_path {
         Some(path) => Some(chat_attachment::read(path)?),
         None => None,
     };
@@ -189,6 +194,16 @@ pub async fn send_chat_message(
         return Err(home_conversation_refused());
     }
 
+    Ok(TurnInputs { byo, attachment })
+}
+
+/// Creates or resumes the conversation and stores the user's message. Returns both ids.
+fn open_user_turn(
+    db_state: &State<'_, DbState>,
+    agent_id: &str,
+    conversation_id: Option<i64>,
+    message: &str,
+) -> Result<(i64, i64), AppError> {
     // Create or use existing conversation
     let conv_id = if let Some(id) = conversation_id {
         let active = db_state.0.lock().map_err(|e| AppError::Database {
@@ -205,7 +220,7 @@ pub async fn send_chat_message(
         })?;
         let title: String = message.chars().take(40).collect();
         let title = title.trim().to_string();
-        let conv = active.write(|tx| chat_db::create_conversation(tx, Some(&title), &agent_id))?;
+        let conv = active.write(|tx| chat_db::create_conversation(tx, Some(&title), agent_id))?;
         conv.id
     };
 
@@ -219,13 +234,164 @@ pub async fn send_chat_message(
 
     info!("Chat message received, conversation: {}", conv_id);
 
+    Ok((conv_id, user_msg.id))
+}
+
+/// Finds the conversation a retry or a regenerate re-runs, and the user message it re-asks.
+///
+/// `discard_answer` is regenerate: the rows after the question (the answer and the tool exchange
+/// behind it) are deleted through the captured write path so they are tombstoned for sync, and the
+/// audit row records only that it happened. Retry never deletes: it is for a turn that has no
+/// answer yet, and refuses one that does so a retry cannot stack a second answer under the first.
+fn reopen_turn(
+    db_state: &State<'_, DbState>,
+    agent_id: &str,
+    conversation_id: i64,
+    discard_answer: bool,
+) -> Result<i64, AppError> {
+    let active = db_state.0.lock().map_err(|e| AppError::Database {
+        message: e.to_string(),
+    })?;
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+    match chat_db::conversation_agent(conn, conversation_id)? {
+        None => {
+            return Err(AppError::Validation {
+                message: "Conversation not found".to_string(),
+                field: Some("conversation_id".to_string()),
+            })
+        }
+        Some(owner) if owner == home::HOME_AGENT_ID => return Err(home_conversation_refused()),
+        Some(owner) if owner != agent_id => {
+            return Err(AppError::Validation {
+                message: "That conversation belongs to another agent".to_string(),
+                field: Some("agent_id".to_string()),
+            })
+        }
+        Some(_) => {}
+    }
+
+    let turn =
+        chat_db::latest_user_turn(conn, conversation_id)?.ok_or_else(|| AppError::Validation {
+            message: "There is no message to run again".to_string(),
+            field: Some("conversation_id".to_string()),
+        })?;
+
+    if !discard_answer {
+        if turn.answers > 0 {
+            return Err(AppError::Validation {
+                message: "That message already has an answer".to_string(),
+                field: Some("conversation_id".to_string()),
+            });
+        }
+        return Ok(turn.user_message_id);
+    }
+
+    // A second answer row is a confirmed or cancelled card's note: the action already ran, and
+    // deleting the note would let the model propose it again.
+    if turn.answers > 1 {
+        return Err(AppError::Validation {
+            message: "That answer has already been acted on".to_string(),
+            field: Some("conversation_id".to_string()),
+        });
+    }
+
+    active.write(|tx| {
+        let deleted = chat_db::delete_messages_after(tx, conversation_id, turn.user_message_id)?;
+        if deleted > 0 {
+            let details = serde_json::json!({
+                "conversation_id": conversation_id,
+                "deleted_rows": deleted,
+            })
+            .to_string();
+            audit_db::insert_audit_log(tx, "chat_message", 0, "regenerate", None, Some(&details))?;
+        }
+        Ok(())
+    })?;
+
+    Ok(turn.user_message_id)
+}
+
+/// Sends the turn's one terminal failure and hands the result back unchanged, so the command still
+/// rejects with the `AppError` it always did.
+fn report<T>(result: Result<T, AppError>, emit: EventSink<'_>) -> Result<T, AppError> {
+    if let Err(error) = &result {
+        emit(ChatStreamEvent::Failed {
+            error: error.clone(),
+        });
+    }
+    result
+}
+
+/// Runs the model loop for a conversation whose user message is already stored, until it finishes,
+/// fails or is stopped.
+///
+/// Stopping drops the in-flight model call (and with it the hosted or BYO stream) and saves what
+/// the user had seen, so a reload shows the same text. After the hosted `messageStart` the call is
+/// already charged (AD-7): stopping saves the user's time, not a quota unit.
+async fn drive_turn(
+    db_state: &State<'_, DbState>,
+    run: &ChatRun<'_>,
+    agent_id: &str,
+    conv_id: i64,
+    inputs: TurnInputs,
+    emit: EventSink<'_>,
+) -> Result<(), AppError> {
+    let visible = VisibleText::default();
+    let tap = |event: ChatStreamEvent| {
+        visible.observe(&event);
+        emit(event);
+    };
+
+    let finished = tokio::select! {
+        biased;
+        _ = run.token().cancelled() => None,
+        result = run_model_loop(db_state, agent_id, conv_id, inputs, &tap) => Some(result),
+    };
+
+    match finished {
+        Some(result) => {
+            result?;
+            emit(ChatStreamEvent::Finished {
+                reason: FinishReason::Completed,
+            });
+        }
+        None => {
+            let partial = visible.take();
+            if !partial.trim().is_empty() {
+                let active = db_state.0.lock().map_err(|e| AppError::Database {
+                    message: e.to_string(),
+                })?;
+                active.write(|tx| {
+                    chat_db::insert_message(tx, conv_id, "assistant", &partial, "chat")
+                })?;
+            }
+            info!("Chat turn stopped, conversation: {}", conv_id);
+            emit(ChatStreamEvent::Finished {
+                reason: FinishReason::Stopped,
+            });
+        }
+    }
+
+    Ok(())
+}
+
+async fn run_model_loop(
+    db_state: &State<'_, DbState>,
+    agent_id: &str,
+    conv_id: i64,
+    inputs: TurnInputs,
+    emit: EventSink<'_>,
+) -> Result<(), AppError> {
+    let TurnInputs { byo, attachment } = inputs;
+
     // Build context and system prompt
-    let spec = agents::spec(&agent_id)?;
-    let context = build_context(&db_state, &agent_id)?;
+    let spec = agents::spec(agent_id)?;
+    let context = build_context(db_state, agent_id)?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let household = household_prompt_facts(&db_state)?;
+    let household = household_prompt_facts(db_state)?;
     let system_prompt =
-        chat_ai::build_system_prompt(&agent_id, &today, &context, household.as_ref())?;
+        chat_ai::build_system_prompt(agent_id, &today, &context, household.as_ref())?;
 
     // Load conversation history (includes user message just inserted above)
     let history = build_history_turns(&db_state, conv_id)?;
@@ -235,7 +401,7 @@ pub async fn send_chat_message(
     // may legitimately resolve to a different provider (AD-9).
     let first_response = chat_ai::stream_chat_response(
         byo.as_ref(),
-        &app,
+        emit,
         chat_ai::ChatInvocation {
             turns: history,
             system_prompt: system_prompt.clone(),
@@ -266,8 +432,18 @@ pub async fn send_chat_message(
             let tool_result = match block {
                 chat_ai::ModelBlock::Tool(tool_call) => {
                     info!("Tool call detected: {}", tool_call.tool);
-                    let _ = app.emit("chat:tool-executing", &tool_call.tool);
-                    execute_tool_call(&db_state, &tool_call)?
+                    let call_id = "call_1".to_string();
+                    emit(ChatStreamEvent::ToolStarted {
+                        call_id: call_id.clone(),
+                        tool: tool_call.tool.clone(),
+                    });
+                    let (result, summary) = execute_tool_call(db_state, &tool_call)?;
+                    emit(ChatStreamEvent::ToolFinished {
+                        call_id,
+                        tool: tool_call.tool,
+                        summary,
+                    });
+                    result
                 }
                 // The tool NAME only. Its params are model-authored text derived from user data and
                 // must not reach a log (AD-11).
@@ -290,11 +466,13 @@ pub async fn send_chat_message(
             // Reload full history (now includes tool-call and tool-result saved above)
             let history2 = build_history_turns(&db_state, conv_id)?;
 
+            emit(ChatStreamEvent::StepStarted);
+
             // A second, fully independent routing decision: quota may have changed
             // between the two Bedrock invocations of this one visible turn.
             chat_ai::stream_chat_response(
                 byo.as_ref(),
-                &app,
+                emit,
                 chat_ai::ChatInvocation {
                     turns: history2,
                     system_prompt,
@@ -325,10 +503,136 @@ pub async fn send_chat_message(
         })?;
     }
 
-    Ok(SendMessageResult {
-        conversation_id: conv_id,
-        user_message_id: user_msg.id,
-    })
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_chat_message(
+    db_state: State<'_, DbState>,
+    ai_state: State<'_, Mutex<AiState>>,
+    runs: State<'_, ChatRuns>,
+    turn_id: String,
+    message: String,
+    conversation_id: Option<i64>,
+    agent_id: String,
+    attachment_path: Option<String>,
+    on_event: Channel<ChatStreamEvent>,
+) -> Result<SendMessageResult, AppError> {
+    let emit = |event: ChatStreamEvent| {
+        let _ = on_event.send(event);
+    };
+
+    let outcome = async {
+        let run = runs.begin(&turn_id)?;
+        let inputs = turn_inputs(&ai_state, &agent_id, attachment_path.as_deref()).await?;
+        let (conv_id, user_message_id) =
+            open_user_turn(&db_state, &agent_id, conversation_id, &message)?;
+        emit(ChatStreamEvent::TurnStarted {
+            conversation_id: conv_id,
+        });
+        drive_turn(&db_state, &run, &agent_id, conv_id, inputs, &emit).await?;
+        Ok(SendMessageResult {
+            conversation_id: conv_id,
+            user_message_id,
+        })
+    }
+    .await;
+
+    report(outcome, &emit)
+}
+
+/// Runs a turn that failed before it was answered again, without storing the question twice.
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub async fn retry_chat_turn(
+    db_state: State<'_, DbState>,
+    ai_state: State<'_, Mutex<AiState>>,
+    runs: State<'_, ChatRuns>,
+    turn_id: String,
+    conversation_id: i64,
+    agent_id: String,
+    attachment_path: Option<String>,
+    on_event: Channel<ChatStreamEvent>,
+) -> Result<SendMessageResult, AppError> {
+    again(
+        false,
+        &db_state,
+        &ai_state,
+        &runs,
+        &turn_id,
+        conversation_id,
+        &agent_id,
+        attachment_path.as_deref(),
+        on_event,
+    )
+    .await
+}
+
+/// Replaces the last answer: its rows are deleted, then the same question is asked again.
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub async fn regenerate_chat_turn(
+    db_state: State<'_, DbState>,
+    ai_state: State<'_, Mutex<AiState>>,
+    runs: State<'_, ChatRuns>,
+    turn_id: String,
+    conversation_id: i64,
+    agent_id: String,
+    attachment_path: Option<String>,
+    on_event: Channel<ChatStreamEvent>,
+) -> Result<SendMessageResult, AppError> {
+    again(
+        true,
+        &db_state,
+        &ai_state,
+        &runs,
+        &turn_id,
+        conversation_id,
+        &agent_id,
+        attachment_path.as_deref(),
+        on_event,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn again(
+    discard_answer: bool,
+    db_state: &State<'_, DbState>,
+    ai_state: &State<'_, Mutex<AiState>>,
+    runs: &State<'_, ChatRuns>,
+    turn_id: &str,
+    conversation_id: i64,
+    agent_id: &str,
+    attachment_path: Option<&str>,
+    on_event: Channel<ChatStreamEvent>,
+) -> Result<SendMessageResult, AppError> {
+    let emit = |event: ChatStreamEvent| {
+        let _ = on_event.send(event);
+    };
+
+    let outcome = async {
+        let run = runs.begin(turn_id)?;
+        let inputs = turn_inputs(ai_state, agent_id, attachment_path).await?;
+        let user_message_id = reopen_turn(db_state, agent_id, conversation_id, discard_answer)?;
+        emit(ChatStreamEvent::TurnStarted { conversation_id });
+        drive_turn(db_state, &run, agent_id, conversation_id, inputs, &emit).await?;
+        Ok(SendMessageResult {
+            conversation_id,
+            user_message_id,
+        })
+    }
+    .await;
+
+    report(outcome, &emit)
+}
+
+/// Stops the turn the webview started under `turn_id`. Idempotent, and safe to call before the
+/// turn has registered.
+#[tauri::command(rename_all = "snake_case")]
+pub fn cancel_chat_turn(runs: State<'_, ChatRuns>, turn_id: String) -> Result<(), AppError> {
+    runs.cancel(&turn_id)
 }
 
 // The model quotes integers about as often as it emits them bare.
@@ -579,7 +883,7 @@ fn create_expense_action(
 fn execute_tool_call(
     db_state: &State<DbState>,
     tool_call: &chat_ai::ToolCallRequest,
-) -> Result<String, AppError> {
+) -> Result<(String, ToolSummary), AppError> {
     match tool_call.tool.as_str() {
         "query_expenses" => {
             let filters = expense_filters_from_params(&tool_call.params)?;
@@ -589,7 +893,12 @@ fn execute_tool_call(
             let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
             let results = expense_db::search_expenses(conn, &filters)?;
             info!("Tool query_expenses returned {} results", results.len());
-            Ok(chat_ai::format_tool_result(&filters, &results))
+            let summary = ToolSummary {
+                applied: chat_ai::applied_expense_filters(&filters),
+                row_count: results.len() as i64,
+                truncated: results.len() as i64 >= filters.effective_limit(),
+            };
+            Ok((chat_ai::format_tool_result(&filters, &results), summary))
         }
         "query_maintenance_status" => {
             let filters = maintenance_db::MaintenanceStatusFilters {
@@ -612,7 +921,15 @@ fn execute_tool_call(
                 "Tool query_maintenance_status returned {} results",
                 results.len()
             );
-            Ok(chat_ai::format_maintenance_status_result(&results))
+            let summary = ToolSummary {
+                applied: serde_json::json!({
+                    "vehicle_id": filters.vehicle_id,
+                    "status_filter": filters.status_filter,
+                }),
+                row_count: results.len() as i64,
+                truncated: false,
+            };
+            Ok((chat_ai::format_maintenance_status_result(&results), summary))
         }
         "query_maintenance_history" => {
             let vehicle_id = tool_call
@@ -647,9 +964,30 @@ fn execute_tool_call(
                 "Tool query_maintenance_history returned {} results",
                 results.len()
             );
-            Ok(chat_ai::format_maintenance_history_result(&results))
+            let summary = ToolSummary {
+                applied: serde_json::json!({
+                    "vehicle_id": filters.vehicle_id,
+                    "task_type_key": filters.task_type_key,
+                    "limit": filters.limit,
+                }),
+                row_count: results.len() as i64,
+                truncated: filters
+                    .limit
+                    .is_some_and(|limit| results.len() as i64 >= limit),
+            };
+            Ok((
+                chat_ai::format_maintenance_history_result(&results),
+                summary,
+            ))
         }
-        _ => Ok(format!("Tool result: Unknown tool '{}'", tool_call.tool)),
+        _ => Ok((
+            format!("Tool result: Unknown tool '{}'", tool_call.tool),
+            ToolSummary {
+                applied: serde_json::json!({}),
+                row_count: 0,
+                truncated: false,
+            },
+        )),
     }
 }
 

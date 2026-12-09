@@ -245,6 +245,7 @@ pub fn run() {
             info!("AI client initialized");
 
             app.manage(Mutex::new(ai_state));
+            app.manage(ai::chat_stream::ChatRuns::default());
             app.manage(commands::auth::PendingLogin::default());
             app.manage(commands::auth_listener::LoopbackListener::default());
 
@@ -354,6 +355,9 @@ pub fn run() {
             commands::import::import_cc_statement,
             commands::import::confirm_import,
             commands::chat::send_chat_message,
+            commands::chat::retry_chat_turn,
+            commands::chat::regenerate_chat_turn,
+            commands::chat::cancel_chat_turn,
             commands::chat::validate_chat_attachment,
             commands::chat::get_chat_messages,
             commands::chat::execute_chat_action,

@@ -176,6 +176,70 @@ pub fn conversation_agent(
         .optional()?)
 }
 
+/// The newest user question of a conversation and how many model answers follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LatestUserTurn {
+    pub user_message_id: i64,
+    /// `chat` rows from the assistant after the question. One is the model's answer; more mean the
+    /// turn was acted on (a confirmed or cancelled card appends its own note).
+    pub answers: i64,
+}
+
+pub fn latest_user_turn(
+    conn: &Connection,
+    conversation_id: i64,
+) -> Result<Option<LatestUserTurn>, AppError> {
+    use rusqlite::OptionalExtension;
+
+    let user_message_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM chat_messages
+             WHERE conversation_id = ?1 AND role = 'user' AND message_type = 'chat'
+             ORDER BY id DESC LIMIT 1",
+            params![conversation_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(user_message_id) = user_message_id else {
+        return Ok(None);
+    };
+
+    let answers: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM chat_messages
+         WHERE conversation_id = ?1 AND id > ?2 AND role = 'assistant' AND message_type = 'chat'",
+        params![conversation_id, user_message_id],
+        |row| row.get(0),
+    )?;
+
+    Ok(Some(LatestUserTurn {
+        user_message_id,
+        answers,
+    }))
+}
+
+// CAPTURE-SANCTIONED (AD-3): every caller reaches this through `ActiveDataset::write`, so sync
+// captures each deleted row as a tombstone.
+//
+/// Drops everything the conversation holds after `message_id`: the answer and the tool exchange
+/// that produced it. Regenerate's only use.
+pub fn delete_messages_after(
+    conn: &Connection,
+    conversation_id: i64,
+    message_id: i64,
+) -> Result<usize, AppError> {
+    let deleted = conn.execute(
+        "DELETE FROM chat_messages WHERE conversation_id = ?1 AND id > ?2",
+        params![conversation_id, message_id],
+    )?;
+    if deleted > 0 {
+        conn.execute(
+            "UPDATE chat_conversations SET updated_at = datetime('now') WHERE id = ?1",
+            params![conversation_id],
+        )?;
+    }
+    Ok(deleted)
+}
+
 pub fn conversation_exists(conn: &Connection, conversation_id: i64) -> Result<bool, AppError> {
     let result = conn.query_row(
         "SELECT 1 FROM chat_conversations WHERE id = ?1",
@@ -442,5 +506,63 @@ mod tests {
             .unwrap();
 
         assert_eq!(stored, 5);
+    }
+
+    #[test]
+    fn latest_user_turn_counts_only_the_answers_after_the_newest_question() {
+        let conn = setup_test_db();
+        let conv = create_conversation(&conn, Some("c"), "budget-helper").unwrap();
+        assert_eq!(latest_user_turn(&conn, conv.id).unwrap(), None);
+
+        insert_message(&conn, conv.id, "user", "first", "chat").unwrap();
+        insert_message(&conn, conv.id, "assistant", "one", "chat").unwrap();
+        let question = insert_message(&conn, conv.id, "user", "second", "chat").unwrap();
+        insert_message(&conn, conv.id, "assistant", "tool call", "tool_call").unwrap();
+        insert_message(&conn, conv.id, "user", "tool result", "tool_result").unwrap();
+
+        let turn = latest_user_turn(&conn, conv.id).unwrap().unwrap();
+        assert_eq!(turn.user_message_id, question.id);
+        assert_eq!(turn.answers, 0);
+
+        insert_message(&conn, conv.id, "assistant", "answer", "chat").unwrap();
+        insert_message(&conn, conv.id, "assistant", "Done.", "chat").unwrap();
+        assert_eq!(
+            latest_user_turn(&conn, conv.id).unwrap().unwrap().answers,
+            2
+        );
+    }
+
+    #[test]
+    fn delete_messages_after_removes_only_the_rows_after_the_question() {
+        let conn = setup_test_db();
+        let conv = create_conversation(&conn, Some("c"), "budget-helper").unwrap();
+        let other = create_conversation(&conn, Some("other"), "budget-helper").unwrap();
+        insert_message(&conn, conv.id, "user", "first", "chat").unwrap();
+        insert_message(&conn, conv.id, "assistant", "one", "chat").unwrap();
+        let question = insert_message(&conn, conv.id, "user", "second", "chat").unwrap();
+        insert_message(&conn, conv.id, "assistant", "tool call", "tool_call").unwrap();
+        insert_message(&conn, conv.id, "user", "tool result", "tool_result").unwrap();
+        insert_message(&conn, conv.id, "assistant", "answer", "chat").unwrap();
+        insert_message(&conn, other.id, "assistant", "elsewhere", "chat").unwrap();
+
+        let deleted = delete_messages_after(&conn, conv.id, question.id).unwrap();
+
+        assert_eq!(deleted, 3);
+        let remaining: Vec<String> = get_conversation_messages_for_display(&conn, conv.id)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(remaining, vec!["first", "one", "second"]);
+        assert_eq!(
+            get_conversation_messages_for_display(&conn, other.id)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            delete_messages_after(&conn, conv.id, question.id).unwrap(),
+            0
+        );
     }
 }

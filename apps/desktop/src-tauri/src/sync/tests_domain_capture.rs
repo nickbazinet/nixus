@@ -548,6 +548,33 @@ fn the_chat_write_sites_are_captured() {
     assert_eq!(replica.kinds_for("chat_messages"), vec!["field"]);
 }
 
+/// Regenerate removes the superseded answer, and a row that only disappeared locally would come
+/// back from the other computer on the next sync.
+#[test]
+fn regenerate_deletes_chat_rows_as_captured_tombstones() {
+    let replica = Replica::open();
+    let conversation = replica
+        .write(|tx| chat_db::create_conversation(tx, Some("Budget check"), "finance"))
+        .expect("the conversation is created");
+    let question = replica
+        .write(|tx| chat_db::insert_message(tx, conversation.id, "user", "how am I doing?", "chat"))
+        .expect("the question is stored");
+    replica
+        .write(|tx| chat_db::insert_message(tx, conversation.id, "assistant", "well", "chat"))
+        .expect("the answer is stored");
+    replica.clear_log();
+
+    let deleted = replica
+        .write(|tx| chat_db::delete_messages_after(tx, conversation.id, question.id))
+        .expect("the answer is removed");
+
+    assert_eq!(deleted, 1);
+    assert!(replica
+        .kinds_for("chat_messages")
+        .iter()
+        .any(|kind| kind == "tombstone"));
+}
+
 /// AD-5's per-ROW exclusion. `config` syncs, EXCEPT the three keys that describe this computer's
 /// own credential state — and the proof has to be symmetric or it proves nothing.
 #[test]

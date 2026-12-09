@@ -1,18 +1,13 @@
 use aws_sdk_bedrockruntime::types::ConversationRole;
-use tauri::{AppHandle, Emitter};
+use std::sync::Mutex;
 use tracing::info;
 
 use crate::ai::agents::{self, AgentSpec};
 use crate::ai::backend::{self, AiAttachment, AiOperation, AiRequest, AiRole, AiTurn};
+use crate::ai::chat_stream::{ChatStreamEvent, EventSink, FenceGate, GateOutput};
 use crate::ai::context;
 use crate::ai::AiProvider;
 use crate::error::AppError;
-
-#[derive(Clone, serde::Serialize)]
-struct ChatResponseChunk {
-    chunk: String,
-    done: bool,
-}
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ToolCallRequest {
@@ -535,6 +530,23 @@ fn describe_applied_filters(filters: &crate::db::expense::ExpenseSearchFilters) 
     parts.join(", ")
 }
 
+/// The filters `query_expenses` actually ran with, as values the UI words in the user's language.
+///
+/// Derived from the parsed filters and never from model text, and never logged: a merchant or a
+/// category name is the user's own data.
+pub fn applied_expense_filters(
+    filters: &crate::db::expense::ExpenseSearchFilters,
+) -> serde_json::Value {
+    serde_json::json!({
+        "category_name": filters.category_name,
+        "merchant": filters.merchant,
+        "date_from": filters.date_from,
+        "date_to": filters.date_to,
+        "limit": filters.effective_limit(),
+        "sort": filters.effective_sort(),
+    })
+}
+
 pub fn format_tool_result(
     filters: &crate::db::expense::ExpenseSearchFilters,
     results: &[crate::db::expense::ExpenseSearchResult],
@@ -633,12 +645,12 @@ pub struct ChatInvocation {
 
 /// Streams one chat invocation through the provider port.
 ///
-/// The `chat:response-chunk` event contract is unchanged: incremental chunks with
-/// `done: false`, then a single empty chunk with `done: true` on success only. A
-/// failure returns before the terminal event, exactly as before.
+/// Text reaches `sink` through a [`FenceGate`], so a tool or action fence is never shown as raw
+/// text. The turn's terminal event is the caller's to send: a tool turn runs this twice and must
+/// still end exactly once.
 pub async fn stream_chat_response(
     byo: Option<&AiProvider>,
-    app: &AppHandle,
+    sink: EventSink<'_>,
     invocation: ChatInvocation,
 ) -> Result<String, AppError> {
     let ChatInvocation {
@@ -653,14 +665,20 @@ pub async fn stream_chat_response(
         attachment.is_some()
     );
 
-    let emit_chunk = move |text: &str| {
-        let _ = app.emit(
-            "chat:response-chunk",
-            ChatResponseChunk {
-                chunk: text.to_string(),
-                done: false,
-            },
-        );
+    let gate = Mutex::new(FenceGate::new());
+    let release = |outputs: Vec<GateOutput>| {
+        for output in outputs {
+            sink(match output {
+                GateOutput::Text(text) => ChatStreamEvent::TextDelta { text },
+                GateOutput::ActionPending => ChatStreamEvent::ActionPending,
+            });
+        }
+    };
+
+    let emit_chunk = |text: &str| {
+        if let Ok(mut gate) = gate.lock() {
+            release(gate.push(text));
+        }
     };
 
     let full_response = backend::invoke(
@@ -675,13 +693,9 @@ pub async fn stream_chat_response(
     )
     .await?;
 
-    let _ = app.emit(
-        "chat:response-chunk",
-        ChatResponseChunk {
-            chunk: String::new(),
-            done: true,
-        },
-    );
+    if let Ok(mut gate) = gate.lock() {
+        release(gate.finish());
+    }
 
     info!("Chat response complete ({} chars)", full_response.len());
 
