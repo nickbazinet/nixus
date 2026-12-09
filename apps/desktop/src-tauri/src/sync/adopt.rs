@@ -122,6 +122,13 @@ struct Facts {
 /// purpose: their identity is already a function of a natural key (AD-2), and a record cannot have
 /// two sources of truth about which record it is.
 const FACTS_V1: &[Facts] = &[
+    // The note's text is what the user keeps correcting, so it is state; the scope, the agent and
+    // the creation second say which note it was.
+    Facts {
+        table: "ai_memories",
+        columns: &["scope", "agent_id", "created_at"],
+        parents: &[],
+    },
     // The accounts are links that go NULL when an account is deleted, so they are state.
     Facts {
         table: "account_transfers",

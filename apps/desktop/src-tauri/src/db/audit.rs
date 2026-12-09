@@ -14,6 +14,7 @@ use crate::error::AppError;
 const AUDITED_TABLES: &[(&str, &str)] = &[
     ("account", "accounts"),
     ("account_transfer", "account_transfers"),
+    ("ai_memory", "ai_memories"),
     ("expense", "expenses"),
     ("home_widget", "home_widgets"),
     ("income_entry", "income_entries"),

@@ -192,6 +192,10 @@ pub const HOUSEHOLD_TABLE_OVERRIDES: &[TableOverride] = &[
     // `config` is excluded per ROW, by `ConfigKeyPolicy` below.)
     table_override("chat_conversations", TableClass::LocalOnly, None),
     table_override("chat_messages", TableClass::LocalOnly, None),
+    // What the assistants remember about a person belongs to that person, like the chat it comes
+    // from: the household dataset holds its own notes on this computer and they never reach the
+    // other member.
+    table_override("ai_memories", TableClass::LocalOnly, None),
     // HD-8's cache of the other members' published projections (Story 38.3). Stated here as well
     // as in `registry::TABLES` because THIS list is what a household snapshot empties
     // (`scoped_local_only_tables`): a projection cache that travelled would make the owner's own
@@ -1086,6 +1090,7 @@ mod tests {
             vec![
                 "chat_conversations",
                 "chat_messages",
+                "ai_memories",
                 "household_contribution_cache",
                 "household_links"
             ]
@@ -1112,8 +1117,9 @@ mod tests {
         assert!(!household.contains(&"household_links"));
         assert_eq!(
             personal.len() - household.len(),
-            3,
-            "exactly the two chat tables and Story 39.2's links, and nothing else, stops travelling"
+            4,
+            "exactly the two chat tables, the assistants' memories and Story 39.2's links, and \
+             nothing else, stops travelling"
         );
         assert!(household.contains(&"net_worth_snapshots"));
     }

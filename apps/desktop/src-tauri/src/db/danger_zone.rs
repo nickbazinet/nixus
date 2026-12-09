@@ -52,6 +52,9 @@ pub const WIPE_TABLES: &[&str] = &[
     "household_links",
     "chat_messages",
     "chat_conversations",
+    // The assistants' notes. No foreign key, so the position is free; "delete all data" must not
+    // leave what they remembered about the user behind.
+    "ai_memories",
     "home_widgets",
     "maintenance_service_logs",
     "maintenance_tasks",
@@ -165,6 +168,8 @@ mod tests {
             INSERT INTO chat_conversations (id, title) VALUES (1, 'Chat');
             INSERT INTO chat_messages (conversation_id, role, content)
                 VALUES (1, 'user', 'hello');
+            INSERT INTO ai_memories (scope, agent_id, content)
+                VALUES ('agent', 'budget-helper', 'Saving for a trip');
             INSERT INTO home_widgets (widget_key, position, spec_json)
                 VALUES ('w_000000000001', 1, '{\"component\":\"Metric\"}');
             INSERT INTO vehicles (id, nickname) VALUES (1, 'Civic');

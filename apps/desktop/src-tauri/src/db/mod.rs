@@ -10,6 +10,7 @@ use crate::sync::capture::Capture;
 
 pub mod account;
 pub mod aggregates;
+pub mod ai_memory;
 pub mod asset;
 pub mod audit;
 pub mod backup;
@@ -74,6 +75,8 @@ mod tests_migration_039;
 mod tests_migration_041;
 #[cfg(test)]
 mod tests_migration_043;
+#[cfg(test)]
+mod tests_migration_047;
 #[cfg(test)]
 mod tests_stock;
 #[cfg(test)]
@@ -537,6 +540,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../../migrations/045_household_delivery.sql"),
     ),
     (46, include_str!("../../migrations/046_household_links.sql")),
+    (47, include_str!("../../migrations/047_ai_memories.sql")),
 ];
 
 /// The scalar SQL function migration 030 backfills `project_images.image_sha256` with.

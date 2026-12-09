@@ -262,6 +262,169 @@ pub fn delete_messages_after(
     Ok(deleted)
 }
 
+/// One earlier message that matched a search, with where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageHit {
+    pub conversation_id: i64,
+    pub title: Option<String>,
+    /// `YYYY-MM-DD`, from the message's own timestamp.
+    pub date: String,
+    pub snippet: String,
+}
+
+/// Words searched at most, and rows read before they are folded to one hit per conversation.
+const MAX_SEARCH_WORDS: usize = 8;
+const SEARCH_ROW_WINDOW: i64 = 60;
+const MAX_SNIPPET_CHARS: usize = 300;
+/// The shortest word worth matching. Anything shorter matches nearly everything.
+const MIN_SEARCH_WORD_CHARS: usize = 3;
+
+/// `LIKE` patterns for the words of a query: words of three characters or more (split on
+/// whitespace, edge punctuation trimmed), with `%`, `_` and the escape character made literal. Lower-cased only for ASCII, because that is all `LIKE` folds.
+fn like_patterns(query: &str) -> Vec<(String, String)> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+
+    for word in query.split_whitespace() {
+        let word = word.trim_matches(|c: char| ".,;:!?\"'()[]{}".contains(c));
+        if word.chars().count() < MIN_SEARCH_WORD_CHARS {
+            continue;
+        }
+        let word = word.to_ascii_lowercase();
+        if seen.iter().any(|(known, _)| *known == word) {
+            continue;
+        }
+        let escaped = word
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        seen.push((word, format!("%{escaped}%")));
+        if seen.len() == MAX_SEARCH_WORDS {
+            break;
+        }
+    }
+
+    seen
+}
+
+/// Up to `limit` of the best-matching earlier messages with one agent, one per conversation.
+///
+/// Reads `chat` rows only (never a tool exchange) and only conversations of `agent_id`, which also
+/// keeps the Home composer's out, since that is a different agent id. `current_conversation_id`
+/// is left out: the model already has that conversation. A message matches when it, or its
+/// conversation's title, contains any word of the query; more matched words rank first, then the
+/// newest. `LIKE` ignores case for ASCII only, so an accented word must match exactly.
+///
+/// The active dataset's own connection is the only thing it reads.
+pub fn search_messages(
+    conn: &Connection,
+    agent_id: &str,
+    current_conversation_id: i64,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MessageHit>, AppError> {
+    let words = like_patterns(query);
+    if words.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+
+    // Placeholders only: ?1 agent, ?2 conversation to leave out, ?3 row window, ?4.. the patterns.
+    let matches: Vec<String> = (0..words.len())
+        .map(|index| {
+            let slot = index + 4;
+            format!(
+                "(CASE WHEN m.content LIKE ?{slot} ESCAPE '\\' \
+                 OR COALESCE(c.title, '') LIKE ?{slot} ESCAPE '\\' THEN 1 ELSE 0 END)"
+            )
+        })
+        .collect();
+    let sql = format!(
+        "SELECT c.id, c.title, m.created_at, m.content, ({score}) AS score
+         FROM chat_messages m
+         JOIN chat_conversations c ON c.id = m.conversation_id
+         WHERE c.agent_id = ?1 AND c.id <> ?2 AND m.message_type = 'chat' AND ({score}) > 0
+         ORDER BY score DESC, m.id DESC
+         LIMIT ?3",
+        score = matches.join(" + ")
+    );
+
+    let mut bound: Vec<rusqlite::types::Value> = vec![
+        agent_id.to_string().into(),
+        current_conversation_id.into(),
+        SEARCH_ROW_WINDOW.into(),
+    ];
+    bound.extend(words.iter().map(|(_, pattern)| pattern.clone().into()));
+
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(bound), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let needles: Vec<&str> = words.iter().map(|(word, _)| word.as_str()).collect();
+    let mut hits: Vec<MessageHit> = Vec::new();
+    for (conversation_id, title, created_at, content) in rows {
+        if hits
+            .iter()
+            .any(|hit| hit.conversation_id == conversation_id)
+        {
+            continue;
+        }
+        hits.push(MessageHit {
+            conversation_id,
+            title,
+            date: created_at.chars().take(10).collect(),
+            snippet: snippet_around(&content, &needles),
+        });
+        if hits.len() == limit {
+            break;
+        }
+    }
+
+    Ok(hits)
+}
+
+/// At most [`MAX_SNIPPET_CHARS`] characters of `content`, centred on the first matched word.
+fn snippet_around(content: &str, needles: &[&str]) -> String {
+    let characters: Vec<char> = content.chars().collect();
+    if characters.len() <= MAX_SNIPPET_CHARS {
+        return content.to_string();
+    }
+
+    // ASCII lower-casing keeps every character where it was, so an index into the folded copy is
+    // an index into the original.
+    let folded: Vec<char> = characters.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let found = needles
+        .iter()
+        .filter_map(|needle| {
+            let needle: Vec<char> = needle.chars().collect();
+            folded
+                .windows(needle.len())
+                .position(|window| window == needle.as_slice())
+        })
+        .min()
+        .unwrap_or(0);
+
+    let start = found
+        .saturating_sub(MAX_SNIPPET_CHARS / 2)
+        .min(characters.len() - MAX_SNIPPET_CHARS);
+    let mut snippet: String = characters[start..start + MAX_SNIPPET_CHARS]
+        .iter()
+        .collect();
+    if start > 0 {
+        snippet.insert(0, '…');
+    }
+    if start + MAX_SNIPPET_CHARS < characters.len() {
+        snippet.push('…');
+    }
+    snippet
+}
+
 pub fn conversation_exists(conn: &Connection, conversation_id: i64) -> Result<bool, AppError> {
     let result = conn.query_row(
         "SELECT 1 FROM chat_conversations WHERE id = ?1",
@@ -536,6 +699,116 @@ mod tests {
             .unwrap();
 
         assert_eq!(stored, 5);
+    }
+
+    fn conversation_with(conn: &Connection, agent: &str, title: &str, lines: &[&str]) -> i64 {
+        let conv = create_conversation(conn, Some(title), agent).unwrap();
+        for line in lines {
+            insert_message(conn, conv.id, "user", line, "chat").unwrap();
+        }
+        conv.id
+    }
+
+    #[test]
+    fn search_ranks_by_matched_words_then_recency_and_folds_to_one_hit_per_conversation() {
+        let conn = setup_test_db();
+        let one_word = conversation_with(&conn, "budget-helper", "Plans", &["my japan plans"]);
+        let both = conversation_with(
+            &conn,
+            "budget-helper",
+            "Savings",
+            &["saving for the japan trip", "the japan trip again"],
+        );
+        let newer = conversation_with(&conn, "budget-helper", "Later", &["trip money"]);
+        let current = conversation_with(&conn, "budget-helper", "Now", &["japan trip"]);
+
+        let hits = search_messages(&conn, "budget-helper", current, "Japan trip", 5).unwrap();
+
+        let order: Vec<i64> = hits.iter().map(|hit| hit.conversation_id).collect();
+        assert_eq!(order, vec![both, newer, one_word]);
+        assert_eq!(hits[0].title.as_deref(), Some("Savings"));
+        assert_eq!(hits[0].date.len(), 10);
+        assert!(
+            !order.contains(&current),
+            "the current conversation is left out"
+        );
+    }
+
+    #[test]
+    fn search_reads_only_this_agents_chat_rows_and_matches_titles() {
+        let conn = setup_test_db();
+        let current = conversation_with(&conn, "budget-helper", "Now", &["hello"]);
+        conversation_with(
+            &conn,
+            "car-maintenance",
+            "Civic",
+            &["japan trip for the car"],
+        );
+        conversation_with(&conn, "home-composer", "Japan", &["japan trip widget"]);
+        let titled = conversation_with(&conn, "budget-helper", "Japan fund", &["anything at all"]);
+        let tooled = conversation_with(&conn, "budget-helper", "Tools", &["question"]);
+        insert_message(
+            &conn,
+            tooled,
+            "assistant",
+            "{\"v\":1,\"text\":\"japan\"}",
+            "tool_call",
+        )
+        .unwrap();
+        insert_message(&conn, tooled, "user", "japan result", "tool_result").unwrap();
+
+        let hits = search_messages(&conn, "budget-helper", current, "japan", 5).unwrap();
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].conversation_id, titled);
+        assert!(
+            search_messages(&conn, "car-maintenance", current, "japan", 5)
+                .unwrap()
+                .iter()
+                .all(|hit| hit.title.as_deref() == Some("Civic"))
+        );
+    }
+
+    #[test]
+    fn search_escapes_like_wildcards_and_ignores_short_words() {
+        let conn = setup_test_db();
+        let current = conversation_with(&conn, "budget-helper", "Now", &["x"]);
+        let percent = conversation_with(&conn, "budget-helper", "A", &["a 100% sure thing"]);
+        let underscore = conversation_with(&conn, "budget-helper", "B", &["snake_case names"]);
+        conversation_with(&conn, "budget-helper", "C", &["snakeXcase names"]);
+
+        assert!(search_messages(&conn, "budget-helper", current, "%%%", 5)
+            .unwrap()
+            .is_empty());
+        assert!(search_messages(&conn, "budget-helper", current, "_____", 5)
+            .unwrap()
+            .is_empty());
+        assert!(search_messages(&conn, "budget-helper", current, "of in", 5)
+            .unwrap()
+            .is_empty());
+
+        let literal = search_messages(&conn, "budget-helper", current, "snake_case", 5).unwrap();
+        assert_eq!(
+            literal
+                .iter()
+                .map(|hit| hit.conversation_id)
+                .collect::<Vec<_>>(),
+            vec![underscore],
+            "an underscore is a character, not a wildcard"
+        );
+        let sure = search_messages(&conn, "budget-helper", current, "100%", 5).unwrap();
+        assert_eq!(sure.len(), 1);
+        assert_eq!(sure[0].conversation_id, percent);
+    }
+
+    #[test]
+    fn a_snippet_is_at_most_300_characters_around_the_match() {
+        let long = format!("{} needle {}", "a".repeat(500), "b".repeat(500));
+        let snippet = snippet_around(&long, &["needle"]);
+
+        assert!(snippet.contains("needle"));
+        assert!(snippet.chars().count() <= MAX_SNIPPET_CHARS + 2);
+        assert_eq!(snippet_around("short", &["short"]), "short");
     }
 
     #[test]

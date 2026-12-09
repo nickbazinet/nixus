@@ -457,6 +457,53 @@ fn an_account_still_captures_the_chat_exactly_as_before() {
     );
 }
 
+/// What the assistants remember stays on the computer in a household, audit row included: the audit
+/// log is shared there, and a row holding a note's text would publish it. A personal dataset still
+/// syncs both.
+#[test]
+fn a_household_memory_writes_no_sync_log_row_and_a_personal_one_does() {
+    use crate::db::ai_memory::{self, MemoryScope};
+
+    let write = |harness: &Harness| {
+        let note = harness
+            .dataset
+            .write(|tx| ai_memory::create(tx, &MemoryScope::Shared, "prefers short answers"))
+            .expect("the note is stored");
+        ai_memory::record_audit(&harness.dataset, "create", note.id, None, Some(&note));
+        harness
+            .dataset
+            .write(|tx| ai_memory::delete(tx, "budget-helper", note.id))
+            .expect("the note is deleted");
+        ai_memory::record_audit(&harness.dataset, "delete", note.id, Some(&note), None);
+    };
+
+    let shared_home = Harness::in_scope(&household());
+    write(&shared_home);
+    let count: i64 = shared_home
+        .conn()
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))
+        .expect("the log counts");
+    assert_eq!(count, 0, "nothing about a household note may be logged");
+    let audited: i64 = shared_home
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE entity_type = 'ai_memory'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the audit rows count");
+    assert_eq!(
+        audited, 0,
+        "the shared audit log never holds a household note"
+    );
+
+    let mine = Harness::in_scope(&personal());
+    write(&mine);
+    let tables = mine.tables_in_the_log();
+    assert!(tables.contains("ai_memories"), "{tables:?}");
+    assert!(tables.contains("audit_log"), "{tables:?}");
+}
+
 /// AC (the `config` half, through the write path): an allow-listed key travels in a household and
 /// a key outside the list does not — and the one outside gains no derived identity either.
 #[test]

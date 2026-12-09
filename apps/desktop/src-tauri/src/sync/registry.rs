@@ -150,6 +150,9 @@ pub const TABLES: &[TableRule] = &[
     // like a generated income entry, so two computers backfilling it move the money once (AD-2).
     rule("account_transfers", Synced, Some(SurrogateOrTemplate)),
     rule("accounts", Synced, Some(Surrogate)),
+    // What the chat assistants remember. Synced across the user's own computers like the chat
+    // itself, and local-only in a household (`scope::HOUSEHOLD_TABLE_OVERRIDES`).
+    rule("ai_memories", Synced, Some(Surrogate)),
     rule("audit_log", AppendOnly, Some(Surrogate)),
     rule("budget_categories", Synced, Some(Surrogate)),
     rule("budget_groups", Synced, Some(Surrogate)),
@@ -258,6 +261,13 @@ pub const COLUMNS: &[ColumnRule] = &[
     // this row (HD-8), they hold a projection of it.
     column("accounts", "share_with_household", Lww),
     column("accounts", "updated_at", Lww),
+    column("ai_memories", "id", LocalId),
+    // A note never changes scope or agent: to move one, the model deletes it and adds another.
+    column("ai_memories", "scope", Immutable),
+    column("ai_memories", "agent_id", Immutable),
+    column("ai_memories", "content", Lww),
+    column("ai_memories", "created_at", Immutable),
+    column("ai_memories", "updated_at", Lww),
     column("audit_log", "id", LocalId),
     column("audit_log", "entity_type", Immutable),
     // An audit row's `entity_id` is a machine-local integer and is NOT an FK — one column points at
