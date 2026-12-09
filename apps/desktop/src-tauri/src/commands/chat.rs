@@ -202,7 +202,7 @@ fn open_user_turn(
     db_state: &State<'_, DbState>,
     agent_id: &str,
     conversation_id: Option<i64>,
-    message: &str,
+    message: String,
 ) -> Result<(i64, i64), AppError> {
     // Create or use existing conversation
     let conv_id = if let Some(id) = conversation_id {
@@ -346,7 +346,7 @@ async fn drive_turn(
     let finished = tokio::select! {
         biased;
         _ = run.token().cancelled() => None,
-        result = run_model_loop(db_state, agent_id, conv_id, inputs, &tap) => Some(result),
+        result = run_model_loop(State::clone(db_state), agent_id, conv_id, inputs, &tap) => Some(result),
     };
 
     match finished {
@@ -377,7 +377,7 @@ async fn drive_turn(
 }
 
 async fn run_model_loop(
-    db_state: &State<'_, DbState>,
+    db_state: State<'_, DbState>,
     agent_id: &str,
     conv_id: i64,
     inputs: TurnInputs,
@@ -387,9 +387,9 @@ async fn run_model_loop(
 
     // Build context and system prompt
     let spec = agents::spec(agent_id)?;
-    let context = build_context(db_state, agent_id)?;
+    let context = build_context(&db_state, agent_id)?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let household = household_prompt_facts(db_state)?;
+    let household = household_prompt_facts(&db_state)?;
     let system_prompt =
         chat_ai::build_system_prompt(agent_id, &today, &context, household.as_ref())?;
 
@@ -437,7 +437,7 @@ async fn run_model_loop(
                         call_id: call_id.clone(),
                         tool: tool_call.tool.clone(),
                     });
-                    let (result, summary) = execute_tool_call(db_state, &tool_call)?;
+                    let (result, summary) = execute_tool_call(&db_state, &tool_call)?;
                     emit(ChatStreamEvent::ToolFinished {
                         call_id,
                         tool: tool_call.tool,
@@ -527,7 +527,7 @@ pub async fn send_chat_message(
         let run = runs.begin(&turn_id)?;
         let inputs = turn_inputs(&ai_state, &agent_id, attachment_path.as_deref()).await?;
         let (conv_id, user_message_id) =
-            open_user_turn(&db_state, &agent_id, conversation_id, &message)?;
+            open_user_turn(&db_state, &agent_id, conversation_id, message.clone())?;
         emit(ChatStreamEvent::TurnStarted {
             conversation_id: conv_id,
         });
