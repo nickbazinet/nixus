@@ -69,6 +69,26 @@ describe("@nixus/api-bedrock consumption of the shared cloud-AI contract", () =>
     expect(formats).toContain("csv");
   });
 
+  it("compiles a chat request whose system prompt is cache-flagged blocks", () => {
+    const request: CloudAiInvokeRequest = {
+      operation: "chat",
+      system: [
+        { type: "text", text: "stable", cache: true },
+        { type: "text", text: "volatile", cache: true },
+      ],
+      messages: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+      client_request_id: "9f8b1e0c-77a2-4f4e-8a1d-1c9f5b3e2d10",
+    };
+
+    expect(Array.isArray(request.system)).toBe(true);
+    expect(Object.keys(request).sort()).toEqual([
+      "client_request_id",
+      "messages",
+      "operation",
+      "system",
+    ]);
+  });
+
   it("compiles status, frame, and pre-output error fixtures against the same root export", () => {
     const status: CloudAiStatusResponse = {
       premium: false,
@@ -84,6 +104,8 @@ describe("@nixus/api-bedrock consumption of the shared cloud-AI contract", () =>
         stop_reason: "max_tokens",
         input_tokens: 10,
         output_tokens: 20,
+        cache_read_input_tokens: 0,
+        cache_write_input_tokens: 0,
       },
       { type: "error", code: "hosted_unavailable", message: "upstream failed" },
     ];

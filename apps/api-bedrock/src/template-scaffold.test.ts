@@ -396,11 +396,13 @@ describe("AD-4 compute topology", () => {
       "BEDROCK_MODEL_ID",
       "BILLING_TABLE_NAME",
       "DEPLOYMENT_REVISION",
+      "PROMPT_CACHE_ENABLED",
       "TABLE_NAME",
     ]);
     expect(env.TABLE_NAME).toEqual(ref("HostedAiTable"));
     expect(env.BEDROCK_MODEL_ID).toEqual(ref("BedrockModelId"));
     expect(env.DEPLOYMENT_REVISION).toEqual(ref("DeploymentRevision"));
+    expect(env.PROMPT_CACHE_ENABLED).toEqual(ref("PromptCacheEnabled"));
     // The billing table is learned from the deploy-time parameter and never from
     // a resource in this stack, because this stack does not own it (billing AD-17).
     expect(env.BILLING_TABLE_NAME).toEqual(ref("BillingTableName"));
@@ -410,6 +412,16 @@ describe("AD-4 compute topology", () => {
 
     expect(resourcesOfType("AWS::SecretsManager::Secret")).toEqual([]);
     expect(resourcesOfType("AWS::SSM::Parameter")).toEqual([]);
+  });
+
+  /* The kill switch for prompt caching: a closed boolean, on by default, and nothing a
+   * request can influence. It changes cost only, never the model or the quota. */
+  it("exposes prompt caching as a closed true/false kill switch that defaults on", () => {
+    expect(PARAMETERS.PromptCacheEnabled).toMatchObject({
+      Type: "String",
+      Default: "true",
+      AllowedValues: ["true", "false"],
+    });
   });
 
   it("requires a full Git commit SHA as the deployment revision", () => {

@@ -93,6 +93,14 @@ const TEXT_ONLY_OPERATIONS: readonly CloudAiOperation[] = [
   "trends_insight",
 ];
 
+/** Two cached blocks leave Bedrock's fourth checkpoint slot for the server's own message
+ *  checkpoint and one for tools in a later phase. */
+const MAX_SYSTEM_BLOCKS = 3;
+const MAX_CACHED_SYSTEM_BLOCKS = 2;
+const CACHE_TTL_BY_POSITION: readonly CacheTtl[] = ["1h", "5m"];
+/** Only chat repeats its prompt within the cache lifetime; elsewhere a write is a pure surcharge. */
+const CACHEABLE_OPERATIONS: readonly CloudAiOperation[] = ["chat"];
+
 const REQUEST_FIELDS = [
   "operation",
   "system",
@@ -126,9 +134,19 @@ export interface PreparedMessage {
   readonly content: readonly PreparedContent[];
 }
 
+/** The server's own lifetimes: a client can ask for a checkpoint, never choose how long it lives. */
+export type CacheTtl = "1h" | "5m";
+
+export interface PreparedSystemBlock {
+  readonly text: string;
+  /** Present when a checkpoint follows this block. */
+  readonly cacheTtl?: CacheTtl;
+}
+
 export interface PreparedInvokeRequest {
   readonly operation: CloudAiOperation;
-  readonly system: string;
+  /** A string `system` becomes one uncached block, so old clients are handled exactly as before. */
+  readonly system: readonly PreparedSystemBlock[];
   readonly clientRequestId: string;
   readonly messages: readonly PreparedMessage[];
   readonly limits: OperationLimits;
@@ -314,10 +332,68 @@ function validateContentBlock(
   };
 }
 
-function isFailure(
-  value: PreparedContent | PreOutputFailure
-): value is PreOutputFailure {
-  return "code" in value;
+function isFailure<T extends object>(value: T | PreOutputFailure): value is PreOutputFailure {
+  return "code" in value && "status" in value;
+}
+
+function badSystem(message: string): PreOutputFailure {
+  return { code: "validation", status: 400, message };
+}
+
+/**
+ * AD-8 amendment: `system` is a string, or 1-3 closed text blocks of which at most two
+ * carry `cache` and only `chat` may carry any. Runs before any reservation, so a refused
+ * block form is never charged. Messages name positions and shapes only (AD-11).
+ */
+function validateSystem(
+  raw: unknown,
+  operation: CloudAiOperation
+): readonly PreparedSystemBlock[] | PreOutputFailure {
+  if (typeof raw === "string") return [{ text: raw }];
+
+  if (!Array.isArray(raw)) {
+    return badSystem("system must be a string or an array of text blocks.");
+  }
+  if (raw.length === 0 || raw.length > MAX_SYSTEM_BLOCKS) {
+    return badSystem(`system must have between 1 and ${MAX_SYSTEM_BLOCKS} blocks.`);
+  }
+
+  const blocks: PreparedSystemBlock[] = [];
+  let cached = 0;
+
+  for (const [index, block] of raw.entries()) {
+    const where = `system[${index}]`;
+    if (!isPlainObject(block)) return badSystem(`${where} is not an object.`);
+
+    const extra = unknownFields(block, ["type", "text", "cache"]);
+    if (extra.length > 0) {
+      return badSystem(`${where} has unknown field(s): ${extra.join(", ")}.`);
+    }
+    if (block.type !== "text") return badSystem(`${where} type must be 'text'.`);
+    if (typeof block.text !== "string" || block.text.length === 0) {
+      return badSystem(`${where} text must be a non-empty string.`);
+    }
+    if (block.cache !== undefined && block.cache !== true) {
+      return badSystem(`${where} cache must be true when present.`);
+    }
+
+    if (block.cache === true) {
+      if (!CACHEABLE_OPERATIONS.includes(operation)) {
+        return badSystem(`${where} cache is not permitted for operation '${operation}'.`);
+      }
+      if (cached >= MAX_CACHED_SYSTEM_BLOCKS) {
+        return badSystem(
+          `system has more than ${MAX_CACHED_SYSTEM_BLOCKS} cache blocks.`
+        );
+      }
+      blocks.push({ text: block.text, cacheTtl: CACHE_TTL_BY_POSITION[cached]! });
+      cached += 1;
+    } else {
+      blocks.push({ text: block.text });
+    }
+  }
+
+  return blocks;
 }
 
 function isMedia(block: PreparedContent): boolean {
@@ -484,9 +560,8 @@ export function validateInvokeRequest(rawBody: string | undefined): ValidationRe
   }
   const typedOperation = operation as CloudAiOperation;
 
-  if (typeof parsed.system !== "string") {
-    return invalid("system must be a string.");
-  }
+  const system = validateSystem(parsed.system, typedOperation);
+  if (isFailure(system)) return { ok: false, failure: system };
 
   const clientRequestId = parsed.client_request_id;
   if (typeof clientRequestId !== "string" || !UUID_PATTERN.test(clientRequestId)) {
@@ -563,7 +638,7 @@ export function validateInvokeRequest(rawBody: string | undefined): ValidationRe
     ok: true,
     value: {
       operation: typedOperation,
-      system: parsed.system,
+      system,
       clientRequestId,
       messages,
       limits,

@@ -107,6 +107,17 @@ Parameters:
       undeployable rather than merely unintended.
     AllowedValues:
       - 'arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6*'
+  PromptCacheEnabled:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: >-
+      Kill switch for Bedrock prompt caching on chat. When 'false' the service still
+      accepts `cache` flags on a chat system prompt but places no cache checkpoint, so
+      every call is billed as uncached input. Turning it off needs a deploy and no
+      desktop release. Quota, the model and the wire contract are unaffected.
   DeploymentRevision:
     Type: String
     AllowedPattern: '^[0-9a-f]{40}$'
@@ -408,6 +419,7 @@ Resources:
           TABLE_NAME: !Ref HostedAiTable
           BILLING_TABLE_NAME: !Ref BillingTableName
           BEDROCK_MODEL_ID: !Ref BedrockModelId
+          PROMPT_CACHE_ENABLED: !Ref PromptCacheEnabled
           DEPLOYMENT_REVISION: !Ref DeploymentRevision
       Events:
         Status:

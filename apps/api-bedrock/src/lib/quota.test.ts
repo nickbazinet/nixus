@@ -271,6 +271,8 @@ describe("finalize records the outcome without moving the net authority", () => 
       outcome: "completed",
       inputTokens: 120,
       outputTokens: 45,
+      cacheReadInputTokens: 2048,
+      cacheWriteInputTokens: 512,
       now: NOW,
     });
 
@@ -287,6 +289,14 @@ describe("finalize records the outcome without moving the net authority", () => 
       expect(names["#settled_counter"]).toBe("settled_chat_count");
       expect(item.Update.ExpressionAttributeValues[":input_tokens"]).toBe(120);
       expect(item.Update.ExpressionAttributeValues[":output_tokens"]).toBe(45);
+      expect(item.Update.ExpressionAttributeValues[":cache_read"]).toBe(2048);
+      expect(item.Update.ExpressionAttributeValues[":cache_write"]).toBe(512);
+      expect(item.Update.ExpressionAttributeNames["#cache_read_input_tokens"]).toBe(
+        "cache_read_input_tokens"
+      );
+      expect(item.Update.UpdateExpression).toContain(
+        "#cache_read_input_tokens :cache_read"
+      );
     }
   });
 
@@ -299,6 +309,8 @@ describe("finalize records the outcome without moving the net authority", () => 
       outcome: "completed",
       inputTokens: 1,
       outputTokens: 1,
+      cacheReadInputTokens: 0,
+      cacheWriteInputTokens: 0,
       now: NOW,
     });
     await finalizeQuotaUnit({
@@ -307,6 +319,8 @@ describe("finalize records the outcome without moving the net authority", () => 
       outcome: "failed_after_commit",
       inputTokens: 1,
       outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheWriteInputTokens: 0,
       now: NOW,
     });
 
@@ -330,6 +344,8 @@ describe("finalize records the outcome without moving the net authority", () => 
       outcome: "failed_after_commit",
       inputTokens: 90,
       outputTokens: 12,
+      cacheReadInputTokens: 0,
+      cacheWriteInputTokens: 0,
       now: NOW,
     });
 
@@ -378,6 +394,8 @@ describe("all three transaction kinds address the same period", () => {
       outcome: "completed",
       inputTokens: 1,
       outputTokens: 1,
+      cacheReadInputTokens: 0,
+      cacheWriteInputTokens: 0,
       now: new Date("2026-09-01T00:00:03Z"),
     });
 

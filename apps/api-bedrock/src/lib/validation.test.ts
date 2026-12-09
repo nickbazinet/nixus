@@ -143,10 +143,97 @@ describe("closed top-level schema", () => {
     }
   });
 
-  it("requires system to be a string but permits an empty one", () => {
+  it("requires system to be a string or blocks, and permits an empty string", () => {
     expect(expectFailure(chatBody({ system: 42 })).code).toBe("validation");
     expect(expectFailure(chatBody({ system: null })).code).toBe("validation");
-    expect(expectSuccess(chatBody({ system: "" })).system).toBe("");
+    expect(expectSuccess(chatBody({ system: "" })).system).toEqual([{ text: "" }]);
+  });
+
+  describe("system blocks", () => {
+    const block = (text: string, cache?: unknown) => ({
+      type: "text",
+      text,
+      ...(cache === undefined ? {} : { cache }),
+    });
+
+    it("turns a string into one uncached block", () => {
+      expect(expectSuccess(chatBody()).system).toEqual([
+        { text: "You are a budgeting assistant." },
+      ]);
+    });
+
+    it("gives the first cached block 1h and the second 5m, whatever sits between", () => {
+      const system = expectSuccess(
+        chatBody({
+          system: [block("stable", true), block("plain"), block("volatile", true)],
+        })
+      ).system;
+
+      expect(system).toEqual([
+        { text: "stable", cacheTtl: "1h" },
+        { text: "plain" },
+        { text: "volatile", cacheTtl: "5m" },
+      ]);
+    });
+
+    it("refuses a third cached block, an empty array and more than three blocks", () => {
+      const three = [block("a", true), block("b", true), block("c", true)];
+      expect(expectFailure(chatBody({ system: three })).code).toBe("validation");
+      expect(expectFailure(chatBody({ system: [] })).code).toBe("validation");
+      expect(
+        expectFailure(
+          chatBody({ system: [block("a"), block("b"), block("c"), block("d")] })
+        ).code
+      ).toBe("validation");
+    });
+
+    it("refuses unknown block fields, a non-text type, empty text and a falsy cache flag", () => {
+      for (const bad of [
+        { ...block("a"), ttl: "1h" },
+        { type: "image", text: "a" },
+        block(""),
+        block("a", false),
+        block("a", "1h"),
+        "a string, not a block",
+      ]) {
+        expect(expectFailure(chatBody({ system: [bad] })).code).toBe("validation");
+      }
+    });
+
+    it("refuses cache on every operation but chat, without echoing the block", () => {
+      const failure = expectFailure(
+        JSON.stringify({
+          operation: "trends_insight",
+          system: [block("SECRET-PROMPT", true)],
+          messages: [{ role: "user", content: [{ type: "text", text: "x" }] }],
+          client_request_id: REQUEST_ID,
+        })
+      );
+
+      expect(failure.code).toBe("validation");
+      expect(failure.message).not.toContain("SECRET-PROMPT");
+    });
+
+    it("accepts uncached blocks on a non-chat operation", () => {
+      const value = expectSuccess(
+        JSON.stringify({
+          operation: "project_advice",
+          system: [block("plain")],
+          messages: [{ role: "user", content: [{ type: "text", text: "x" }] }],
+          client_request_id: REQUEST_ID,
+        })
+      );
+
+      expect(value.system).toEqual([{ text: "plain" }]);
+    });
+
+    it("keeps the request to exactly four top-level fields", () => {
+      const failure = expectFailure(
+        chatBody({ system: [block("a", true)], model: "x" })
+      );
+
+      expect(failure.message).toContain("model");
+    });
   });
 
   it("requires client_request_id to be a UUID and never uses it as an idempotency token", () => {

@@ -52,14 +52,28 @@ export interface CloudAiMessage {
 }
 
 /**
+ * One block of a chat system prompt. `cache` asks for the prompt up to and including this
+ * block to be cached; it never picks a lifetime, because the server owns those (the first
+ * cached block gets one hour, the second five minutes). Accepted for `chat` only.
+ */
+export interface CloudAiSystemBlock {
+  readonly type: "text";
+  readonly text: string;
+  readonly cache?: true;
+}
+
+/**
  * `POST /v1/ai/invoke` request body. Closed: unknown top-level fields are rejected
  * server-side, and neither a model id nor a token limit exists here — those are
  * server-owned. `client_request_id` is a UUIDv4 used for tracing only, never as an
  * auth or idempotency token.
+ *
+ * `system` is a plain string, or blocks. A string is always valid and is what every
+ * operation but `chat` sends.
  */
 export interface CloudAiInvokeRequest {
   readonly operation: CloudAiOperation;
-  readonly system: string;
+  readonly system: string | readonly CloudAiSystemBlock[];
   readonly messages: readonly CloudAiMessage[];
   readonly client_request_id: string;
 }
@@ -120,8 +134,12 @@ export interface CloudAiDeltaFrame {
 export interface CloudAiEndFrame {
   readonly type: "end";
   readonly stop_reason: CloudAiStopReason;
+  /** With prompt caching this counts only uncached input. */
   readonly input_tokens: number;
   readonly output_tokens: number;
+  /** Observability only: never a gate and never a bill. Zero when nothing was cached. */
+  readonly cache_read_input_tokens: number;
+  readonly cache_write_input_tokens: number;
 }
 
 /** Terminal in-band failure; only possible after `meta` has been sent. */

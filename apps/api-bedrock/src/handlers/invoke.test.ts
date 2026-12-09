@@ -94,7 +94,7 @@ function fakeBedrock(options: FakeBedrockOptions = {}) {
           { kind: "message_start" },
           { kind: "delta", text: "hello" },
           { kind: "stop", stopReason: "end_turn" },
-          { kind: "usage", inputTokens: 100, outputTokens: 7 },
+          { kind: "usage", inputTokens: 100, outputTokens: 7, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 },
         ])
       );
     },
@@ -232,6 +232,24 @@ describe("AD-8 step 0 and 1 reject before any AWS call", () => {
 
     expect(sink.status).toBe(400);
     expect(sink.json.error).toMatchObject({ code: "validation" });
+    expect(client.transactions).toHaveLength(0);
+    expect(bedrock.streamed).toHaveLength(0);
+  });
+
+  it("rejects a cache block on a non-chat operation with 400, before any reservation", async () => {
+    const { promise, bedrock } = run({
+      body: JSON.stringify({
+        operation: "project_advice",
+        system: [{ type: "text", text: "s", cache: true }],
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+        client_request_id: CLIENT_REQUEST_ID,
+      }),
+    });
+    await promise;
+
+    expect(sink.status).toBe(400);
+    expect(sink.json.error).toMatchObject({ code: "validation" });
+    expect(client.sent).toHaveLength(0);
     expect(client.transactions).toHaveLength(0);
     expect(bedrock.streamed).toHaveLength(0);
   });
@@ -619,7 +637,9 @@ describe("input size is bounded from the request, before any reservation", () =>
     const { promise, bedrock } = run();
     await promise;
 
-    expect(bedrock.streamed[0]!.system).toBe("You are a budgeting assistant.");
+    expect(bedrock.streamed[0]!.system).toEqual([
+      { text: "You are a budgeting assistant." },
+    ]);
     expect(bedrock.streamed[0]!.messages).toEqual([
       { role: "user", content: [{ type: "text", text: "hi" }] },
     ]);
@@ -727,7 +747,7 @@ describe("messageStart is the exact commit event", () => {
         { kind: "delta", text: "a" },
         { kind: "delta", text: "b" },
         { kind: "stop", stopReason: "end_turn" },
-        { kind: "usage", inputTokens: 120, outputTokens: 9 },
+        { kind: "usage", inputTokens: 120, outputTokens: 9, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 },
       ],
     });
     await promise;
@@ -736,7 +756,14 @@ describe("messageStart is the exact commit event", () => {
       { type: "meta", operation: "chat", request_id: REQUEST_ID },
       { type: "delta", text: "a" },
       { type: "delta", text: "b" },
-      { type: "end", stop_reason: "end_turn", input_tokens: 120, output_tokens: 9 },
+      {
+        type: "end",
+        stop_reason: "end_turn",
+        input_tokens: 120,
+        output_tokens: 9,
+        cache_read_input_tokens: 0,
+        cache_write_input_tokens: 0,
+      },
     ]);
     expect(sink.body.endsWith("\n")).toBe(true);
     for (const line of sink.body.split("\n").filter(Boolean)) {
@@ -753,7 +780,7 @@ describe("messageStart is the exact commit event", () => {
         { kind: "message_start" },
         { kind: "delta", text: "truncated" },
         { kind: "stop", stopReason: "max_tokens" },
-        { kind: "usage", inputTokens: 10, outputTokens: 4096 },
+        { kind: "usage", inputTokens: 10, outputTokens: 4096, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 },
       ],
     });
     await promise;
@@ -867,7 +894,7 @@ describe("finalize settles a completed invocation", () => {
       events: [
         { kind: "message_start" },
         { kind: "stop", stopReason: "end_turn" },
-        { kind: "usage", inputTokens: 111, outputTokens: 22 },
+        { kind: "usage", inputTokens: 111, outputTokens: 22, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 },
       ],
     });
     await promise;
@@ -896,6 +923,66 @@ describe("finalize settles a completed invocation", () => {
     }
   });
 
+  it("carries the cache counts into the end frame, the log and the finalize counters", async () => {
+    const logged: string[] = [];
+    vi.mocked(console.log).mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    queueEligible();
+    client.queueOk().queueOk();
+
+    const { promise, bedrock } = run({
+      body: chatBody({
+        system: [
+          { type: "text", text: "stable", cache: true },
+          { type: "text", text: "volatile", cache: true },
+        ],
+      }),
+      events: [
+        { kind: "message_start" },
+        { kind: "stop", stopReason: "end_turn" },
+        {
+          kind: "usage",
+          inputTokens: 30,
+          outputTokens: 8,
+          cacheReadInputTokens: 2048,
+          cacheWriteInputTokens: 512,
+        },
+      ],
+    });
+    await promise;
+
+    expect(bedrock.streamed[0]!.operation).toBe("chat");
+    expect(bedrock.streamed[0]!.system).toEqual([
+      { text: "stable", cacheTtl: "1h" },
+      { text: "volatile", cacheTtl: "5m" },
+    ]);
+    expect(sink.frames.at(-1)).toEqual({
+      type: "end",
+      stop_reason: "end_turn",
+      input_tokens: 30,
+      output_tokens: 8,
+      cache_read_input_tokens: 2048,
+      cache_write_input_tokens: 512,
+    });
+    expect(
+      logged
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .find((entry) => entry.event === "invoke_completed")
+    ).toMatchObject({
+      cache_read_input_tokens: 2048,
+      cache_write_input_tokens: 512,
+    });
+
+    const finalize = client.transactions[1]!.input.TransactItems as {
+      Update: { ExpressionAttributeValues: Record<string, unknown> };
+    }[];
+    for (const item of finalize) {
+      expect(item.Update.ExpressionAttributeValues[":cache_read"]).toBe(2048);
+      expect(item.Update.ExpressionAttributeValues[":cache_write"]).toBe(512);
+    }
+  });
+
   /* Token counts are observability, not billing: a stream that reports no usage costs
    * the same one unit, and the counters simply report zero rather than being estimated. */
   it("reports zero tokens when the stream reports no usage, and still charges one unit", async () => {
@@ -915,6 +1002,8 @@ describe("finalize settles a completed invocation", () => {
       stop_reason: "end_turn",
       input_tokens: 0,
       output_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_write_input_tokens: 0,
     });
   });
 
@@ -1077,6 +1166,8 @@ describe("privacy-safe failures (AD-11)", () => {
       stop_reason: "end_turn",
       input_tokens: 100,
       output_tokens: 7,
+      cache_read_input_tokens: 0,
+      cache_write_input_tokens: 0,
     });
   });
 

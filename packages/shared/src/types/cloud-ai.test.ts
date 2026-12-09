@@ -10,6 +10,7 @@ import type {
   CloudAiOperation,
   CloudAiStatusResponse,
   CloudAiStopReason,
+  CloudAiSystemBlock,
 } from "./cloud-ai";
 
 /* A `Record<Union, true>` is the compile-time lock on a closed union: adding a
@@ -58,7 +59,7 @@ function frameFamily(frame: CloudAiFrame): string {
     case "delta":
       return `delta:${frame.text}`;
     case "end":
-      return `end:${frame.stop_reason}:${frame.input_tokens}:${frame.output_tokens}`;
+      return `end:${frame.stop_reason}:${frame.input_tokens}:${frame.output_tokens}:${frame.cache_read_input_tokens}:${frame.cache_write_input_tokens}`;
     case "error":
       return `error:${frame.code}:${frame.message}`;
     default:
@@ -116,6 +117,20 @@ describe("CloudAiInvokeRequest", () => {
     );
   });
 
+  it("accepts a plain string or cache-flagged blocks for `system`, with the same four keys", () => {
+    const blocks: readonly CloudAiSystemBlock[] = [
+      { type: "text", text: "stable instructions", cache: true },
+      { type: "text", text: "today and the user's data", cache: true },
+    ];
+    const plain = invokeRequest("chat");
+    const blocked: CloudAiInvokeRequest = { ...plain, system: blocks };
+
+    expect(typeof plain.system).toBe("string");
+    expect(Array.isArray(blocked.system)).toBe(true);
+    expect(Object.keys(blocked).sort()).toEqual(Object.keys(plain).sort());
+    expect(Object.keys(blocks[0]!).sort()).toEqual(["cache", "text", "type"]);
+  });
+
   it("carries no client-selected model or token controls", () => {
     expect(Object.keys(invokeRequest("chat")).sort()).toEqual([
       "client_request_id",
@@ -162,6 +177,8 @@ describe("CloudAiFrame", () => {
         stop_reason: "end_turn",
         input_tokens: 1200,
         output_tokens: 340,
+        cache_read_input_tokens: 2048,
+        cache_write_input_tokens: 0,
       },
       { type: "error", code: "hosted_unavailable", message: "upstream failed" },
     ];
@@ -169,7 +186,7 @@ describe("CloudAiFrame", () => {
     expect(frames.map(frameFamily)).toEqual([
       "meta:chat:req-1",
       "delta:Groceries",
-      "end:end_turn:1200:340",
+      "end:end_turn:1200:340:2048:0",
       "error:hosted_unavailable:upstream failed",
     ]);
   });
@@ -180,16 +197,18 @@ describe("CloudAiFrame", () => {
       stop_reason,
       input_tokens: 1,
       output_tokens: 1,
+      cache_read_input_tokens: 0,
+      cache_write_input_tokens: 0,
     }));
 
     expect(ends.map(frameFamily)).toEqual([
-      "end:end_turn:1:1",
-      "end:max_tokens:1:1",
-      "end:stop_sequence:1:1",
-      "end:content_filtered:1:1",
-      "end:guardrail_intervened:1:1",
-      "end:model_context_window_exceeded:1:1",
-      "end:other:1:1",
+      "end:end_turn:1:1:0:0",
+      "end:max_tokens:1:1:0:0",
+      "end:stop_sequence:1:1:0:0",
+      "end:content_filtered:1:1:0:0",
+      "end:guardrail_intervened:1:1:0:0",
+      "end:model_context_window_exceeded:1:1:0:0",
+      "end:other:1:1:0:0",
     ]);
   });
 });

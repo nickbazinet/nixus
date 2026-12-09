@@ -29,6 +29,8 @@ export const REFUND_COUNT = "refund_count";
 export const COMPLETED_COUNT = "completed_count";
 export const FAILED_AFTER_COMMIT_COUNT = "failed_after_commit_count";
 export const INPUT_TOKENS = "input_tokens";
+export const CACHE_READ_INPUT_TOKENS = "cache_read_input_tokens";
+export const CACHE_WRITE_INPUT_TOKENS = "cache_write_input_tokens";
 export const OUTPUT_TOKENS = "output_tokens";
 
 export function settledCounterName(operation: CloudAiOperation): string {
@@ -267,9 +269,21 @@ export async function finalizeQuotaUnit(args: {
   readonly outcome: FinalizeOutcome;
   readonly inputTokens: number;
   readonly outputTokens: number;
+  /** Observability counters beside the token ones: never a gate and never a bill (AD-5). */
+  readonly cacheReadInputTokens: number;
+  readonly cacheWriteInputTokens: number;
   readonly now: Date;
 }): Promise<void> {
-  const { context, operation, outcome, inputTokens, outputTokens, now } = args;
+  const {
+    context,
+    operation,
+    outcome,
+    inputTokens,
+    outputTokens,
+    cacheReadInputTokens,
+    cacheWriteInputTokens,
+    now,
+  } = args;
 
   const outcomeCounter =
     outcome === "completed" ? COMPLETED_COUNT : FAILED_AFTER_COMMIT_COUNT;
@@ -282,18 +296,23 @@ export async function finalizeQuotaUnit(args: {
       UpdateExpression:
         "SET #updated_at = :updated_at " +
         `ADD #outcome_counter :one, #settled_counter :one, ` +
-        `#${INPUT_TOKENS} :input_tokens, #${OUTPUT_TOKENS} :output_tokens`,
+        `#${INPUT_TOKENS} :input_tokens, #${OUTPUT_TOKENS} :output_tokens, ` +
+        `#${CACHE_READ_INPUT_TOKENS} :cache_read, #${CACHE_WRITE_INPUT_TOKENS} :cache_write`,
       ExpressionAttributeNames: {
         "#updated_at": "updated_at",
         "#outcome_counter": outcomeCounter,
         "#settled_counter": settledCounter,
         [`#${INPUT_TOKENS}`]: INPUT_TOKENS,
         [`#${OUTPUT_TOKENS}`]: OUTPUT_TOKENS,
+        [`#${CACHE_READ_INPUT_TOKENS}`]: CACHE_READ_INPUT_TOKENS,
+        [`#${CACHE_WRITE_INPUT_TOKENS}`]: CACHE_WRITE_INPUT_TOKENS,
       },
       ExpressionAttributeValues: {
         ":one": 1,
         ":input_tokens": inputTokens,
         ":output_tokens": outputTokens,
+        ":cache_read": cacheReadInputTokens,
+        ":cache_write": cacheWriteInputTokens,
         ":updated_at": now.toISOString(),
       },
     },

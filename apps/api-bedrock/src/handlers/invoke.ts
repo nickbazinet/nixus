@@ -328,6 +328,8 @@ export async function handleInvoke(
   let stopReason: CloudAiStopReason = "other";
   let inputTokens = 0;
   let outputTokens = 0;
+  let cacheReadInputTokens = 0;
+  let cacheWriteInputTokens = 0;
 
   try {
     for (let attempt = 0; attempt < 2 && !reserved; attempt += 1) {
@@ -365,6 +367,7 @@ export async function handleInvoke(
     }
 
     const stream = bedrock.converseStream({
+      operation,
       system: request.system,
       messages: request.messages,
       maxOutputTokens: request.limits.outputTokens,
@@ -389,6 +392,8 @@ export async function handleInvoke(
         case "usage":
           if (event.inputTokens > 0) inputTokens = event.inputTokens;
           outputTokens = event.outputTokens;
+          cacheReadInputTokens = event.cacheReadInputTokens;
+          cacheWriteInputTokens = event.cacheWriteInputTokens;
           break;
       }
     }
@@ -404,6 +409,8 @@ export async function handleInvoke(
       stop_reason: stopReason,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
+      cache_read_input_tokens: cacheReadInputTokens,
+      cache_write_input_tokens: cacheWriteInputTokens,
     });
     endWritten = true;
     console.log(
@@ -416,6 +423,8 @@ export async function handleInvoke(
         stop_reason: stopReason,
         input_tokens: inputTokens,
         output_tokens: outputTokens,
+        cache_read_input_tokens: cacheReadInputTokens,
+        cache_write_input_tokens: cacheWriteInputTokens,
       })
     );
   } catch (error) {
@@ -474,6 +483,8 @@ export async function handleInvoke(
           outcome: endWritten ? "completed" : "failed_after_commit",
           inputTokens,
           outputTokens,
+          cacheReadInputTokens,
+          cacheWriteInputTokens,
           now: now(),
         });
       } catch (finalizeError) {

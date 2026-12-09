@@ -8,11 +8,12 @@ import type {
   SystemContentBlock,
 } from "@aws-sdk/client-bedrock-runtime";
 
-import type { CloudAiStopReason } from "@nixus/shared";
+import type { CloudAiOperation, CloudAiStopReason } from "@nixus/shared";
 
 import {
   type PreparedContent,
   type PreparedMessage,
+  type PreparedSystemBlock,
 } from "./validation.ts";
 
 /*
@@ -28,12 +29,16 @@ export type BedrockStreamEvent =
   | { readonly kind: "stop"; readonly stopReason: CloudAiStopReason }
   | {
       readonly kind: "usage";
+      /** With prompt caching, uncached input only. */
       readonly inputTokens: number;
       readonly outputTokens: number;
+      readonly cacheReadInputTokens: number;
+      readonly cacheWriteInputTokens: number;
     };
 
 export interface ConverseStreamArgs {
-  readonly system: string;
+  readonly operation: CloudAiOperation;
+  readonly system: readonly PreparedSystemBlock[];
   readonly messages: readonly PreparedMessage[];
   readonly maxOutputTokens: number;
   readonly abortSignal?: AbortSignal;
@@ -70,12 +75,32 @@ export function normalizeStopReason(
   return STOP_REASONS.get(reason) ?? "other";
 }
 
+/**
+ * The kill switch for prompt caching (`PromptCacheEnabled` in the template). Anything but
+ * the literal "false" keeps caching on, which is the template default. When off, `cache`
+ * flags are still accepted and simply place no checkpoint.
+ */
+export function promptCacheEnabled(): boolean {
+  return process.env.PROMPT_CACHE_ENABLED !== "false";
+}
+
 export function toConverseSystem(
-  system: string
+  system: readonly PreparedSystemBlock[],
+  cacheEnabled: boolean = promptCacheEnabled()
 ): SystemContentBlock[] | undefined {
-  // Bedrock rejects an empty system block; the contract permits an empty string,
-  // so an empty prompt means "no system block" rather than a malformed call.
-  return system.length === 0 ? undefined : [{ text: system }];
+  const out: SystemContentBlock[] = [];
+  for (const block of system) {
+    // Bedrock rejects an empty system block; the contract permits an empty string,
+    // so an empty prompt means "no system block" rather than a malformed call.
+    if (block.text.length === 0) continue;
+    out.push({ text: block.text });
+    // A checkpoint is placed after the text it caches. The server picks the lifetime, and
+    // the 1h block always precedes the 5m one, which is the order Bedrock requires.
+    if (cacheEnabled && block.cacheTtl !== undefined) {
+      out.push({ cachePoint: { type: "default", ttl: block.cacheTtl } });
+    }
+  }
+  return out.length === 0 ? undefined : out;
 }
 
 function toConverseContent(block: PreparedContent): ContentBlock {
@@ -100,12 +125,29 @@ function toConverseContent(block: PreparedContent): ContentBlock {
 }
 
 export function toConverseMessages(
-  messages: readonly PreparedMessage[]
+  messages: readonly PreparedMessage[],
+  cacheLastMessage: boolean = false
 ): Message[] {
-  return messages.map((message) => ({
+  const converse: Message[] = messages.map((message) => ({
     role: message.role,
     content: message.content.map(toConverseContent),
   }));
+
+  // The server's own 5-minute checkpoint on the newest message: the next call of a tool
+  // turn, and a quick follow-up, both start with everything up to here.
+  const last = converse.at(-1);
+  if (cacheLastMessage && last?.content !== undefined) {
+    last.content.push({ cachePoint: { type: "default", ttl: "5m" } });
+  }
+  return converse;
+}
+
+/** Chat only: any other operation is a single call, so a write would never be read. */
+export function cachesMessages(
+  operation: CloudAiOperation,
+  cacheEnabled: boolean = promptCacheEnabled()
+): boolean {
+  return cacheEnabled && operation === "chat";
 }
 
 export function modelId(): string {
@@ -136,8 +178,8 @@ export function setRuntimeClientForTesting(
 
 export function createBedrockPort(): BedrockPort {
   return {
-    converseStream({ system, messages, maxOutputTokens, abortSignal }) {
-      return streamConverse({ system, messages, maxOutputTokens, abortSignal });
+    converseStream(args) {
+      return streamConverse(args);
     },
   };
 }
@@ -145,13 +187,14 @@ export function createBedrockPort(): BedrockPort {
 async function* streamConverse(
   args: ConverseStreamArgs
 ): AsyncGenerator<BedrockStreamEvent> {
-  const { system, messages, maxOutputTokens, abortSignal } = args;
+  const { operation, system, messages, maxOutputTokens, abortSignal } = args;
+  const cacheEnabled = promptCacheEnabled();
 
   const response = await getRuntimeClient().send(
     new ConverseStreamCommand({
       modelId: modelId(),
-      system: toConverseSystem(system),
-      messages: toConverseMessages(messages),
+      system: toConverseSystem(system, cacheEnabled),
+      messages: toConverseMessages(messages, cachesMessages(operation, cacheEnabled)),
       // Output ceilings are enforced by the Converse call itself, never by the
       // client, and a max_tokens stop is reported explicitly in the end frame.
       inferenceConfig: { maxTokens: maxOutputTokens },
@@ -216,6 +259,8 @@ export async function* normalizeConverseStream(
         kind: "usage",
         inputTokens: finiteOrZero(fieldOf(usage, "inputTokens")),
         outputTokens: finiteOrZero(fieldOf(usage, "outputTokens")),
+        cacheReadInputTokens: finiteOrZero(fieldOf(usage, "cacheReadInputTokens")),
+        cacheWriteInputTokens: finiteOrZero(fieldOf(usage, "cacheWriteInputTokens")),
       };
     }
   }

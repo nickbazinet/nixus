@@ -274,6 +274,7 @@ jobs:
               "BedrockModelId=${APPROVED_BEDROCK_MODEL_ID}" \
               "BedrockInferenceProfileArn=${BEDROCK_INFERENCE_PROFILE_ARN}" \
               "BedrockFoundationModelArnPattern=${APPROVED_BEDROCK_FOUNDATION_MODEL_ARN_PATTERN}" \
+              "PromptCacheEnabled=${PROMPT_CACHE_ENABLED}" \
               "DeploymentRevision=${GITHUB_SHA}"
         env:
           AWS_DEFAULT_REGION: us-east-1
@@ -302,6 +303,9 @@ jobs:
           # builds from it - masking the name would buy nothing and would hide it
           # from the deploy log an operator reads to confirm the right table.
           BILLING_TABLE_NAME: ${{ vars.BILLING_TABLE_NAME }}
+          # The prompt-cache kill switch. Unset means on; set the `production` variable to
+          # `false` and re-run the workflow to turn caching off (runbook, prompt caching).
+          PROMPT_CACHE_ENABLED: ${{ vars.PROMPT_CACHE_ENABLED || 'true' }}
           BEDROCK_INFERENCE_PROFILE_ARN: ${{ secrets.BEDROCK_INFERENCE_PROFILE_ARN }}
 
       # Proves the function is UNRESERVED, which is not the same as reserved-zero.
