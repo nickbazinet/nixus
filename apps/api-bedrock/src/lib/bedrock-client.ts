@@ -142,12 +142,21 @@ export function toConverseMessages(
   return converse;
 }
 
-/** Chat only: any other operation is a single call, so a write would never be read. */
+/**
+ * Chat only (any other operation is a single call, so a write would never be read), and only
+ * when the request asked for caching with a `cache` block. A string `system` is an older
+ * desktop: it keeps getting exactly the call it always did, with no checkpoint anywhere.
+ */
 export function cachesMessages(
   operation: CloudAiOperation,
+  system: readonly PreparedSystemBlock[],
   cacheEnabled: boolean = promptCacheEnabled()
 ): boolean {
-  return cacheEnabled && operation === "chat";
+  return (
+    cacheEnabled &&
+    operation === "chat" &&
+    system.some((block) => block.cacheTtl !== undefined)
+  );
 }
 
 export function modelId(): string {
@@ -193,8 +202,10 @@ async function* streamConverse(
   const response = await getRuntimeClient().send(
     new ConverseStreamCommand({
       modelId: modelId(),
-      system: toConverseSystem(system, cacheEnabled),
-      messages: toConverseMessages(messages, cachesMessages(operation, cacheEnabled)),
+      // Validation already refuses a cache block on any other operation; this keeps the
+      // adapter honest on its own rather than leaning on a check two modules away.
+      system: toConverseSystem(system, cacheEnabled && operation === "chat"),
+      messages: toConverseMessages(messages, cachesMessages(operation, system, cacheEnabled)),
       // Output ceilings are enforced by the Converse call itself, never by the
       // client, and a max_tokens stop is reported explicitly in the end frame.
       inferenceConfig: { maxTokens: maxOutputTokens },

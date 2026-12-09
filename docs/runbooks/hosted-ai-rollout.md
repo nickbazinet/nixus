@@ -739,7 +739,9 @@ Chat prompts are cached on Bedrock. The desktop sends the system prompt as two b
 **stable** one (instructions, tool and action documentation; identical for every user of an
 agent) and a **volatile** one (household scope, today's date, the user's data). The service
 places the checkpoints and owns every lifetime: 1 hour after the first `cache` block, 5
-minutes after the second, and 5 minutes after the last message. Only `chat` is ever cached;
+minutes after the second, and 5 minutes after the last message. Only `chat` is ever cached,
+and only when the request carries a `cache` block: a plain string `system` (an older desktop)
+gets no checkpoint at all;
 `statement_import`, `project_advice` and `trends_insight` are single calls, so a write would
 never be read. A `cache` flag on any other operation is a `validation` error raised before a
 quota unit is reserved.

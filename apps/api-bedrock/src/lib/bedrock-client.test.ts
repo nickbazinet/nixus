@@ -155,16 +155,22 @@ describe("message checkpoint", () => {
     expect(toConverseMessages(turns).at(-1)!.content).toEqual([{ text: "three" }]);
   });
 
-  it("is a chat-only decision, and the kill switch overrides it", () => {
-    expect(cachesMessages("chat", true)).toBe(true);
-    expect(cachesMessages("chat", false)).toBe(false);
+  it("is a chat-only decision that needs a cache block, and the kill switch overrides it", () => {
+    const asked: PreparedSystemBlock[] = [{ text: "s", cacheTtl: "1h" }];
+
+    expect(cachesMessages("chat", asked, true)).toBe(true);
+    expect(cachesMessages("chat", asked, false)).toBe(false);
     for (const operation of [
       "statement_import",
       "project_advice",
       "trends_insight",
     ] as const) {
-      expect(cachesMessages(operation, true), operation).toBe(false);
+      expect(cachesMessages(operation, asked, true), operation).toBe(false);
     }
+  });
+
+  it("leaves a chat with a plain string system, as an older desktop sends, uncached", () => {
+    expect(cachesMessages("chat", [{ text: "plain" }], true)).toBe(false);
   });
 });
 
@@ -559,6 +565,26 @@ describe("createBedrockPort builds the real SDK commands", () => {
     delete process.env.PROMPT_CACHE_ENABLED;
   });
 
+  it("places no checkpoint anywhere for a chat whose system carries no cache block", async () => {
+    async function* stream() {
+      yield { messageStop: { stopReason: "end_turn" } };
+    }
+    client.queue({ stream: stream() });
+
+    for await (const _event of createBedrockPort().converseStream({
+      operation: "chat",
+      system: [{ text: "plain" }],
+      messages,
+      maxOutputTokens: OPERATION_LIMITS.chat.outputTokens,
+    })) {
+      void _event;
+    }
+
+    const input = client.sent[0]!.input;
+    expect(input.system).toEqual([{ text: "plain" }]);
+    expect(JSON.stringify(input.messages)).not.toContain("cachePoint");
+  });
+
   it("places no checkpoint for a non-chat operation even when a block asks for one", async () => {
     async function* stream() {
       yield { messageStop: { stopReason: "end_turn" } };
@@ -567,7 +593,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
 
     for await (const _event of createBedrockPort().converseStream({
       operation: "trends_insight",
-      system: [{ text: "plain" }],
+      system: [{ text: "plain", cacheTtl: "1h" }],
       messages,
       maxOutputTokens: OPERATION_LIMITS.trends_insight.outputTokens,
     })) {
@@ -575,8 +601,7 @@ describe("createBedrockPort builds the real SDK commands", () => {
     }
 
     const input = client.sent[0]!.input;
-    expect(input.system).toEqual([{ text: "plain" }]);
-    expect(JSON.stringify(input.messages)).not.toContain("cachePoint");
+    expect(JSON.stringify(input)).not.toContain("cachePoint");
   });
 
   it("passes each operation's own ceiling through unchanged", async () => {
