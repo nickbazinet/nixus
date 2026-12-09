@@ -335,6 +335,54 @@ describe("the quota design and model identity are recorded exactly", () => {
   });
 });
 
+describe("prompt caching is documented as a cost control with a kill switch", () => {
+  const SECTION = () => sectionOf("### 4.1 Prompt caching", "---\n\n## Enablement gates");
+
+  /* The counters sit beside the token counters, so the same reading mistake applies:
+   * they are for measuring the saving, never an input to quota or billing. */
+  it("states that the cache counters are observability only and quota is untouched", () => {
+    const section = SECTION();
+    expect(section).toMatch(/\*\*observability only\*\* \(AD-5\)/);
+    expect(section).toMatch(/never gate a request, never bill/i);
+    expect(section).toMatch(/finalize still never touches `charged_count`/);
+    expect(section).toMatch(/`input_tokens` counts only\s+the \*\*uncached\*\* input/);
+  });
+
+  it("gives a Logs Insights query that reads hit rate from the logged counters", () => {
+    const section = SECTION();
+    expect(section).toContain('filter event = "invoke_completed" and operation = "chat"');
+    expect(section).toContain("sum(cache_read_input_tokens)");
+    expect(section).toContain("sum(cache_write_input_tokens)");
+    expect(section).toContain("sum(input_tokens)");
+    expect(section).toContain("as hit_rate");
+    expect(section).toContain("/aws/lambda/nixus-bedrock-api-api");
+  });
+
+  it("explains the kill switch, that it takes a deploy and not a desktop release", () => {
+    const section = SECTION();
+    expect(section).toContain("PromptCacheEnabled");
+    expect(section).toContain("PROMPT_CACHE_ENABLED");
+    expect(section).toMatch(/still accepts\s+`cache` flags but places no checkpoint/);
+    expect(section).toMatch(/no desktop release is needed/);
+    expect(section).toMatch(/goes through the workflow/);
+    expect(section).toContain("get-function-configuration");
+  });
+
+  it("records that only chat is cached and that a stray cache flag is refused before reserving", () => {
+    const section = SECTION();
+    expect(section).toMatch(/Only `chat` is ever cached/);
+    expect(section).toMatch(/`validation` error raised before a\s+quota unit is reserved/);
+  });
+
+  it("records that client disconnects cannot stop the Bedrock call", () => {
+    expect(SECTION()).toMatch(/Not implemented: stopping Bedrock when the desktop disconnects/);
+  });
+
+  it("adds no CountTokens call or token preflight to the caching design", () => {
+    expect(SECTION()).not.toMatch(/CountTokens/);
+  });
+});
+
 describe("the per-premium-user config procedure is retired in favor of the admin override", () => {
   it("marks the section historical and names what replaced it", () => {
     const section = sectionOf("### 3.2", "---");

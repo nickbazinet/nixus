@@ -733,6 +733,83 @@ a repeat: a BYO user never reaches this stack, `ai/backend.rs` invokes the 4.6 p
 nothing on the hosted side can prove. A hosted-only verification leaves every BYO user
 unverified.
 
+### 4.1 Prompt caching: hit rate and the kill switch
+
+Chat prompts are cached on Bedrock. The desktop sends the system prompt as two blocks, a
+**stable** one (instructions, tool and action documentation; identical for every user of an
+agent) and a **volatile** one (household scope, today's date, the user's data). The service
+places the checkpoints and owns every lifetime: 1 hour after the first `cache` block, 5
+minutes after the second, and 5 minutes after the last message. Only `chat` is ever cached;
+`statement_import`, `project_advice` and `trends_insight` are single calls, so a write would
+never be read. A `cache` flag on any other operation is a `validation` error raised before a
+quota unit is reserved.
+
+The cache counters are **observability only** (AD-5): they never gate a request, never bill,
+and finalize still never touches `charged_count`. With caching on, `input_tokens` counts only
+the **uncached** input, so the whole input of a call is
+`input_tokens + cache_read_input_tokens + cache_write_input_tokens`.
+
+Read the hit rate in CloudWatch Logs Insights, on the log group
+`/aws/lambda/nixus-bedrock-api-api`:
+
+```text
+fields @timestamp
+| filter event = "invoke_completed" and operation = "chat"
+| stats count(*) as calls,
+        sum(cache_read_input_tokens) as read_tokens,
+        sum(cache_write_input_tokens) as write_tokens,
+        sum(input_tokens) as uncached_tokens,
+        sum(cache_read_input_tokens) /
+          (sum(cache_read_input_tokens) + sum(cache_write_input_tokens) + sum(input_tokens)) as hit_rate
+  by bin(1d)
+```
+
+How to read it:
+
+- Calls from a desktop that predates caching send a string `system` and report all-zero cache
+  counters. That is expected, and it is how to confirm old desktops still work.
+- A read costs 0.1x an uncached input token, a 5-minute write 1.25x and a 1-hour write 2x. One
+  read pays for a 5-minute write and about one more for a 1-hour write, so caching is a loss
+  only when cache writes are rarely followed by reads.
+- A first chat call shows `cache_write_input_tokens > 0`. The second call of a tool turn, and a
+  quick follow-up, show `cache_read_input_tokens > 0`. A prefix under 1,024 tokens is not
+  cached (the call still succeeds), so a persistent zero on one agent means its stable block
+  is under the minimum.
+- Cross-region inference can serve a call from another region, which writes a new entry
+  instead of reading one, so expect a hit rate below 100% even for identical prompts.
+
+**Kill switch.** `PromptCacheEnabled` (template parameter, `PROMPT_CACHE_ENABLED` in the
+function environment) is `true` by default. When it is `false` the service still accepts
+`cache` flags but places no checkpoint, so every call is billed as plain input; the request
+contract, the quota and the desktop are untouched, and no desktop release is needed. It takes
+a deploy, so it goes through the workflow like any other change: set the `PROMPT_CACHE_ENABLED`
+variable on the `production` environment to `false`, then run **API Bedrock CI** from `master`
+(§1.2b). Setting it back to `true` (or deleting the variable) and running the workflow again
+turns caching back on. Confirm what is deployed:
+
+```bash
+set -euo pipefail
+
+FUNCTION_NAME="$(aws cloudformation describe-stacks \
+  --stack-name nixus-bedrock-api \
+  --query "Stacks[0].Outputs[?OutputKey=='FunctionName'].OutputValue" --output text)"
+test -n "$FUNCTION_NAME" && test "$FUNCTION_NAME" != "None" \
+  || { echo "FunctionName unresolved" >&2; exit 1; }
+
+aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+  --query 'Environment.Variables.PROMPT_CACHE_ENABLED' --output text
+# expect: true (caching on) or false (kill switch engaged)
+```
+
+Turn it off, or drop the 1-hour lifetime to 5 minutes, if a week of the query above shows cache
+writes outweighing reads.
+
+**Not implemented: stopping Bedrock when the desktop disconnects.** The REST response stream
+gives the handler no signal that the client left: `responseStream` emits `close` only after the
+handler's own `end()`, and a write to a closed client does not fail (see
+aws-lambda-nodejs-runtime-interface-client issue 145). A call whose desktop stopped listening
+therefore runs to completion and stays charged, as AD-7 already says it is.
+
 ---
 
 ## Enablement gates
