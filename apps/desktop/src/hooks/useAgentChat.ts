@@ -12,7 +12,7 @@ import {
   type ChatActionOutcome,
 } from "@/lib/chatActions";
 import { narrowChatError, type ChatError } from "@/lib/chatError";
-import type { ChatUiMessage } from "@/lib/chatStream";
+import type { ChatUiMessage, ToolSummary } from "@/lib/chatStream";
 import {
   TauriChatTransport,
   type ChatRequestBody,
@@ -34,6 +34,8 @@ interface StoredChatMessage {
   id: number;
   role: "user" | "assistant";
   content: string;
+  /** The lookups that led to this answer, rebuilt by the backend from the stored exchange. */
+  tool_steps?: { tool: string; summary: ToolSummary }[];
 }
 
 interface UseAgentChatOptions {
@@ -45,12 +47,23 @@ function textMessage(
   id: string,
   role: "user" | "assistant",
   text: string,
-  actionOutcome?: ChatActionOutcome
+  actionOutcome?: ChatActionOutcome,
+  toolSteps: NonNullable<StoredChatMessage["tool_steps"]> = []
 ): ChatUiMessage {
   return {
     id,
     role,
-    parts: [{ type: "text", text, state: "done" }],
+    parts: [
+      ...toolSteps.map((step, index): ChatUiMessage["parts"][number] => ({
+        type: "dynamic-tool",
+        toolName: step.tool,
+        toolCallId: `${id}-tool-${index}`,
+        state: "output-available",
+        input: {},
+        output: step.summary,
+      })),
+      { type: "text", text, state: "done" },
+    ],
     ...(actionOutcome ? { metadata: { actionOutcome } } : {}),
   };
 }
@@ -62,7 +75,7 @@ export function historyToUiMessages(history: readonly StoredChatMessage[]): Chat
     (content) => parseActionFromContent(content) !== null
   );
   return history.map((row, index) =>
-    textMessage(`db-${row.id}`, row.role, row.content, outcomes.get(index))
+    textMessage(`db-${row.id}`, row.role, row.content, outcomes.get(index), row.tool_steps)
   );
 }
 

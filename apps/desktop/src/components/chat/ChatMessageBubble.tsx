@@ -10,6 +10,7 @@ import {
 } from "@/components/chat/ActionCard";
 import { useSentenceAnnouncement } from "@/components/chat/useSentenceAnnouncement";
 import type { ChatActionOutcome } from "@/lib/chatActions";
+import { markdownToPlainText } from "@/lib/markdownText";
 
 interface ChatMessageBubbleProps {
   role: "user" | "assistant";
@@ -41,7 +42,11 @@ export function ChatMessageBubble({
   const isThinking = !isUser && isStreaming && content === "";
   const action = useMemo(() => (isUser ? null : parseActionFromContent(content)), [content, isUser]);
   const card = useActionCardCopy(action);
-  const announcement = useSentenceAnnouncement(content, !isUser, isStreaming === true);
+  const announcement = useSentenceAnnouncement(
+    markdownToPlainText(content),
+    !isUser,
+    isStreaming === true
+  );
 
   // An action card brings its own card chrome, so the bubble around it drops to nothing.
   const ownChrome = action !== null && card !== null && !actionOutcome;

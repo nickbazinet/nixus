@@ -343,6 +343,22 @@ describe("historyToUiMessages", () => {
     expect(messages[2].metadata?.actionOutcome).toBeUndefined();
   });
 
+  it("rebuilds a stored tool step ahead of the answer it led to", () => {
+    const summary = { applied: { category_name: "Groceries" }, row_count: 12, truncated: false };
+
+    const [, answer] = historyToUiMessages([
+      { id: 1, role: "user", content: "Groceries?" },
+      { id: 4, role: "assistant", content: "12 purchases.", tool_steps: [{ tool: "query_expenses", summary }] },
+    ]);
+
+    expect(answer.parts.map((part) => part.type)).toEqual(["dynamic-tool", "text"]);
+    expect(answer.parts[0]).toMatchObject({
+      toolName: "query_expenses",
+      state: "output-available",
+      output: summary,
+    });
+  });
+
   it("leaves the newest card live", () => {
     const messages = historyToUiMessages([
       { id: 1, role: "user", content: "Add House" },

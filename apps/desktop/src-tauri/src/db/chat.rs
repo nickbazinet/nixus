@@ -146,12 +146,14 @@ pub fn get_conversation_messages_for_ai(
     Ok(messages)
 }
 
-pub fn get_conversation_messages_for_display(
+/// Every stored row of a conversation, tool exchanges included, oldest first. Display only: the
+/// model's history goes through `get_conversation_messages_for_ai`.
+pub fn get_conversation_messages_all(
     conn: &Connection,
     conversation_id: i64,
 ) -> Result<Vec<ChatMessage>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, conversation_id, role, content, message_type, created_at FROM chat_messages WHERE conversation_id = ?1 AND message_type = 'chat' ORDER BY id ASC",
+        "SELECT id, conversation_id, role, content, message_type, created_at FROM chat_messages WHERE conversation_id = ?1 ORDER BY id ASC",
     )?;
 
     let messages = stmt
@@ -279,6 +281,14 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    /// What a reader of the conversation sees: the conversational rows, not the tool exchange.
+    fn displayed(conn: &Connection, conversation_id: i64) -> Result<Vec<ChatMessage>, AppError> {
+        Ok(get_conversation_messages_all(conn, conversation_id)?
+            .into_iter()
+            .filter(|m| m.message_type == "chat")
+            .collect())
     }
 
     #[test]
@@ -480,7 +490,7 @@ mod tests {
         insert_message(&conn, conv.id, "assistant", "tool call", "tool_call").unwrap();
         insert_message(&conn, conv.id, "user", "tool result", "tool_result").unwrap();
 
-        let display = get_conversation_messages_for_display(&conn, conv.id).unwrap();
+        let display = displayed(&conn, conv.id).unwrap();
 
         assert_eq!(display.len(), 1);
         assert_eq!(display[0].content, "vacation expenses?");
@@ -548,18 +558,13 @@ mod tests {
         let deleted = delete_messages_after(&conn, conv.id, question.id).unwrap();
 
         assert_eq!(deleted, 3);
-        let remaining: Vec<String> = get_conversation_messages_for_display(&conn, conv.id)
+        let remaining: Vec<String> = displayed(&conn, conv.id)
             .unwrap()
             .into_iter()
             .map(|m| m.content)
             .collect();
         assert_eq!(remaining, vec!["first", "one", "second"]);
-        assert_eq!(
-            get_conversation_messages_for_display(&conn, other.id)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(displayed(&conn, other.id).unwrap().len(), 1);
         assert_eq!(
             delete_messages_after(&conn, conv.id, question.id).unwrap(),
             0

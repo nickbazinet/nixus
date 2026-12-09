@@ -4,8 +4,8 @@ import { Link } from "@tanstack/react-router";
 import { format, subMonths } from "date-fns";
 import { fr as frLocale } from "date-fns/locale";
 import { Sparkles } from "lucide-react";
-import { Button, Card, Eyebrow, Input, Label, focusRing } from "@nixus/shared";
-import { cn } from "@/lib/utils";
+import { Button, Card, Eyebrow, Input, Label } from "@nixus/shared";
+import { Suggestion } from "@/components/ai-elements/suggestion";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { ChatMessage, ThinkingMessage } from "./ChatMessage";
 import { useAgentChat } from "@/hooks/useAgentChat";
@@ -184,18 +184,12 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
             <p className="text-caption text-ink-dim">{t("chat.starterPromptsLabel")}</p>
             <div className="mt-2.5 flex flex-wrap gap-2">
               {starterPrompts.map((prompt) => (
-                <button
+                <Suggestion
                   key={prompt}
-                  type="button"
-                  onClick={() => handleSend(prompt)}
-                  className={cn(
-                    "min-h-target-min rounded-full border border-line-strong bg-card px-3.5 py-1.5 text-caption text-ink transition-colors hover:border-brand/40 hover:bg-hover",
-                    focusRing
-                  )}
+                  suggestion={prompt}
+                  onClick={handleSend}
                   data-testid="chat-starter-prompt"
-                >
-                  {prompt}
-                </button>
+                />
               ))}
             </div>
             <p className="mt-4 text-caption text-ink-faint">{t(agent.scopeKey)}</p>

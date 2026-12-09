@@ -19,6 +19,7 @@ import {
 } from "@/components/chat/ActionCard";
 import { ToolStep } from "@/components/chat/ToolStep";
 import { useSentenceAnnouncement } from "@/components/chat/useSentenceAnnouncement";
+import { markdownToPlainText } from "@/lib/markdownText";
 import { ACTION_PENDING_PART, type ChatUiMessage } from "@/lib/chatStream";
 
 interface ChatMessageProps {
@@ -79,7 +80,11 @@ export function ChatMessage({
   const outcome = message.metadata?.actionOutcome;
   const copyText = stripActionFence(text);
 
-  const announcement = useSentenceAnnouncement(copyText, !isUser, streaming);
+  const announcement = useSentenceAnnouncement(
+    markdownToPlainText(copyText),
+    !isUser,
+    streaming
+  );
   const { copied, copy } = useCopy(copyText);
 
   if (isUser) {

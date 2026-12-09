@@ -991,11 +991,135 @@ fn execute_tool_call(
     }
 }
 
+/// A tool lookup an earlier turn made, rebuilt from its stored exchange so a reopened conversation
+/// shows the same step the live one did.
+#[derive(Debug, Serialize)]
+pub struct StoredToolStep {
+    pub tool: String,
+    pub summary: ToolSummary,
+}
+
+/// A displayed row plus the tool steps that led to it (only ever set on an assistant answer).
+#[derive(Debug, Serialize)]
+pub struct DisplayMessage {
+    #[serde(flatten)]
+    pub message: chat_db::ChatMessage,
+    pub tool_steps: Vec<StoredToolStep>,
+}
+
+fn stored_row_count(result: &str) -> Option<i64> {
+    static FOUND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(\d+) (?:expense|maintenance task|service log)\(s\) found").unwrap()
+    });
+
+    if let Some(caps) = FOUND.captures(result) {
+        return caps.get(1)?.as_str().parse().ok();
+    }
+    // The three fixed "nothing matched" sentences. Anything else (a refused tool, an unknown one)
+    // is not a lookup that ran, and has no step to show.
+    [
+        "No expenses found",
+        "No maintenance data found",
+        "No service history found",
+    ]
+    .iter()
+    .any(|empty| result.contains(empty))
+    .then_some(0)
+}
+
+fn loose_i64(params: &serde_json::Value, key: &str) -> Option<i64> {
+    params.get(key).and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    })
+}
+
+/// The step a stored tool call and its result stand for, or `None` when it was not a lookup that
+/// ran. The filters are re-derived from the stored params the same way the live call derived them.
+fn stored_tool_step(call: &chat_ai::ToolCallRequest, result: &str) -> Option<StoredToolStep> {
+    let row_count = stored_row_count(result)?;
+    let (applied, truncated) = match call.tool.as_str() {
+        "query_expenses" => {
+            let filters = expense_filters_from_params(&call.params).ok()?;
+            (
+                chat_ai::applied_expense_filters(&filters),
+                row_count > 0 && row_count >= filters.effective_limit(),
+            )
+        }
+        "query_maintenance_status" => (
+            serde_json::json!({
+                "vehicle_id": loose_i64(&call.params, "vehicle_id"),
+                "status_filter": call.params.get("status_filter").and_then(|v| v.as_str()),
+            }),
+            false,
+        ),
+        "query_maintenance_history" => {
+            let limit = loose_i64(&call.params, "limit");
+            (
+                serde_json::json!({
+                    "vehicle_id": loose_i64(&call.params, "vehicle_id"),
+                    "task_type_key": call.params.get("task_type_key").and_then(|v| v.as_str()),
+                    "limit": limit,
+                }),
+                limit.is_some_and(|limit| row_count >= limit),
+            )
+        }
+        _ => return None,
+    };
+
+    Some(StoredToolStep {
+        tool: call.tool.clone(),
+        summary: ToolSummary {
+            applied,
+            row_count,
+            truncated,
+        },
+    })
+}
+
+/// Pairs each stored `tool_call` with the `tool_result` after it and hangs the pair on the answer
+/// that followed. A question with no answer (a failed turn) leaves its exchange orphaned, and an
+/// orphan is dropped rather than attached to a later turn.
+fn display_messages(rows: Vec<chat_db::ChatMessage>) -> Vec<DisplayMessage> {
+    let mut pending: Vec<StoredToolStep> = Vec::new();
+    let mut open_call: Option<chat_ai::ToolCallRequest> = None;
+    let mut shown = Vec::new();
+
+    for row in rows {
+        match (row.message_type.as_str(), row.role.as_str()) {
+            ("tool_call", _) => open_call = chat_ai::parse_tool_call(&row.content),
+            ("tool_result", _) => {
+                if let Some(step) = open_call
+                    .take()
+                    .and_then(|call| stored_tool_step(&call, &row.content))
+                {
+                    pending.push(step);
+                }
+            }
+            ("chat", "assistant") => shown.push(DisplayMessage {
+                message: row,
+                tool_steps: std::mem::take(&mut pending),
+            }),
+            ("chat", _) => {
+                pending.clear();
+                open_call = None;
+                shown.push(DisplayMessage {
+                    message: row,
+                    tool_steps: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    shown
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_chat_messages(
     state: State<DbState>,
     conversation_id: i64,
-) -> Result<Vec<chat_db::ChatMessage>, AppError> {
+) -> Result<Vec<DisplayMessage>, AppError> {
     let active = state.0.lock().map_err(|e| AppError::Database {
         message: e.to_string(),
     })?;
@@ -1006,7 +1130,8 @@ pub fn get_chat_messages(
             field: Some("conversation_id".to_string()),
         });
     }
-    chat_db::get_conversation_messages_for_display(conn, conversation_id)
+    let rows = chat_db::get_conversation_messages_all(conn, conversation_id)?;
+    Ok(display_messages(rows))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2567,5 +2692,85 @@ mod tests {
             Err(other) => panic!("expected a validation error, got {other:?}"),
             Ok(_) => panic!("home-composer must not yield a chat prompt"),
         }
+    }
+
+    fn row(id: i64, role: &str, content: &str, kind: &str) -> chat_db::ChatMessage {
+        chat_db::ChatMessage {
+            id,
+            conversation_id: 1,
+            role: role.to_string(),
+            content: content.to_string(),
+            message_type: kind.to_string(),
+            created_at: String::new(),
+        }
+    }
+
+    const EXPENSE_CALL: &str = "```tool_call\n{\"tool\":\"query_expenses\",\"params\":{\"category_name\":\"Groceries\",\"date_from\":\"2026-11-01\"}}\n```";
+
+    #[test]
+    fn a_stored_tool_exchange_becomes_a_step_on_the_answer_that_followed() {
+        let shown = display_messages(vec![
+            row(1, "user", "groceries?", "chat"),
+            row(2, "assistant", EXPENSE_CALL, "tool_call"),
+            row(
+                3,
+                "user",
+                "Tool result for query_expenses (applied filters: limit=50): 12 expense(s) found:\n| a |",
+                "tool_result",
+            ),
+            row(4, "assistant", "You spent $40.", "chat"),
+        ]);
+
+        assert_eq!(shown.len(), 2);
+        assert!(shown[0].tool_steps.is_empty());
+        let step = &shown[1].tool_steps[0];
+        assert_eq!(step.tool, "query_expenses");
+        assert_eq!(step.summary.row_count, 12);
+        assert_eq!(step.summary.applied["category_name"], "Groceries");
+        assert_eq!(step.summary.applied["limit"], 50);
+        assert!(!step.summary.truncated);
+    }
+
+    #[test]
+    fn an_empty_result_is_a_step_with_no_rows_and_a_refused_tool_is_no_step() {
+        let empty = display_messages(vec![
+            row(1, "user", "q", "chat"),
+            row(2, "assistant", EXPENSE_CALL, "tool_call"),
+            row(
+                3,
+                "user",
+                "Tool result for query_expenses (applied filters: limit=50): No expenses found matching the query.",
+                "tool_result",
+            ),
+            row(4, "assistant", "Nothing.", "chat"),
+        ]);
+        assert_eq!(empty[1].tool_steps[0].summary.row_count, 0);
+
+        let refused = display_messages(vec![
+            row(1, "user", "q", "chat"),
+            row(2, "assistant", EXPENSE_CALL, "tool_call"),
+            row(
+                3,
+                "user",
+                "Tool result: tool 'x' is not available to this agent.",
+                "tool_result",
+            ),
+            row(4, "assistant", "Sorry.", "chat"),
+        ]);
+        assert!(refused[1].tool_steps.is_empty());
+    }
+
+    #[test]
+    fn the_exchange_of_a_turn_that_never_got_an_answer_is_not_shown_on_a_later_one() {
+        let shown = display_messages(vec![
+            row(1, "user", "q1", "chat"),
+            row(2, "assistant", EXPENSE_CALL, "tool_call"),
+            row(3, "user", "Tool result: 2 expense(s) found:", "tool_result"),
+            row(4, "user", "q2", "chat"),
+            row(5, "assistant", "plain", "chat"),
+        ]);
+
+        assert_eq!(shown.len(), 3);
+        assert!(shown[2].tool_steps.is_empty());
     }
 }

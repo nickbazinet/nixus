@@ -236,6 +236,7 @@ A chat turn is one `tauri::ipc::Channel<ChatStreamEvent>` passed to `send_chat_m
 - **Stop is `cancel_chat_turn(turn_id)`** (`ChatRuns`); a cancel that arrives before its turn registers is remembered. A stopped turn saves the text the user saw.
 - **Regenerate deletes the rows after the last user `chat` row** through `chat_db::delete_messages_after` (captured, so sync tombstones them) and is refused once a card has been acted on. Retry never deletes.
 - `FenceGate` hides the ```` ```tool_call ```` and ```` ```action ```` fences from the stream. `commands/chat.rs` keeps exactly two `stream_chat_response(` calls and two `build_history_turns(&db_state, conv_id)` calls (a source guard in `ai/backend.rs`).
+- **A reopened conversation shows its tool steps.** `get_chat_messages` rebuilds them from the stored `tool_call`/`tool_result` rows (`display_messages`), so no schema change; an exchange whose turn never got an answer is dropped.
 - **Playwright:** the mock's `args.on_event` is a `Channel` object whose `toJSON()` is `"__CHANNEL__:<id>"`; deliver `{ index, message }` per event, then `{ index, end: true }`, and resolve the command only after the last event.
 
 ## Code Organization Patterns
