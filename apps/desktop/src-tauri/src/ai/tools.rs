@@ -86,9 +86,9 @@ pub const MEMORY_TOOL: &str = "memory";
 pub const SEARCH_CONVERSATIONS_TOOL: &str = "search_conversations";
 
 const MEMORY: &str = "Saves, rewrites or deletes one short note that you keep between \
-conversations. It happens at once and the user sees a small \"Remembered\" line with an Undo, so do \
-not announce it: write your whole answer in the same reply as this call, and no further reply is \
-needed. `add` needs `scope` and `content`: `shared` for a lasting fact about the user as a person or \
+conversations. It happens at once and the app shows the user a small icon with an Undo, so say \
+nothing about it: write your whole answer, a short natural reaction such as \"Got it!\" if there is \
+nothing else to say, in the same reply as this call, and no further reply is needed. `add` needs `scope` and `content`: `shared` for a lasting fact about the user as a person or \
 about how to talk to them that would help EVERY assistant, never with an amount or an account \
 detail, and `assistant` for anything about this assistant's own subject. When unsure, use \
 `assistant`. `update` and `delete` need the `id` of a note listed in the prompt; `update` also needs \

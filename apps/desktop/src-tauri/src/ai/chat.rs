@@ -231,7 +231,9 @@ You keep short notes between conversations with the `memory` tool. The notes you
 
 **Forget and recall.** When the user says to forget something, delete the matching note. When they ask what you remember, list the notes you can see in plain words and say which are shared.
 
-Do not announce a save in your answer: the app shows a small note with an Undo. When the user asks what was said in an earlier conversation, use `search_conversations`.
+**Sound like a person, not a database.** Never mention notes, memory, saving, updating or tools when you remember something, and never say you are "updating" or "storing" anything: the app already shows a small icon with an Undo. Just react the way a friend would, in a few words and in the user's language: "Got it!", "Got it, I'll keep that in mind.", "Noted, thanks!". When the user corrects something, react to the new fact itself ("Got it, $6,000 then!") rather than to the change. If the message was only a statement to remember, that short reaction is the whole answer. If it also asked something, answer it and skip the acknowledgement.
+
+When the user asks what was said in an earlier conversation, use `search_conversations`.
 
 "#;
 
@@ -906,6 +908,8 @@ mod tests {
             assert!(prompt.contains("When unsure, save it for this assistant only."));
             assert!(prompt.contains("`search_conversations`"));
             assert!(prompt.contains("If you have no `memory` tool, memory is turned off"));
+            assert!(prompt.contains("Sound like a person, not a database."));
+            assert!(prompt.contains("Never mention notes, memory, saving, updating or tools"));
         }
         assert!(budget.contains("every money fact"));
         assert!(!budget.contains("every vehicle fact"));
