@@ -165,6 +165,15 @@ export function ChatMessage({
     !message.parts.some((part) => isTextUIPart(part) && part.text !== "");
   const ownChrome = (action !== null && card !== null && !outcome) || proposalOnly;
   const settled = !streaming && copyText !== "";
+  const actionsShown = showActions && settled;
+  // A saved note is an icon with the answer's other actions. Where those are not shown (the
+  // floating bar, an answer with no text) it sits on a row of its own.
+  const memoryNotes = message.parts.filter(
+    (part): part is DynamicToolUIPart => isDynamicToolUIPart(part) && isMemoryPart(part)
+  );
+  const notes = memoryNotes.map((part) => (
+    <MemoryNote key={part.toolCallId} part={part} onUndo={onUndoMemory} />
+  ));
 
   return (
     <Message from="assistant">
@@ -178,9 +187,7 @@ export function ChatMessage({
             return <ToolGroup key={item.parts[0].toolCallId} parts={item.parts} />;
           }
           const { part, index } = item;
-          if (isMemoryPart(part) && isDynamicToolUIPart(part)) {
-            return <MemoryNote key={part.toolCallId} part={part} onUndo={onUndoMemory} />;
-          }
+          if (isMemoryPart(part)) return null;
           if (isDynamicToolUIPart(part)) {
             return (
               <ProposalCard
@@ -237,7 +244,9 @@ export function ChatMessage({
           </p>
         )}
 
-        {showActions && settled && (
+        {!actionsShown && notes.length > 0 && <div className="-ml-1.5 flex gap-1">{notes}</div>}
+
+        {actionsShown && (
           <MessageActions className="-ml-1.5 mt-0.5">
             <MessageAction
               label={copied ? t("chat.copied") : t("chat.copy")}
@@ -255,6 +264,7 @@ export function ChatMessage({
                 <RefreshCw aria-hidden="true" />
               </MessageAction>
             )}
+            {notes}
           </MessageActions>
         )}
       </MessageContent>

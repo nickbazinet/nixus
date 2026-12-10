@@ -49,6 +49,17 @@ describe("MemoryNote", () => {
     expect(container.querySelector('[data-testid="memory-undo"]')).not.toBeNull();
   });
 
+  it("keeps what happened and the Undo out of sight until the icon is hovered or focused", () => {
+    show("add", "agent", false, vi.fn());
+
+    const icon = container.querySelector('[data-testid="memory-icon"]');
+    expect(icon?.getAttribute("aria-label")).toBe("chat.memory.added");
+    const reveal = container.querySelector('[data-testid="memory-undo"]')?.parentElement;
+    expect(reveal?.className).toContain("hidden");
+    expect(reveal?.className).toContain("group-hover/memory:inline-flex");
+    expect(reveal?.className).toContain("group-focus-within/memory:inline-flex");
+  });
+
   it("undoes by the call id alone and says when it could not", async () => {
     const onUndo = vi.fn().mockRejectedValue(new Error("gone"));
     show("add", "agent", false, onUndo);
