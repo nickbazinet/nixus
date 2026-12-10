@@ -9,7 +9,7 @@ released on its own.
 | 1 | [Chat UX foundation](01-chat-ux.md) | Streaming that does not jump, a scroll that does not fight the user, stop / retry / regenerate / copy, visible tool steps | — | Desktop (React + Rust) | L |
 | 2 | [Cost: prompt caching](02-cost-caching.md) | Cache the stable part of every prompt, cap history, measure cache hits | — (can run in parallel with 1) | Lambda, shared contract, desktop Rust | M |
 | 3 | [Native tool use](03-native-tools.md) | Replace the text "fence" protocol with Bedrock's real tool calling, allow several lookups per answer, turn action cards into approval-gated tools | 1, 2 | Lambda, shared contract, desktop (React + Rust) | L |
-| 4 | [Memory across conversations](04-memory.md) | Saved memories the user can see and edit, and search of past conversations | 3 | Desktop (React + Rust, SQLite, sync registry) | M |
+| 4 | [Memory across conversations](04-memory.md) | Memory managed by the assistants: notes shared by all assistants plus notes kept per agent, and search of that agent's past conversations | 3 | Desktop (React + Rust, SQLite, sync registry) | M |
 
 ## Decisions already made
 
@@ -18,7 +18,7 @@ released on its own.
 | Model | Stay on `us.anthropic.claude-sonnet-4-6` for every phase. No second model, no 5.5 models until AWS grants quota. | All phases. Model-dependent ideas are parked in [Deferred](#deferred-until-new-model-access). |
 | Libraries | Vercel AI SDK `useChat` (state machine + message parts), shadcn AI Elements on Base UI (components we own), Streamdown (streaming markdown). The AI loop stays in Rust. | Phase 1 onward |
 | Hosted quota with several lookups | Keep counting **one unit per model call**. Cap model calls per visible answer at **4**. | Phase 3 |
-| Memory pricing | Memory is available to **everyone** (not plan-gated). | Phase 4 |
+| Memory | Available to **everyone** (not plan-gated). Two scopes: shared by all assistants, and per agent. The assistant decides where each note goes; users don't manage memory. | Phase 4 |
 | Plan location | `docs/plans/ai-chat/` (tracked). | — |
 
 ## Release order across the system
