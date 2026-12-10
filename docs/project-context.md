@@ -246,6 +246,19 @@ A chat turn is one `tauri::ipc::Channel<ChatStreamEvent>` passed to `send_chat_m
 - `commands/chat.rs` routes the model only from inside the step loop (a source guard in `ai/backend.rs` pins one `.call_model(` and one `backend::invoke_reply(`, each rebuilt per step).
 - **Playwright:** the mock's `args.on_event` is a `Channel` object whose `toJSON()` is `"__CHANNEL__:<id>"`; deliver `{ index, message }` per event, then `{ index, end: true }`, and resolve the command only after the last event.
 
+### 17. Assistant Memory Is Local Data Sent As Part Of The Prompt
+
+The chat assistants keep short notes between conversations (`ai_memories`, migration 047). It is available to everyone, on hosted and BYO alike, because nothing is stored on AWS: the notes ride the prompt.
+
+- **Two scopes, one table.** `shared` notes go to every chat agent and `agent` notes only to the agent that owns them. Rust builds the pair through `db::ai_memory::MemoryScope` (`Shared` / `Agent(chat agent id)`), and the table's own `CHECK` says the same. **The agent is always read from the conversation row**, never from the model or the webview, so another agent's note id is "unknown id" and `scope: "assistant"` means the conversation's agent. `home-composer` is a surface and owns no notes.
+- **Shared notes refuse amounts in code** (`ai_memory::is_fit_to_share`): a currency sign or code, "dollar(s)" / "cent(s)", or a run of four digits (a thousands separator does not hide one). The refusal is an error result telling the model to save it for the assistant. A year trips it too, which is accepted.
+- **Limits:** 20 shared notes, 50 per agent, 500 characters, one line (whitespace is collapsed so a note cannot write its own heading into the prompt).
+- **Prompt.** The notes go in the **volatile** block only, between the date and the data (`PromptParts::with_memories`); the memory rules are in the stable block and are the same text for every user. There is no read-memory tool. The `memory` and `search_conversations` tools are in every chat agent's allowlist and are filtered out of the request (and refused at dispatch) while `ai_memory_enabled` is false. Off deletes nothing.
+- **Saving costs no extra call.** A reply that has a full text answer and whose only tool uses are `memory` calls that all succeeded ends the turn: the answer is stored as its own `chat` row and no second model call is made. A refused note, or one beside a lookup, continues the loop as usual.
+- **Undo is by id** (`undo_ai_memory_change(conversation_id, tool_use_id)`): Rust reverts from the `MemoryChange` stored in the `tool_result` row (note id, action, previous content) and appends a second result row with `undone: true`, which is how a second undo is refused. A car conversation's undo starts with `require_car_module()`. "Forget everything" is never gated.
+- **Household.** `ai_memories` is `LocalOnly` in a household (`scope::HOUSEHOLD_TABLE_OVERRIDES`), and the setting is the open dataset's own `config`. `audit_log` is shared there, so `ai_memory::record_audit` writes no audit row for a household note: a household memory write leaves nothing in `sync_log`.
+- **AD-11.** A note, a tool input, a tool result and a search snippet are content: never logged, never in an `AppError`, and `ChatStreamEvent::MemoryChanged` carries only `call_id`, action and scope. `search_conversations` reads `chat` rows of the current agent's own other conversations with `LIKE` and nothing else.
+
 ## Code Organization Patterns
 
 ### Desktop App Structure
