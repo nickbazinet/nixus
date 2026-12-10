@@ -69,7 +69,7 @@ export function AccountPage({
         <p className="mt-3 text-[15px] leading-relaxed text-ink-dim">{t("account.lead")}</p>
       </header>
 
-      <div className="mt-8 grid gap-6 lg:mt-10 lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-8">
+      <div className="mt-8 grid gap-6 lg:mt-10 lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-8">
         <nav aria-label={t("account.navAria")} className="min-w-0 lg:sticky lg:top-24 lg:self-start">
           <ul
             role="list"

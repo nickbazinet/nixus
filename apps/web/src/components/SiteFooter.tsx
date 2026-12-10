@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import type { InternalPath } from "@/components/ui";
 import { copyFor } from "@/content/index";
 import { FACEBOOK_URL, GITHUB_URL, INSTAGRAM_URL } from "@/lib/links";
@@ -28,7 +27,7 @@ function FooterItem({ link }: { link: FooterLink }): ReactNode {
   );
 }
 
-export function SiteFooter({ locale, pathname }: { locale: Locale; pathname: string }) {
+export function SiteFooter({ locale }: { locale: Locale }) {
   const copy = copyFor(locale).shell.footer;
 
   const columns: ReadonlyArray<{ heading: string; links: readonly FooterLink[] }> = [
@@ -73,7 +72,6 @@ export function SiteFooter({ locale, pathname }: { locale: Locale; pathname: str
           <p className="mt-4 max-w-[17rem] text-[0.95rem] leading-relaxed text-white/70">
             {copy.tagline}
           </p>
-          <LanguageSwitcher locale={locale} pathname={pathname} className="mt-6 w-fit" />
         </div>
         <div className="grid grid-cols-2 gap-10 sm:grid-cols-4 sm:gap-6">
           {columns.map((column) => (

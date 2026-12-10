@@ -141,7 +141,13 @@ function MinusTheAdmin({ locale }: { locale: Locale }) {
             <PlusGlyph />
           </div>
           <h2 className="mt-6 text-display-s font-semibold">{copy.pitchHeading}</h2>
-          <p className="mt-5 max-w-lg text-ink-soft">{copy.pitchBody}</p>
+          <p className="mt-5 max-w-lg text-ink-soft">
+            {copy.pitchBody.lead}
+            <span className="font-semibold">
+              <GradientText>{copy.pitchBody.accent}</GradientText>
+            </span>
+            {copy.pitchBody.tail}
+          </p>
           <TextLink to={pagePath("mission", locale)} className="mt-6 inline-block">
             {copy.missionLink}
           </TextLink>
@@ -161,7 +167,6 @@ function FeaturesTeaser({ locale }: { locale: Locale }) {
         {copy.heading}
       </h2>
       <p className="mt-5 max-w-2xl text-ink-soft">{copy.body}</p>
-      <p className="mt-3 max-w-2xl text-[0.95rem] text-ink-muted">{copy.trialNote}</p>
 
       <div className="mt-12 rounded-3xl border border-line bg-white p-3 shadow-[0_24px_50px_-34px_rgba(20,40,80,0.4)] sm:p-5">
         <video

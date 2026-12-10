@@ -321,7 +321,7 @@ test.describe("the site chrome", () => {
       "href",
       "https://nixusapp.com/",
     );
-    await expect(page.getByRole("link", { name: "Pricing" })).toHaveAttribute(
+    await expect(page.getByRole("banner").getByRole("link", { name: "Pricing" })).toHaveAttribute(
       "href",
       "https://nixusapp.com/pricing",
     );

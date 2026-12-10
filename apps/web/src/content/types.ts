@@ -147,14 +147,14 @@ export interface HomeCopy {
     readonly heading: { readonly first: string; readonly rest: string; readonly accent: string };
     readonly subtracted: readonly string[];
     readonly pitchHeading: string;
-    readonly pitchBody: string;
+    /** Paragraph with one accented word: lead + accent + tail. */
+    readonly pitchBody: { readonly lead: string; readonly accent: string; readonly tail: string };
     readonly missionLink: string;
   };
   readonly features: {
     readonly kicker: string;
     readonly heading: string;
     readonly body: string;
-    readonly trialNote: string;
     readonly highlights: readonly TitledBody[];
     readonly link: string;
   };

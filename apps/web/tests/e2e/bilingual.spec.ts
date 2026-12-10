@@ -108,7 +108,7 @@ test.describe("the language switcher", () => {
 
     await toFrench.click();
     await expect(page).toHaveURL(/\/fr\/$/);
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Moins la paperasse");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Moins de paperasse");
   });
 });
 

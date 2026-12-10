@@ -12,8 +12,18 @@ import type { Locale } from "@/lib/locale";
 import { pagePath } from "@/lib/routes";
 
 const navLinkClass =
-  "nx-focus rounded-full px-3.5 py-2 text-[0.95rem] text-ink-soft transition-colors hover:text-ink hover:bg-white";
+  "nx-focus whitespace-nowrap rounded-full px-2.5 py-2 text-[0.9rem] text-ink-soft transition-colors hover:text-ink hover:bg-white";
 const navLinkActiveClass = "bg-brand-soft !text-brand hover:!bg-brand-soft";
+
+// French labels are longer, so the full bar needs more room before it stops
+// wrapping or overflowing; below the threshold the menu button takes over.
+const BAR_CLASS = {
+  en: { bar: "hidden items-center gap-1 lg:flex", menu: "flex items-center gap-2 lg:hidden" },
+  fr: {
+    bar: "hidden items-center gap-1 min-[1160px]:flex",
+    menu: "flex items-center gap-2 min-[1160px]:hidden",
+  },
+} as const satisfies Record<Locale, { bar: string; menu: string }>;
 
 export function SiteHeader({ locale, pathname }: { locale: Locale; pathname: string }) {
   const [open, setOpen] = useState(false);
@@ -42,7 +52,7 @@ export function SiteHeader({ locale, pathname }: { locale: Locale; pathname: str
           </span>
         </Link>
 
-        <nav aria-label={copy.navAria} className="hidden items-center gap-1 lg:flex">
+        <nav aria-label={copy.navAria} className={BAR_CLASS[locale].bar}>
           {nav.map((item) => (
             <Link
               key={item.to}
@@ -62,7 +72,7 @@ export function SiteHeader({ locale, pathname }: { locale: Locale; pathname: str
           </Link>
         </nav>
 
-        <div className="flex items-center gap-2 lg:hidden">
+        <div className={BAR_CLASS[locale].menu}>
           <LanguageSwitcher locale={locale} pathname={pathname} />
           <button
             type="button"
@@ -84,7 +94,10 @@ export function SiteHeader({ locale, pathname }: { locale: Locale; pathname: str
           onClick={(event) => {
             if ((event.target as HTMLElement).closest("a")) close();
           }}
-          className="border-t border-line bg-page px-5 pb-6 pt-3 shadow-[0_20px_30px_-20px_rgba(20,20,43,0.25)] lg:hidden"
+          className={cn(
+            "border-t border-line bg-page px-5 pb-6 pt-3 shadow-[0_20px_30px_-20px_rgba(20,20,43,0.25)]",
+            locale === "fr" ? "min-[1160px]:hidden" : "lg:hidden",
+          )}
         >
           <ul className="flex flex-col">
             {nav.map((item) => (

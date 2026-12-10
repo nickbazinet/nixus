@@ -18,10 +18,10 @@ export function BrandWordmark({ locale }: { readonly locale: Locale }) {
       href={marketingHomeUrl(locale)}
       aria-label={t("brand.home")}
       data-testid="brand-home"
-      className="mkt-tap inline-flex shrink-0 items-center gap-1.5 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="mkt-tap inline-flex shrink-0 items-center gap-2.5 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       <img src={logoUrl} alt="" width={32} height={32} className="size-8 shrink-0" />
-      <span className="font-display text-lg leading-none font-bold whitespace-nowrap text-ink">
+      <span className="font-display text-[1.375rem] leading-none font-bold tracking-tight whitespace-nowrap text-ink">
         Nixus
       </span>
     </a>

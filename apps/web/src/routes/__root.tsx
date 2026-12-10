@@ -115,7 +115,7 @@ function RootDocument() {
         <main id="main-content" tabIndex={-1} className="outline-none">
           <Outlet />
         </main>
-        <SiteFooter locale={locale} pathname={pathname} />
+        <SiteFooter locale={locale} />
         <Scripts />
       </body>
     </html>

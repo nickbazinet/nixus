@@ -39,3 +39,20 @@ export function marketingPrivacyUrl(locale: Locale): string {
 export function marketingTermsUrl(locale: Locale): string {
   return marketingUrl(locale, "/terms");
 }
+
+export function marketingMissionUrl(locale: Locale): string {
+  return marketingUrl(locale, "/mission");
+}
+
+export function marketingFoundingUsersUrl(locale: Locale): string {
+  return marketingUrl(locale, "/founding-users");
+}
+
+export function marketingPrivacyPolicyUrl(locale: Locale): string {
+  return marketingUrl(locale, "/privacy-policy");
+}
+
+/** Off-site destinations the marketing footer carries; same on both locales. */
+export const GITHUB_URL = "https://github.com/nickbazinet/nixus";
+export const INSTAGRAM_URL = "https://www.instagram.com/nixusapp/";
+export const FACEBOOK_URL = "https://www.facebook.com/people/Nixus/61594399344720/";

@@ -9,7 +9,7 @@
  * forfait, essai gratuit.
  *
  * Le jeu de mots de la marque est « moins » : Nixus soustrait. « Minus the admin »
- * devient « Moins la paperasse », et « We subtract. You add. » devient
+ * devient « Moins de paperasse », et « We subtract. You add. » devient
  * « On soustrait. Vous additionnez. »
  *
  * Typographie : espace insécable (U+00A0) avant « : », « ; », « ! », « ? »,
@@ -49,7 +49,7 @@ export const FR: SiteCopy = {
       switchTo: "Voir cette page en {language}",
     },
     footer: {
-      tagline: "Moins la paperasse. Les finances personnelles pour les Canadiens.",
+      tagline: "Moins de paperasse. Les finances personnelles pour les Canadiens.",
       columns: {
         product: "Produit",
         company: "Entreprise",
@@ -73,19 +73,19 @@ export const FR: SiteCopy = {
   },
 
   meta: {
-    ogImageAlt: "Nixus — les finances personnelles, moins la paperasse.",
+    ogImageAlt: "Nixus — les finances personnelles, moins de paperasse.",
     siteDescription:
-      "Nixus soustrait les tableurs, le chaos et le stress. Déposez un relevé de carte de crédit et voyez clairement où vous en êtes et quoi faire ensuite. Gratuit sur votre ordinateur, sans mot de passe bancaire.",
+      "Nixus soustrait les opérations manuelles, le chaos et le stress. Déposez simplement un relevé de carte de crédit et voyez clairement où vous en êtes et quoi faire ensuite. Gratuit sur votre ordinateur, sans mot de passe bancaire.",
     pages: {
       home: {
-        title: "Nixus — Les finances personnelles, moins la paperasse",
+        title: "Nixus — Les finances personnelles, moins de paperasse",
         description:
-          "Nixus soustrait les tableurs, le chaos et le stress. Déposez un relevé de carte de crédit et voyez clairement où vous en êtes et quoi faire ensuite. Gratuit sur votre ordinateur, sans mot de passe bancaire.",
+          "Nixus soustrait les opérations manuelles, le chaos et le stress. Déposez simplement un relevé de carte de crédit et voyez clairement où vous en êtes et quoi faire ensuite. Gratuit sur votre ordinateur, sans mot de passe bancaire.",
       },
       features: {
         title: "Fonctionnalités — Nixus",
         description:
-          "Import de relevé en quelques secondes, prochaines actions, suivi du CELI, du REER et du CELIAPP, budgets et historique de valeur nette. Les finances personnelles, moins la paperasse.",
+          "Import de relevé en quelques secondes, prochaines actions, suivi du CELI, du REER et du CELIAPP, budgets et historique de valeur nette. Les finances personnelles, moins de paperasse.",
       },
       pricing: {
         title: "Tarifs — Nixus",
@@ -154,9 +154,9 @@ export const FR: SiteCopy = {
 
   home: {
     hero: {
-      kicker: "Les finances personnelles pour les Canadiens",
-      heading: { lead: "Moins la ", accent: "paperasse", tail: "." },
-      lead: "Nixus soustrait les tableurs, le chaos et le stress. Vous voyez clairement où vous en êtes et quoi faire ensuite. Déposez un relevé de carte de crédit pour commencer.",
+      kicker: "Finances personnelles pour les Canadiens",
+      heading: { lead: "Moins de ", accent: "paperasse", tail: "." },
+      lead: "Nixus soustrait les opérations manuelles, le chaos et le stress. Vous voyez clairement où vous en êtes et quoi faire ensuite. Déposez simplement un relevé de carte de crédit pour commencer.",
       ctaDownload: "Télécharger Nixus",
       ctaFeatures: "Voir les fonctionnalités",
       platforms:
@@ -165,27 +165,28 @@ export const FR: SiteCopy = {
       trialLink: "Essayez-la gratuitement 7 jours",
     },
     minus: {
-      heading: { first: "Moins", rest: "la ", accent: "paperasse" },
+      heading: { first: "Moins", rest: "de ", accent: "paperasse" },
       subtracted: [
-        "le casse-tête",
-        "le chaos",
-        "les tableurs",
-        "la complexité",
-        "la surcharge",
-        "la confusion",
-        "les inquiétudes",
+        "casse-tête",
+        "chaos",
+        "tableurs",
+        "complexité",
+        "surcharge",
+        "confusion",
+        "inquiétudes",
       ],
       pitchHeading: "On soustrait les corvées. Vous additionnez les décisions.",
-      pitchBody:
-        "Nixus classe vos transactions, suit vos budgets et garde votre valeur nette à jour. Vous consacrez votre temps aux choix qui font vraiment bouger votre argent.",
+      pitchBody: {
+        lead: "Nixus classe vos transactions, suit vos budgets et garde votre valeur nette à jour. Vous consacrez votre ",
+        accent: "temps",
+        tail: " aux choix qui font vraiment bouger votre argent.",
+      },
       missionLink: "Lire notre mission",
     },
     features: {
       kicker: "Fonctionnalités",
       heading: "Du relevé au classement en quelques secondes",
       body: "Déposez un relevé de carte de crédit en PDF ou en capture d'écran. Nixus lit chaque transaction et la place dans une catégorie.",
-      trialNote:
-        "La lecture des relevés par l'IA fait partie de NixusCloud Advance, qui commence par 7 jours gratuits. Une carte est exigée et vous pouvez annuler avant la fin de l'essai.",
       highlights: [
         {
           title: "Prochaines actions",
@@ -228,7 +229,7 @@ export const FR: SiteCopy = {
     },
     pricing: {
       kicker: "Tarifs",
-      headingLines: ["Gratuit sur votre ordinateur.", "L'infonuagique quand vous le voulez."],
+      headingLines: ["Gratuit sur votre ordinateur.", "Accéléré quand vous le voulez."],
       trialThen: ", puis le prix mensuel.",
       compareLink: "Comparer les forfaits",
     },
@@ -281,6 +282,7 @@ export const FR: SiteCopy = {
       "Une courte liste de prochaines actions à chaque ouverture",
       "Le CELI, le REER et le CELIAPP suivis avec le reste",
       "De la confiance dans vos décisions d'argent",
+      "Plus de temps pour ce qui compte vraiment",
     ],
     ctaDownload: "Télécharger Nixus",
     ctaPricing: "Voir les forfaits",
@@ -906,7 +908,7 @@ export const FR: SiteCopy = {
 
   download: {
     kicker: "Télécharger",
-    heading: { lead: "Obtenez Nixus, ", accent: "moins la paperasse", tail: "." },
+    heading: { lead: "Obtenez Nixus, ", accent: "moins de paperasse", tail: "." },
     lead: "Nixus fonctionne sur macOS et Windows. Nixus est gratuit sur votre ordinateur et ne demande aucun compte.",
     platforms: [
       { name: "macOS", label: "Télécharger pour macOS" },

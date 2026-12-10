@@ -264,11 +264,11 @@ describe("the French product vocabulary", () => {
 
   it("keeps the subtraction motif that the brand name is built on", () => {
     const home = copyFor("fr").home;
-    expect(home.hero.heading.lead + home.hero.heading.accent).toBe("Moins la paperasse");
+    expect(home.hero.heading.lead + home.hero.heading.accent).toBe("Moins de paperasse");
     expect(home.closing.kicker).toBe("On soustrait. Vous additionnez.");
     expect(home.closing.subtractTitle).toBe("On soustrait");
     expect(home.closing.addTitle).toBe("Vous additionnez");
-    expect(copyFor("fr").shell.footer.tagline).toContain("Moins la paperasse");
+    expect(copyFor("fr").shell.footer.tagline).toContain("Moins de paperasse");
   });
 
   it("addresses the reader as `vous`, never `tu`", () => {

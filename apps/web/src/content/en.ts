@@ -161,16 +161,17 @@ export const EN: SiteCopy = {
         "the worries",
       ],
       pitchHeading: "We subtract the busywork. You add the decisions.",
-      pitchBody:
-        "Nixus sorts your transactions, tracks your budgets and keeps your net worth up to date. You spend your time on the choices that actually move your money.",
+      pitchBody: {
+        lead: "Nixus sorts your transactions, tracks your budgets and keeps your net worth up to date. You spend your ",
+        accent: "time",
+        tail: " on the choices that actually move your money.",
+      },
       missionLink: "Read our mission",
     },
     features: {
       kicker: "Features",
       heading: "From statement to sorted in seconds",
       body: "Drop in a credit card statement as a PDF or a screenshot. Nixus reads every transaction and puts it in a category.",
-      trialNote:
-        "Reading statements with AI is part of NixusCloud Advance, which starts with 7 days free. A card is required and you can cancel before the trial ends.",
       highlights: [
         {
           title: "Next actions",
@@ -266,6 +267,7 @@ export const EN: SiteCopy = {
       "A short list of next actions each time you open it",
       "TFSA, RRSP and FHSA tracked next to everything else",
       "Confidence in your money decisions",
+      "More time for what really matters",
     ],
     ctaDownload: "Download Nixus",
     ctaPricing: "See the plans",

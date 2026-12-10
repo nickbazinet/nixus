@@ -53,7 +53,7 @@ const LOCALE_ONLY_PHRASES: Record<ExpectedLocale, readonly string[]> = {
   ],
   fr: [
     "Aller au contenu principal",
-    "moins la paperasse",
+    "moins de paperasse",
     "Gratuit sur votre ordinateur",
     "Comparer les forfaits",
     "Questions sur les tarifs",
