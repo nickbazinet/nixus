@@ -268,7 +268,12 @@ export function YourDataSettings() {
 
       {/* The warning sits above the control rather than inside a confirm dialog after the fact:
         * "restore replaces everything" is the thing to know before choosing a file, not after. */}
-      <SettingsSection heading={t("settings.sectionRestore")} icon={RotateCcw}>
+      <SettingsSection
+        heading={t("settings.sectionRestore")}
+        icon={RotateCcw}
+        data-testid="settings-restore"
+        collapsible
+      >
         <div className="px-card-pad pt-4">
           <Alert variant="caution">
             <AlertTitle>{t("settings.restoreWarningTitle")}</AlertTitle>

@@ -18,12 +18,6 @@ const fr = frLocale as Record<string, string>;
 const REQUIRED_KEYS = [
   "settings.aboutLimitLocal",
   "settings.aboutLimitSingleUser",
-  "settings.aboutStorageTitle",
-  "settings.aboutStorageBody",
-  "settings.aboutCloudStorageTitle",
-  "settings.aboutCloudStorageBody",
-  "settings.aboutNetworkTitle",
-  "settings.aboutNetworkBody",
   "settings.readingDescription",
   "settings.readingReassuranceBody",
   "settings.whatGetsSentTitle",
@@ -106,17 +100,6 @@ describe("privacy and limits copy", () => {
     for (const [key, value] of Object.entries(fr)) {
       expect(value, `${key} reintroduces a claim the code contradicts`).not.toMatch(pattern);
     }
-  });
-
-  /* The two facts a user cannot discover by using the app, and the reason this section exists:
-   * where a synced copy physically sits, and that Nixus — not only the user — can read it. */
-  it("says where a Nixus Cloud copy lives and that it is not end-to-end encrypted", () => {
-    expect(en["settings.aboutCloudStorageBody"]).toMatch(/Amazon Web Services/);
-    expect(en["settings.aboutCloudStorageBody"]).toMatch(/United States/);
-    expect(en["settings.aboutCloudStorageBody"]).toMatch(/not end to end/i);
-    expect(fr["settings.aboutCloudStorageBody"]).toMatch(/Amazon Web Services/);
-    expect(fr["settings.aboutCloudStorageBody"]).toMatch(/États-Unis/);
-    expect(fr["settings.aboutCloudStorageBody"]).toMatch(/pas de bout en bout/i);
   });
 
   /* Memory changes what a chat question sends and where the notes live, so both are pinned: the

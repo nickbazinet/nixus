@@ -38,25 +38,6 @@ export function AboutSettings() {
             data-testid="setting-version"
           />
         )}
-        {/* Never an app-level encryption claim: the only protection is whatever the OS already
-          * does to this disk, and saying more would be a promise the product cannot keep. The
-          * cloud row sits beside it because sync moves the same records off this disk, where that
-          * sentence stops being the whole answer. */}
-        <SettingRow
-          title={t("settings.aboutStorageTitle")}
-          description={t("settings.aboutStorageBody")}
-          data-testid="setting-storage-note"
-        />
-        <SettingRow
-          title={t("settings.aboutCloudStorageTitle")}
-          description={t("settings.aboutCloudStorageBody")}
-          data-testid="setting-cloud-storage-note"
-        />
-        <SettingRow
-          title={t("settings.aboutNetworkTitle")}
-          description={t("settings.aboutNetworkBody")}
-          data-testid="setting-network-note"
-        />
       </SettingsSection>
 
       {/* Required UI, not optional reassurance: the product's whole positioning is local-first, so
@@ -64,7 +45,12 @@ export function AboutSettings() {
         * One row per AI surface, because what they send differs — an import carries the statement
         * and the names it is filed under, a chat turn carries a summary of the user's finances, and
         * the Home composer carries no figures at all. A single row cannot be true for all three. */}
-      <SettingsSection heading={t("settings.sectionWhatGetsSent")} icon={Send}>
+      <SettingsSection
+        heading={t("settings.sectionWhatGetsSent")}
+        icon={Send}
+        data-testid="settings-what-gets-sent"
+        collapsible
+      >
         <SettingRow
           title={t("settings.whatGetsSentTitle")}
           description={t("settings.whatGetsSentBody")}
@@ -92,7 +78,12 @@ export function AboutSettings() {
         />
       </SettingsSection>
 
-      <SettingsSection heading={t("settings.aboutLimitsTitle")} icon={CircleAlert}>
+      <SettingsSection
+        heading={t("settings.aboutLimitsTitle")}
+        icon={CircleAlert}
+        data-testid="settings-limits"
+        collapsible
+      >
         {LIMIT_KEYS.map((key) => (
           <SettingRow key={key} title={t(key)} />
         ))}

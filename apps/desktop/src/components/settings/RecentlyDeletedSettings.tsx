@@ -87,25 +87,21 @@ export function RecentlyDeletedSettings() {
   const groups = groupByType(items);
 
   return (
-    <SettingsSection heading={t("recentlyDeleted.sectionHeading")} icon={Trash2}>
+    <SettingsSection
+      heading={t("recentlyDeleted.sectionHeading")}
+      icon={Trash2}
+      data-testid="settings-recently-deleted"
+      toggleTestId="recently-deleted-toggle"
+      collapsible
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setError(null);
+      }}
+    >
       <SettingRow
         title={t("recentlyDeleted.title")}
         description={t("recentlyDeleted.body")}
-        control={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setOpen((wasOpen) => !wasOpen);
-              setError(null);
-            }}
-            aria-expanded={open}
-            aria-controls="recently-deleted-list"
-            data-testid="recently-deleted-toggle"
-          >
-            {open ? t("recentlyDeleted.hideAction") : t("recentlyDeleted.showAction")}
-          </Button>
-        }
         data-testid="setting-recently-deleted"
       />
 

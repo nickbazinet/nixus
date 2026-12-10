@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Card, IconChip } from "@nixus/shared";
+import { ChevronDown } from "lucide-react";
+import { Card, Collapsible, CollapsibleContent, CollapsibleTrigger, IconChip } from "@nixus/shared";
 import { cn } from "@/lib/utils";
 
 interface SettingsSectionProps {
@@ -13,6 +14,16 @@ interface SettingsSectionProps {
   children: ReactNode;
   className?: string;
   "data-testid"?: string;
+  /**
+   * The group folds under its header and starts folded. Its rows stay mounted while it is, so
+   * what they hold (a query, a pending alert, a form's state) is not lost by folding it.
+   */
+  collapsible?: boolean;
+  /** Drives the fold from outside, for a group whose content loads only when it is opened. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** The folding header's own test id; defaults to the section's, with `-toggle` after it. */
+  toggleTestId?: string;
 }
 
 /**
@@ -30,7 +41,43 @@ export function SettingsSection({
   children,
   className,
   "data-testid": testId,
+  collapsible = false,
+  open,
+  onOpenChange,
+  toggleTestId,
 }: SettingsSectionProps) {
+  if (collapsible) {
+    return (
+      <Card flush className={className} data-testid={testId}>
+        <Collapsible
+          {...(open === undefined ? { defaultOpen: false } : { open })}
+          onOpenChange={onOpenChange}
+        >
+          {/* The WAI-ARIA accordion shape: the heading holds the one button that folds the group. */}
+          <h2>
+            <CollapsibleTrigger
+              className="group/trigger flex w-full items-start gap-3 rounded-none border-b border-transparent px-card-pad py-4 text-left data-[panel-open]:border-line"
+              data-testid={toggleTestId ?? (testId === undefined ? undefined : `${testId}-toggle`)}
+            >
+              <IconChip icon={icon} />
+              <span className="min-w-0 flex-1">
+                <span className="block font-display text-h1 text-ink">{heading}</span>
+                {description !== undefined && (
+                  <span className="mt-1 block text-caption text-ink-dim">{description}</span>
+                )}
+              </span>
+              <ChevronDown
+                aria-hidden="true"
+                className="mt-3 size-4 shrink-0 text-ink-dim transition-transform group-data-[panel-open]/trigger:rotate-180 motion-reduce:transition-none"
+              />
+            </CollapsibleTrigger>
+          </h2>
+          <CollapsibleContent keepMounted>{children}</CollapsibleContent>
+        </Collapsible>
+      </Card>
+    );
+  }
+
   return (
     <Card flush className={className} data-testid={testId}>
       <div className="flex items-start gap-3 border-b border-line px-card-pad py-4">

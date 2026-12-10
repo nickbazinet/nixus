@@ -21,8 +21,6 @@ const REQUIRED_KEYS = [
   "recentlyDeleted.sectionHeading",
   "recentlyDeleted.title",
   "recentlyDeleted.body",
-  "recentlyDeleted.showAction",
-  "recentlyDeleted.hideAction",
   "recentlyDeleted.loading",
   "recentlyDeleted.retryAction",
   "recentlyDeleted.errorList",

@@ -77,6 +77,11 @@ vi.mock("@nixus/shared", () => {
     AlertTitle: passthrough("p"),
     AlertDescription: passthrough("p"),
     Card: passthrough("div"),
+    // The folding header and its panel, always open here: whether a section folds is
+    // `SettingsSection`'s, and this suite is about what the sync rows say.
+    Collapsible: passthrough("div"),
+    CollapsibleTrigger: passthrough("div"),
+    CollapsibleContent: passthrough("div"),
     // The settings group card's header chip. Decorative, so a bare span is the whole contract.
     IconChip: () => <span aria-hidden="true" />,
     Button: ({

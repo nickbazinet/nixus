@@ -298,6 +298,8 @@ test.describe("sync settings", () => {
   test("does not render the removed controls", async ({ page }) => {
     await setupSyncMock(page, { status: { paused: true } });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     const section = page.getByTestId("settings-sync");
     await expect(section).toBeVisible();
@@ -317,6 +319,8 @@ test.describe("sync settings", () => {
       },
     });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     await expect(page.getByTestId("sync-status-error")).toContainText(
       "could not be prepared"
@@ -332,6 +336,8 @@ test.describe("sync settings", () => {
       },
     });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     await expect(page.getByTestId("sync-status-error")).toContainText(
       "Sync could not finish"
@@ -341,6 +347,8 @@ test.describe("sync settings", () => {
   test("diagnostics show counts on demand and never a stored value", async ({ page }) => {
     await setupSyncMock(page, { status: { state: "idle", enabled: true } });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     await expect(page.getByTestId("sync-diagnostics-output")).toHaveCount(0);
     await page.getByTestId("sync-diagnostics-button").click();
@@ -362,6 +370,8 @@ test.describe("sync settings", () => {
       },
     });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     const output = page.getByTestId("sync-duplicates-output");
     await expect(output).toContainText("two computers each saved their own copy");
@@ -387,6 +397,8 @@ test.describe("sync settings", () => {
       diagnosticsExport: { path: "/tmp/nixus-sync-diagnostics-2026-10-14.json" },
     });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     await expect(page.getByTestId("sync-diagnostics-export-path")).toHaveCount(0);
     await page.getByTestId("sync-diagnostics-export-button").click();
@@ -405,6 +417,8 @@ test.describe("sync settings", () => {
       diagnosticsExport: null,
     });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     await page.getByTestId("sync-diagnostics-export-button").click();
 
@@ -421,6 +435,8 @@ test.describe("sync settings", () => {
       diagnosticsExportError: { type: "file", message: "disk full" },
     });
     await page.goto(SETTINGS_URL);
+    // The section starts folded.
+    await page.getByTestId("settings-sync-toggle").click();
 
     await page.getByTestId("sync-diagnostics-export-button").click();
 

@@ -110,6 +110,7 @@ export function SyncSettings() {
       heading={t("sync.sectionHeading")}
       icon={Cloud}
       data-testid="settings-sync"
+      collapsible
     >
       {/* Rendered only while sync is actually on: "turn it off" with nothing to turn off is a dead
         * control, and a household member always has it on by construction (FR-3 requires it to

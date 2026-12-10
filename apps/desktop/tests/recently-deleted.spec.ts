@@ -202,7 +202,7 @@ test.describe("recently deleted", () => {
     await setupMock(page, { items: [SALARY, GROCERIES] });
     await page.goto(SETTINGS_URL);
 
-    const section = page.getByTestId("setting-recently-deleted");
+    const section = page.getByTestId("settings-recently-deleted");
     await expect(section).toBeVisible();
     expect(await callsOf(page, "list_recently_deleted")).toHaveLength(0);
 
