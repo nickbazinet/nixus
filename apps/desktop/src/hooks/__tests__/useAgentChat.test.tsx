@@ -379,6 +379,30 @@ describe("transcriptToUiMessages", () => {
     expect(answer.parts[2]).toMatchObject({ state: "output-error" });
   });
 
+  it("rebuilds a saved note as a finished memory part, undone when the transcript says so", () => {
+    const [, answer] = transcriptToUiMessages([
+      text(1, "user", "Keep answers short"),
+      {
+        id: 4,
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Got it." },
+          { type: "memory", call_id: "m", action: "add", scope: "shared", undone: false },
+          { type: "memory", call_id: "n", action: "delete", scope: "agent", undone: true },
+        ],
+      },
+    ]);
+
+    expect(answer.parts[1]).toMatchObject({
+      type: "dynamic-tool",
+      toolName: "memory",
+      toolCallId: "m",
+      state: "output-available",
+      output: { action: "add", scope: "shared", undone: false },
+    });
+    expect(answer.parts[2]).toMatchObject({ output: { action: "delete", undone: true } });
+  });
+
   it("shows a proposal in the state it ended in, and a pending one still waiting", () => {
     const part = (state: "pending" | "confirmed" | "cancelled" | "failed") =>
       transcriptToUiMessages([

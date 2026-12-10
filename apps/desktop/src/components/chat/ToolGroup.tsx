@@ -12,6 +12,7 @@ const TOOL_KEYS: Record<string, string> = {
   query_expenses: "queryExpenses",
   query_maintenance_status: "maintenanceStatus",
   query_maintenance_history: "maintenanceHistory",
+  search_conversations: "searchConversations",
 };
 
 interface ToolLine {
@@ -60,6 +61,9 @@ export function describeToolFilters(
     add("status", status === null ? null : t(`chat.tool.status.${status}`, { defaultValue: status }));
   } else if (tool === "query_maintenance_history") {
     add("task", text(applied.task_type_key));
+  } else if (tool === "search_conversations") {
+    const query = text(applied.query);
+    add("query", query === null ? null : t("chat.tool.queryValue", { query }));
   }
 
   return lines;

@@ -1,5 +1,6 @@
 import type { UIMessage, UIMessageChunk } from "ai";
 import type { ChatActionOutcome } from "@/lib/chatActions";
+import { MEMORY_TOOL, type MemoryAction, type MemoryScope } from "@/lib/chatMemory";
 
 /**
  * The events `ai/chat_stream.rs` sends down one turn's `Channel`. snake_case because that is the
@@ -18,6 +19,8 @@ export type ChatStreamEvent =
       is_error: boolean;
     }
   | { type: "action_proposed"; call_id: string; action_type: string; preview: ActionPreview }
+  /** A note was saved, rewritten or deleted. Never carries the note itself. */
+  | { type: "memory_changed"; call_id: string; action: MemoryAction; scope: MemoryScope }
   | { type: "step_started" }
   | { type: "finished"; reason: FinishReason }
   | { type: "failed"; error: unknown };
@@ -91,6 +94,8 @@ export interface ChatMetadata {
 export type ChatDataParts = {
   /** Transient: tells the hook which conversation the turn belongs to. */
   conversation: { conversation_id: number };
+  /** Transient: a note changed, so whatever shows the count has to read it again. */
+  memory: { call_id: string };
 };
 
 export type ChatUiMessage = UIMessage<ChatMetadata, ChatDataParts>;
@@ -184,6 +189,27 @@ export function toUiChunks(event: ChatStreamEvent, state: ChunkState): UIMessage
           dynamic: true,
         },
         { type: "tool-approval-request", approvalId: event.call_id, toolCallId: event.call_id },
+      ];
+
+    /* A "Remembered" line, not a lookup: a finished tool part the message renders as its own quiet
+     * line with an Undo. The transient data part is only the signal that the count changed. */
+    case "memory_changed":
+      return [
+        ...closeText(state),
+        {
+          type: "tool-input-available",
+          toolCallId: event.call_id,
+          toolName: MEMORY_TOOL,
+          input: { action: event.action, scope: event.scope },
+          dynamic: true,
+        },
+        {
+          type: "tool-output-available",
+          toolCallId: event.call_id,
+          output: { action: event.action, scope: event.scope, undone: false },
+          dynamic: true,
+        },
+        { type: "data-memory", data: { call_id: event.call_id }, transient: true },
       ];
 
     case "step_started":

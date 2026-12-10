@@ -67,6 +67,7 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
     cancelAction,
     confirmProposal,
     cancelProposal,
+    undoMemory,
   } = useAgentChat({ initialConversationId, agentId });
 
   const attachments = useChatAttachment();
@@ -178,6 +179,7 @@ function ChatPanel({ agentId, initialConversationId, onNewChat }: ChatPanelProps
                       onCancel={(payload) => cancelAction(message.id, payload)}
                       onConfirmProposal={confirmProposal}
                       onCancelProposal={cancelProposal}
+                      onUndoMemory={undoMemory}
                     />
                   </MessageScrollerItem>
                 );

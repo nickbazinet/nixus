@@ -65,6 +65,8 @@ export const queryKeys = {
   recurringTransferTemplates: ["recurring-transfer-templates"] as const,
   chatConversations: (agentId: string) =>
     ["chat-conversations", agentId] as const,
+  /** The memory switch and how many notes the assistants hold (Settings). */
+  aiMemoryStatus: ["ai-memory-status"] as const,
   agents: ["agents"] as const,
   maintenance: ["maintenance"] as const,
   maintenanceVehicle: (vehicleId: number) =>

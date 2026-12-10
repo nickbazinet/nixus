@@ -119,6 +119,27 @@ describe("privacy and limits copy", () => {
     expect(fr["settings.aboutCloudStorageBody"]).toMatch(/pas de bout en bout/i);
   });
 
+  /* Memory changes what a chat question sends and where the notes live, so both are pinned: the
+   * disclosure says the notes and the search snippets are sent, and the Memory card says where
+   * they are kept and that both ways of deleting remove them. */
+  it("discloses that memory notes and search snippets go with a chat question", () => {
+    expect(en["settings.whatGetsSentChatBody"]).toMatch(/notes shared with all assistants/i);
+    expect(en["settings.whatGetsSentChatBody"]).toMatch(/earlier conversations/i);
+    expect(fr["settings.whatGetsSentChatBody"]).toMatch(/notes partagées avec tous les assistants/i);
+    expect(fr["settings.whatGetsSentChatBody"]).toMatch(/conversations passées/i);
+  });
+
+  it("says where the notes live and what removes them", () => {
+    expect(en["settings.memoryStorage"]).toMatch(/this computer/i);
+    expect(en["settings.memoryStorage"]).toMatch(/Nixus Cloud/);
+    expect(en["settings.memoryStorage"]).toMatch(/Forget everything/);
+    expect(en["settings.memoryStorage"]).toMatch(/Delete all data/);
+    expect(fr["settings.memoryStorage"]).toMatch(/cet ordinateur/i);
+    expect(fr["settings.memoryStorage"]).toMatch(/Nixus Cloud/);
+    expect(fr["settings.memoryStorage"]).toMatch(/Tout oublier/);
+    expect(fr["settings.memoryStorage"]).toMatch(/Supprimer toutes les données/);
+  });
+
   /* `ai/home_surface.rs` is the one AI surface that puts no resolved figure in a prompt, which is
    * only worth disclosing while it stays true — so the claim is pinned here too. */
   it("still distinguishes the Home composer as sending no figures", () => {

@@ -12,6 +12,8 @@ import {
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { ProposalCard } from "@/components/chat/ProposalCard";
 import { isChatActionType } from "@/lib/chatActions";
+import { isMemoryPart } from "@/lib/chatMemory";
+import { MemoryNote } from "@/components/chat/MemoryNote";
 import {
   ActionCard,
   parseActionFromContent,
@@ -37,6 +39,8 @@ interface ChatMessageProps {
   /** A proposal, confirmed or cancelled by its id: the webview never sends its parameters. */
   onConfirmProposal?: (callId: string, actionType: string) => void;
   onCancelProposal?: (callId: string, actionType: string) => void;
+  /** Reverts a "Remembered" line by its call id. */
+  onUndoMemory?: (callId: string) => Promise<void>;
 }
 
 const COPIED_FOR_MS = 2000;
@@ -45,11 +49,16 @@ type RenderedPart =
   | { kind: "part"; part: MessagePart; index: number }
   | { kind: "tools"; parts: DynamicToolUIPart[] };
 
+/** A note the assistant saved is its own quiet line, neither a lookup to group nor a card to answer. */
+function isLookup(part: MessagePart): part is DynamicToolUIPart {
+  return isDynamicToolUIPart(part) && !isProposal(part) && !isMemoryPart(part);
+}
+
 /** Consecutive lookups become one group, so six searches read as one quiet line, not six boxes. */
 function groupLookups(parts: readonly MessagePart[]): RenderedPart[] {
   const out: RenderedPart[] = [];
   parts.forEach((part, index) => {
-    if (isDynamicToolUIPart(part) && !isProposal(part)) {
+    if (isLookup(part)) {
       const last = out[out.length - 1];
       if (last?.kind === "tools") last.parts.push(part);
       else out.push({ kind: "tools", parts: [part] });
@@ -97,6 +106,7 @@ export function ChatMessage({
   onCancel,
   onConfirmProposal,
   onCancelProposal,
+  onUndoMemory,
 }: ChatMessageProps) {
   const { t } = useTranslation();
   const isUser = message.role === "user";
@@ -142,8 +152,7 @@ export function ChatMessage({
     streaming &&
     (lastPart === undefined ||
       // A lookup still running shimmers in its own line; between lookups the assistant is thinking.
-      (isDynamicToolUIPart(lastPart) &&
-        !isProposal(lastPart) &&
+      (isLookup(lastPart) &&
         lastPart.state !== "input-streaming" &&
         lastPart.state !== "input-available") ||
       lastPart.type === "step-start" ||
@@ -169,6 +178,9 @@ export function ChatMessage({
             return <ToolGroup key={item.parts[0].toolCallId} parts={item.parts} />;
           }
           const { part, index } = item;
+          if (isMemoryPart(part) && isDynamicToolUIPart(part)) {
+            return <MemoryNote key={part.toolCallId} part={part} onUndo={onUndoMemory} />;
+          }
           if (isDynamicToolUIPart(part)) {
             return (
               <ProposalCard
@@ -182,7 +194,9 @@ export function ChatMessage({
           if (isTextUIPart(part) && !action && part.text !== "") {
             const shown = noteKind ? text : part.text;
             // Words written before a lookup are the assistant narrating, not the answer: quieter.
-            const narration = message.parts.slice(index + 1).some(isDynamicToolUIPart);
+            const narration = message.parts
+              .slice(index + 1)
+              .some((later) => isDynamicToolUIPart(later) && !isMemoryPart(later));
             return (
               <div key={index} className={narration ? "text-ink-dim" : undefined}>
                 <MessageResponse isAnimating={streaming && index === message.parts.length - 1}>

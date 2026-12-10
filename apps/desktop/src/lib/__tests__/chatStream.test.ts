@@ -91,6 +91,35 @@ describe("toUiChunks", () => {
     ]);
   });
 
+  it("turns a saved note into a finished memory part and a transient signal, with no note text", () => {
+    expect(
+      run([
+        { type: "text_delta", text: "Got it." },
+        { type: "memory_changed", call_id: "m1", action: "add", scope: "shared" },
+        { type: "finished", reason: "completed" },
+      ])
+    ).toEqual([
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: "Got it." },
+      { type: "text-end", id: "text-1" },
+      {
+        type: "tool-input-available",
+        toolCallId: "m1",
+        toolName: "memory",
+        input: { action: "add", scope: "shared" },
+        dynamic: true,
+      },
+      {
+        type: "tool-output-available",
+        toolCallId: "m1",
+        output: { action: "add", scope: "shared", undone: false },
+        dynamic: true,
+      },
+      { type: "data-memory", data: { call_id: "m1" }, transient: true },
+      { type: "finish" },
+    ]);
+  });
+
   it("marks a turn that stopped after its last lookup so the note can say so", () => {
     expect(run([{ type: "finished", reason: "lookup_limit" }])).toEqual([
       { type: "finish", messageMetadata: { lookupLimit: true } },

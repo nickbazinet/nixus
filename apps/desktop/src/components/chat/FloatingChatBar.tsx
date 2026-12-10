@@ -50,6 +50,7 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
     cancelAction,
     confirmProposal,
     cancelProposal,
+    undoMemory,
   } = useAgentChat({ agentId: agent.id });
 
   // Capture previous focus and auto-focus input
@@ -181,6 +182,7 @@ export function FloatingChatBar({ open, onClose }: FloatingChatBarProps) {
                 onCancel={(payload) => cancelAction(lastAiMsg.id, payload)}
                 onConfirmProposal={confirmProposal}
                 onCancelProposal={cancelProposal}
+                onUndoMemory={undoMemory}
               />
             )}
             {chatError && (

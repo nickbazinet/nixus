@@ -13,6 +13,13 @@ import {
   type ChatActionOutcome,
 } from "@/lib/chatActions";
 import { narrowChatError, type ChatError } from "@/lib/chatError";
+import {
+  isMemoryPart,
+  memoryOutput,
+  memoryPart,
+  type MemoryAction,
+  type MemoryScope,
+} from "@/lib/chatMemory";
 import { proposalPart, type DynamicToolPart } from "@/lib/chatProposal";
 import type {
   ActionPreview,
@@ -48,6 +55,7 @@ export type TranscriptPart =
       preview: ActionPreview | null;
       state: ProposalState;
     }
+  | { type: "memory"; call_id: string; action: MemoryAction; scope: MemoryScope; undone: boolean }
   | { type: "lookup_limit" };
 
 export interface TranscriptMessage {
@@ -103,6 +111,8 @@ function partFromTranscript(part: TranscriptPart): MessagePart | null {
           };
     case "proposal":
       return proposalPart(part.call_id, part.action_type, part.preview, part.state);
+    case "memory":
+      return memoryPart(part.call_id, part.action, part.scope, part.undone);
     case "lookup_limit":
       return null;
   }
@@ -180,9 +190,10 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
   agentIdRef.current = agentId;
   const handlers = useRef<{
     onConversation: (id: number) => void;
+    onMemory: () => void;
     onError: (error: Error) => void;
     onAbort: (messageId: string) => void;
-  }>({ onConversation: () => {}, onError: () => {}, onAbort: () => {} });
+  }>({ onConversation: () => {}, onMemory: () => {}, onError: () => {}, onAbort: () => {} });
 
   const chat = useChat<ChatUiMessage>({
     id: chatId,
@@ -191,6 +202,7 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
       if (part.type === "data-conversation") {
         handlers.current.onConversation(part.data.conversation_id);
       }
+      if (part.type === "data-memory") handlers.current.onMemory();
     },
     onError: (error) => handlers.current.onError(error),
     onFinish: ({ isAbort, message }) => {
@@ -215,6 +227,9 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
       if (isNew) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.chatConversations(agentId) });
       }
+    },
+    onMemory: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiMemoryStatus });
     },
     onError: (error) => {
       const narrowed = narrowChatError(error);
@@ -429,6 +444,37 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
     [conversationId, t]
   );
 
+  /**
+   * Reverts one saved, changed or forgotten note. The command is handed the call's id and nothing
+   * else: Rust reads what the change was from the row that recorded it. It rejects when the change
+   * can't be undone any more, and the line decides how to say so.
+   */
+  const undoMemory = useCallback(
+    async (callId: string) => {
+      await invoke("undo_ai_memory_change", {
+        conversation_id: conversationId ?? 0,
+        tool_use_id: callId,
+      });
+
+      setMessages((prev) =>
+        prev.map((message) => ({
+          ...message,
+          parts: message.parts.map((part) => {
+            if (!isDynamicToolUIPart(part) || !isMemoryPart(part) || part.toolCallId !== callId) {
+              return part;
+            }
+            const output = memoryOutput(part);
+            return output ? memoryPart(callId, output.action, output.scope, true) : part;
+          }),
+        }))
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiMemoryStatus });
+    },
+    // `setMessages` is not stable across renders; the conversation is what this acts on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [conversationId, queryClient]
+  );
+
   /** A card from before native tools, confirmed the old way: by the type and params it carried. */
   const confirmAction = useCallback(
     async (messageId: string, payload: ActionPayload) => {
@@ -495,5 +541,6 @@ export function useAgentChat({ agentId, initialConversationId }: UseAgentChatOpt
     cancelAction,
     confirmProposal,
     cancelProposal,
+    undoMemory,
   };
 }
