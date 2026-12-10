@@ -5,6 +5,10 @@ description: 'Bump the app version across all required files when releasing or u
 
 # Version Bump — Nixus
 
+**The agent performs the whole bump itself, end to end:** update the files, commit, tag `vX.Y.Z`, and push the commit and tag. The user has pre-authorized this, so do not stop to ask before tagging or pushing. A request like "version bump to X.Y.Z" means the full release flow. Only pause if the working tree has unrelated uncommitted changes or the branch is not the expected release branch.
+
+Note for macOS: `sed -i` needs an empty suffix (`sed -i ''`), and the `0,/re/` address form is unsupported. Verify all three files changed (`git diff --stat`) and run `cargo check` so `Cargo.lock` updates before committing.
+
 When bumping the version, **all three files** must be updated to the same version:
 
 1. `apps/desktop/package.json` — `"version": "X.Y.Z"`
