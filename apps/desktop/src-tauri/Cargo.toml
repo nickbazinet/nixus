@@ -1,6 +1,6 @@
 [package]
 name = "nixus"
-version = "0.7.0"
+version = "0.8.0"
 description = "Nixus"
 license = "AGPL-3.0-only"
 authors = ["Nicolas Bazinet"]
