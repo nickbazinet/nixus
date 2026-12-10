@@ -118,6 +118,7 @@ describe("AD-10 the confidential web client", () => {
     const expected = [
       ["PAGE_BACKGROUND", "LIGHT", "WEBP", "page-background-light.webp"],
       ["FAVICON_SVG", "LIGHT", "SVG", "favicon-light.svg"],
+      ["FORM_LOGO", "LIGHT", "PNG", "form-logo-light.png"],
     ];
     expect(assets.map((asset) => [asset.Category, asset.ColorMode, asset.Extension])).toEqual(
       expected.map(([category, mode, extension]) => [category, mode, extension]),

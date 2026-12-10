@@ -5,7 +5,8 @@
  *
  * The branding is the SAME style the desktop client's console-managed branding uses
  * (copied from DescribeManagedLoginBrandingByClient on 2026-11-17), so both sign-in
- * pages look identical. CloudFormation can only take the asset bytes inline, which is
+ * pages look identical. A change here must also be applied to the desktop client's
+ * style (console or UpdateManagedLoginBranding), or the two pages drift. CloudFormation can only take the asset bytes inline, which is
  * why the block is generated rather than hand-edited; `account-app-infra.test.ts`
  * fails if the template and these files ever disagree.
  *
@@ -23,6 +24,7 @@ const END = "  # END generated managed-login branding";
 const ASSETS = [
   { Category: "PAGE_BACKGROUND", ColorMode: "LIGHT", Extension: "WEBP", file: "page-background-light.webp" },
   { Category: "FAVICON_SVG", ColorMode: "LIGHT", Extension: "SVG", file: "favicon-light.svg" },
+  { Category: "FORM_LOGO", ColorMode: "LIGHT", Extension: "PNG", file: "form-logo-light.png" },
 ];
 
 const settings = JSON.parse(readFileSync(join(ROOT, "branding", "managed-login-settings.json"), "utf8"));
