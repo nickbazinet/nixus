@@ -20,8 +20,7 @@ import {
 import { SettingRow, SettingsSection } from "./SettingRow";
 
 /**
- * What the chat assistants remember between conversations: one switch, how many notes they hold,
- * and one way to clear them. There is deliberately no list: the user manages memory by talking to
+ * What the chat assistants remember between conversations: one switch and one way to clear them. There is deliberately no list: the user manages memory by talking to
  * the assistant, and this card only turns it off or empties it.
  *
  * Renders nothing until the status has loaded, so a failed read never leaves a switch that looks
@@ -65,17 +64,8 @@ export function MemorySettings() {
           data-testid="setting-memory"
         />
         <SettingRow
-          title={
-            count > 0
-              ? t("settings.memoryCount", { count })
-              : t("settings.memoryEmpty")
-          }
-          description={t("settings.memoryStorage")}
-          data-testid="setting-memory-count"
-        />
-        <SettingRow
           title={t("settings.memoryForgetTitle")}
-          description={t("settings.memoryForgetDescription")}
+          description={t("settings.memoryStorage")}
           control={
             <Button
               variant="outline"
