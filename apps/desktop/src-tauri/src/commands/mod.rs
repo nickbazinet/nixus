@@ -1,4 +1,5 @@
 pub mod account;
+pub mod ai_memory;
 pub mod asset;
 pub mod auth;
 pub mod auth_listener;

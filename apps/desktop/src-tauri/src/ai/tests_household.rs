@@ -368,6 +368,7 @@ fn tool_rows_in_household_view_write_no_sync_log_rows() {
                         text: "2 expense(s) found".to_string(),
                         summary: None,
                         outcome: None,
+                        memory: None,
                     }]),
                     "tool_result",
                 )?;

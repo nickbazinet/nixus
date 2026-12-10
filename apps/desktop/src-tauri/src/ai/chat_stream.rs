@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::ai::action_preview::ActionPreview;
+use crate::ai::memory::MemoryAction;
+use crate::db::ai_memory::ScopeKind;
 use crate::error::AppError;
 
 pub type EventSink<'a> = &'a (dyn Fn(ChatStreamEvent) + Send + Sync);
@@ -47,6 +49,13 @@ pub enum ChatStreamEvent {
         call_id: String,
         action_type: String,
         preview: ActionPreview,
+    },
+    /// A note was saved, rewritten or deleted. Carries no content: the answer already says it, and
+    /// `call_id` is all the webview sends back to undo it.
+    MemoryChanged {
+        call_id: String,
+        action: MemoryAction,
+        scope: ScopeKind,
     },
     /// The model call is starting again after a tool result.
     StepStarted,
@@ -235,6 +244,21 @@ mod tests {
             })
             .unwrap(),
             json!({ "type": "finished", "reason": "stopped" })
+        );
+    }
+
+    #[test]
+    fn a_memory_event_carries_the_call_id_the_action_and_the_scope_and_nothing_else() {
+        let value = serde_json::to_value(ChatStreamEvent::MemoryChanged {
+            call_id: "toolu_1".to_string(),
+            action: MemoryAction::Add,
+            scope: ScopeKind::Shared,
+        })
+        .unwrap();
+
+        assert_eq!(
+            value,
+            json!({ "type": "memory_changed", "call_id": "toolu_1", "action": "add", "scope": "shared" })
         );
     }
 

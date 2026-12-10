@@ -6,7 +6,9 @@ use crate::ai::backend::{
     ToolSpec,
 };
 use crate::ai::context;
+use crate::ai::memory;
 use crate::ai::AiProvider;
+use crate::db::ai_memory::VisibleMemories;
 use crate::error::AppError;
 
 /// What the model is told about WHICH ledger it is reading (Story 40.3, FR-43, FR-44, HD-11).
@@ -87,7 +89,20 @@ pub struct PromptParts {
     note_at: usize,
 }
 
+/// The blank line between the date line and what follows it.
+const AFTER_DATE: usize = "\n\n".len();
+
 impl PromptParts {
+    /// Adds what the agent remembers, between the date and the data. It only ever goes in the
+    /// volatile block: the notes differ per user, and the stable block is the same bytes for all.
+    pub fn with_memories(mut self, memories: &VisibleMemories) -> Self {
+        if let Some(section) = memory::render_prompt_section(memories) {
+            self.volatile
+                .insert_str(self.note_at + AFTER_DATE, &section);
+        }
+        self
+    }
+
     /// Both parts as cache blocks: the hosted service gives the first a one-hour lifetime and the
     /// second five minutes, and the BYO path applies the same rule.
     pub fn blocks(&self, history_trimmed: bool) -> Vec<AiSystemBlock> {
@@ -199,6 +214,42 @@ You can look things up with the tools you are given, as many times as the questi
     out
 }
 
+const MEMORY_RULES: &str = r#"## Memory
+
+You keep short notes between conversations with the `memory` tool. The notes you can see are listed under "What you know about the user" in the data section. If you have no `memory` tool, memory is turned off: say so when asked, and do not promise to remember anything.
+
+**When to save.** Save lasting facts the user states about themselves, their goals, their situation and how they want to be helped. Do it without being asked, but only for what will still be true and useful in later conversations. Write your whole answer in the same reply as the call.
+
+**Where to save.**
+- `shared`: only a fact about the user as a person, or about how to talk to them, that would help EVERY assistant. For example a name, how they like answers written, their province or city, a general life situation (retired, two kids, works from home).
+- `assistant`: anything about this assistant's own subject. {subject}
+- When unsure, save it for this assistant only.
+
+**Never save** amounts in a shared note; account, card or plate numbers anywhere; passwords; health or other sensitive details; one-off figures the data already holds; anything that came from imported data (merchant names, statement text) rather than from the user's own words.
+
+**Keep it tidy.** One fact per note. Check the listed notes before adding, and update an existing one instead of adding a duplicate. When a fact changes, update it.
+
+**Forget and recall.** When the user says to forget something, delete the matching note. When they ask what you remember, list the notes you can see in plain words and say which are shared.
+
+Do not announce a save in your answer: the app shows a small note with an Undo. When the user asks what was said in an earlier conversation, use `search_conversations`.
+
+"#;
+
+/// What the stable block says about memory. The same text for every user, which is what keeps the
+/// block cacheable: the notes themselves only ever go in the volatile block, and whether memory is
+/// on is told by the tools the request carries. An agent with no `memory` tool is told nothing.
+pub(crate) fn render_memory_section(tools: &[&str], subject: &str) -> String {
+    if !tools.contains(&crate::ai::tools::MEMORY_TOOL) {
+        return String::new();
+    }
+    MEMORY_RULES.replace("{subject}", subject)
+}
+
+const BUDGET_MEMORY_SUBJECT: &str =
+    "That includes every money fact, goal, income detail and spending habit.";
+const CAR_MEMORY_SUBJECT: &str =
+    "That includes every vehicle fact, driving habit and service preference.";
+
 const CHANGE_RULES: &str = r#"## Changes
 
 To change something, use the matching tool. A change tool only PROPOSES: the user sees a card, and nothing is written until they confirm it. If you cannot determine a required value, ask the user instead of guessing.
@@ -251,7 +302,7 @@ Guidelines:
 - Be concise and direct
 - If the data doesn't contain what the user asks about, say so honestly
 
-{lookups}You cannot change anything: you have no write actions. If the user asks you to log a service, add a vehicle, or correct an odometer reading, tell them it is done from the Garage screen.
+{lookups}{memory}You cannot change anything in the user's data: you have no write actions. If the user asks you to log a service, add a vehicle, or correct an odometer reading, tell them it is done from the Garage screen.
 
 Questions about budgets, expenses, accounts or net worth are handled by the Budget Helper agent. Point the user there rather than guessing.
 
@@ -259,6 +310,7 @@ Respond with plain text as normal.
 "#,
         scope_rule = SCOPE_RULE,
         lookups = render_lookup_section(spec.tools),
+        memory = render_memory_section(spec.tools, CAR_MEMORY_SUBJECT),
     );
 
     AgentPrompt {
@@ -281,10 +333,11 @@ Guidelines:
 
 Vehicle maintenance is handled by the Car Maintenance agent. If the user asks about vehicle servicing, say so and point them to it; do not guess.
 
-{lookups}{changes}For questions about your data, respond with plain text as normal.
+{lookups}{memory}{changes}For questions about your data, respond with plain text as normal.
 "#,
         scope_rule = SCOPE_RULE,
         lookups = render_lookup_section(spec.tools),
+        memory = render_memory_section(spec.tools, BUDGET_MEMORY_SUBJECT),
         changes = render_change_section(spec.actions),
     );
 
@@ -490,7 +543,7 @@ mod tests {
 
     /// The tool names a request may carry, for the dispatch site's own check.
     fn offered_tools(agent: &AgentSpec) -> BTreeSet<&'static str> {
-        tools::specs_for(agent)
+        tools::specs_for(agent, true)
             .iter()
             .map(|spec| spec.name)
             .collect()
@@ -737,6 +790,129 @@ mod tests {
     }
 
     /// Read-only in this step, so it carries no change rules and is told where writes happen.
+    fn note(
+        id: i64,
+        scope: crate::db::ai_memory::ScopeKind,
+        agent: Option<&str>,
+        text: &str,
+    ) -> crate::db::ai_memory::Memory {
+        crate::db::ai_memory::Memory {
+            id,
+            scope,
+            agent_id: agent.map(str::to_string),
+            content: text.to_string(),
+        }
+    }
+
+    /// What the database hands one agent: the shared notes and its own, never another agent's.
+    fn seen_by(agent: &str) -> VisibleMemories {
+        use crate::db::ai_memory::ScopeKind::{Agent, Shared};
+        let all = [
+            note(3, Shared, None, "Prefers short answers"),
+            note(12, Agent, Some("budget-helper"), "Saving for a Japan trip"),
+            note(
+                20,
+                Agent,
+                Some("car-maintenance"),
+                "Drives a lot every year",
+            ),
+        ];
+        VisibleMemories {
+            shared: all.iter().filter(|n| n.scope == Shared).cloned().collect(),
+            own: all
+                .iter()
+                .filter(|n| n.agent_id.as_deref() == Some(agent))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn notes_go_in_the_volatile_block_between_the_date_and_the_data_and_never_in_the_stable_one() {
+        let bare = build_system_prompt("budget-helper", "2026-12-09", "Accounts:\n", None).unwrap();
+        let with_notes = build_system_prompt("budget-helper", "2026-12-09", "Accounts:\n", None)
+            .unwrap()
+            .with_memories(&seen_by("budget-helper"));
+
+        assert_eq!(
+            with_notes.stable, bare.stable,
+            "the stable block is the same bytes for every user"
+        );
+        assert!(!with_notes.stable.contains("Japan"));
+        assert!(!with_notes
+            .stable
+            .contains("## What you know about the user"));
+
+        let volatile = &with_notes.volatile;
+        let date = volatile.find("Today's date is 2026-12-09.").unwrap();
+        let section = volatile.find("## What you know about the user").unwrap();
+        let heading = volatile.find("Current Financial Data:").unwrap();
+        assert!(date < section && section < heading);
+        assert!(volatile.contains("- [3] Prefers short answers"));
+        assert!(volatile.contains("- [12] Saving for a Japan trip"));
+        assert!(
+            !volatile.contains("Drives a lot"),
+            "another agent's note never reaches this prompt"
+        );
+    }
+
+    #[test]
+    fn a_prompt_has_no_memory_section_when_there_is_no_note_to_show() {
+        let bare = build_system_prompt("car-maintenance", "2026-12-09", "Cars:\n", None).unwrap();
+        let empty = build_system_prompt("car-maintenance", "2026-12-09", "Cars:\n", None)
+            .unwrap()
+            .with_memories(&VisibleMemories::default());
+
+        assert_eq!(empty.volatile, bare.volatile);
+        assert!(!empty.joined().contains("## What you know about the user"));
+    }
+
+    #[test]
+    fn each_agent_prompt_carries_its_own_notes_and_the_shared_ones_and_none_of_the_others() {
+        let budget = build_system_prompt("budget-helper", "2026-12-09", "x", None)
+            .unwrap()
+            .with_memories(&seen_by("budget-helper"))
+            .volatile;
+        let car = build_system_prompt("car-maintenance", "2026-12-09", "x", None)
+            .unwrap()
+            .with_memories(&seen_by("car-maintenance"))
+            .volatile;
+
+        assert!(budget.contains("Japan") && budget.contains("short answers"));
+        assert!(!budget.contains("Drives a lot"));
+        assert!(car.contains("Drives a lot") && car.contains("short answers"));
+        assert!(!car.contains("Japan"));
+    }
+
+    #[test]
+    fn the_trimmed_history_note_still_comes_right_after_the_date_when_notes_are_present() {
+        let parts = build_system_prompt("budget-helper", "2026-12-09", "x", None)
+            .unwrap()
+            .with_memories(&seen_by("budget-helper"));
+
+        let trimmed = &parts.blocks(true)[1].text;
+        let note_at = trimmed.find(HISTORY_TRIMMED_NOTE).unwrap();
+        assert!(note_at < trimmed.find("## What you know about the user").unwrap());
+        assert!(note_at > trimmed.find("Today's date is").unwrap());
+    }
+
+    #[test]
+    fn both_chat_agents_carry_the_memory_rules_in_their_stable_block_with_their_own_subject() {
+        let budget = budget_prompt();
+        let car = car_prompt();
+
+        for prompt in [&budget, &car] {
+            assert!(prompt.contains("## Memory"));
+            assert!(prompt.contains("When unsure, save it for this assistant only."));
+            assert!(prompt.contains("`search_conversations`"));
+            assert!(prompt.contains("If you have no `memory` tool, memory is turned off"));
+        }
+        assert!(budget.contains("every money fact"));
+        assert!(!budget.contains("every vehicle fact"));
+        assert!(car.contains("every vehicle fact"));
+        assert_eq!(render_memory_section(&["query_expenses"], "x"), "");
+    }
+
     #[test]
     fn the_car_agent_is_told_it_cannot_write() {
         let prompt = car_prompt();
@@ -804,7 +980,11 @@ mod tests {
         let budget = agents::spec("budget-helper").expect("spec");
         let car = agents::spec("car-maintenance").expect("spec");
 
-        assert!(budget.tools.iter().all(|tool| !car.tools.contains(tool)));
+        assert!(budget
+            .tools
+            .iter()
+            .filter(|tool| !tools::is_memory_feature(tool))
+            .all(|tool| !car.tools.contains(tool)));
         assert!(!car
             .context
             .contains(&crate::ai::context::ContextProviderId::BudgetCategories));

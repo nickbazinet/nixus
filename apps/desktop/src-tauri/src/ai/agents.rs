@@ -88,7 +88,7 @@ static AGENTS: &[AgentSpec] = &[
             ContextProviderId::Assets,
             ContextProviderId::IncomeThisMonth,
         ],
-        tools: &["query_expenses"],
+        tools: &["query_expenses", "search_conversations", "memory"],
         actions: &[
             "create_expense",
             "create_budget_category",
@@ -113,7 +113,12 @@ static AGENTS: &[AgentSpec] = &[
         kind: AgentKind::Chat,
         prompt: Some(build_car_maintenance_prompt),
         context: &[ContextProviderId::VehicleRoster],
-        tools: &["query_maintenance_status", "query_maintenance_history"],
+        tools: &[
+            "query_maintenance_status",
+            "query_maintenance_history",
+            "search_conversations",
+            "memory",
+        ],
         // Read-only on purpose: shipping the first second agent without a new write path means
         // this step cannot widen the blast radius while the action enforcement is still new.
         actions: &[],

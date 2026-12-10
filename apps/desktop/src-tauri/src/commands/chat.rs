@@ -21,11 +21,13 @@ use crate::ai::chat_stream::{
 use crate::ai::context;
 use crate::ai::tools::{self, Params, ToolKind};
 use crate::ai::{clone_provider, AiProvider, AiState};
+use crate::commands::ai_memory::{self as ai_memory_cmd, MemoryRun};
 use crate::commands::car_module_gate;
 use crate::commands::chat_proposal::{self, CategoryPlan};
 use crate::commands::chat_transcript::{self, LegacyStep, TranscriptSources};
 use crate::commands::home;
 use crate::db::account as account_db;
+use crate::db::ai_memory as ai_memory_db;
 use crate::db::asset as asset_db;
 use crate::db::audit as audit_db;
 use crate::db::budget as budget_db;
@@ -176,6 +178,24 @@ fn household_prompt_facts(
     Ok(Some(chat_ai::HouseholdPrompt {
         member_names: household_ai_db::member_labels(conn),
     }))
+}
+
+/// Whether the user's memory switch is on, and the notes this agent may see. Off, no note is read at
+/// all, so none can reach the prompt. Read from the open dataset: in household view that is the
+/// household's own notes.
+fn memories_for_prompt(
+    db_state: &State<DbState>,
+    agent_id: &str,
+) -> Result<(bool, ai_memory_db::VisibleMemories), AppError> {
+    let active = db_state.0.lock().map_err(|e| AppError::Database {
+        message: e.to_string(),
+    })?;
+    let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+
+    if !ai_memory_db::is_enabled(conn) {
+        return Ok((false, ai_memory_db::VisibleMemories::default()));
+    }
+    Ok((true, ai_memory_db::for_agent(conn, agent_id)?))
 }
 
 /// What a turn reads before it writes anything.
@@ -456,6 +476,8 @@ trait TurnPorts {
     fn store_answer(&self, text: &str) -> Result<(), AppError>;
 
     fn run_query(&self, name: &str, input: &Value) -> Result<QueryRun, AppError>;
+    /// One `memory` call: the note is changed at once and what it did comes back for the result row.
+    fn run_memory(&self, input: &Value) -> Result<MemoryRun, AppError>;
     /// Checks a proposal as the confirmed write would, read-only, and builds its card.
     fn check_proposal(&self, action_type: &str, input: &Value) -> Result<ActionPreview, AppError>;
 }
@@ -465,6 +487,8 @@ struct TurnPlan<'a> {
     agent: &'static AgentSpec,
     prompt: &'a PromptParts,
     attachment: Option<AiAttachment>,
+    /// The user's memory switch. Off, the memory tools are neither offered nor run.
+    memory_enabled: bool,
 }
 
 /// One model call's request, rebuilt from the history as it is now.
@@ -487,7 +511,7 @@ fn build_request(history: ChatHistory, plan: &TurnPlan<'_>, step: usize) -> Chat
         turns,
         system: plan.prompt.blocks(history.trimmed),
         attachment: plan.attachment.clone(),
-        tools: tools::specs_for(plan.agent),
+        tools: tools::specs_for(plan.agent, plan.memory_enabled),
     }
 }
 
@@ -507,6 +531,7 @@ fn error_result(id: &str, text: impl Into<String>) -> StoredResult {
         text: text.into(),
         summary: None,
         outcome: None,
+        memory: None,
     }
 }
 
@@ -526,8 +551,9 @@ fn parse_tool_input(input_json: &str) -> Option<Value> {
 }
 
 enum Settled {
-    /// Every tool use was answered: the model gets its results and continues.
-    Continue,
+    /// Every tool use was answered: the model gets its results and continues. `errors` is whether
+    /// any of the answers was a refusal or a failure.
+    Continue { errors: bool },
     /// A valid proposal is on screen and the turn waits for the user.
     Proposed,
 }
@@ -542,6 +568,7 @@ enum Settled {
 fn settle_step<P: TurnPorts>(
     ports: &P,
     agent: &AgentSpec,
+    memory_enabled: bool,
     uses: &[ToolUse],
     inputs: &[Option<Value>],
     started: &Mutex<HashSet<String>>,
@@ -559,7 +586,14 @@ fn settle_step<P: TurnPorts>(
             });
         }
     };
+    // A refused or failed `memory` call is not a step: the model reads why and tries again, and
+    // the user sees a note only when one was really saved.
+    let is_memory_call =
+        |tool_use: &ToolUse| tools::kind_of(&tool_use.name) == Some(ToolKind::Memory);
     let announce_error = |tool_use: &ToolUse| {
+        if is_memory_call(tool_use) {
+            return;
+        }
         announce_start(tool_use);
         emit(ChatStreamEvent::ToolFinished {
             call_id: tool_use.id.clone(),
@@ -572,6 +606,7 @@ fn settle_step<P: TurnPorts>(
     let allows = |name: &str| {
         tools::find(name).is_some()
             && (agent.tools.contains(&name) || agent.actions.contains(&name))
+            && (memory_enabled || !tools::is_memory_feature(name))
     };
     let proposes = |tool_use: &ToolUse| {
         tools::is_action(&tool_use.name) && agent.actions.contains(&tool_use.name.as_str())
@@ -617,6 +652,37 @@ fn settle_step<P: TurnPorts>(
             continue;
         }
 
+        if is_memory_call(tool_use) {
+            let remembered = match input {
+                None => Err(AppError::Validation {
+                    message: INVALID_TOOL_INPUT.to_string(),
+                    field: None,
+                }),
+                Some(input) => ports.run_memory(input),
+            };
+            match remembered {
+                Ok(run) => {
+                    emit(ChatStreamEvent::MemoryChanged {
+                        call_id: tool_use.id.clone(),
+                        action: run.change.action,
+                        scope: run.change.scope,
+                    });
+                    results[index] = Some(StoredResult {
+                        id: tool_use.id.clone(),
+                        is_error: false,
+                        text: run.text,
+                        summary: None,
+                        outcome: None,
+                        memory: Some(run.change),
+                    });
+                }
+                Err(error) => {
+                    results[index] = Some(error_result(&tool_use.id, safe_message(&error)));
+                }
+            }
+            continue;
+        }
+
         announce_start(tool_use);
         let ran = match input {
             None => Err(AppError::Validation {
@@ -639,6 +705,7 @@ fn settle_step<P: TurnPorts>(
                     text: run.text,
                     summary: Some(run.summary),
                     outcome: None,
+                    memory: None,
                 });
             }
             Err(error) => {
@@ -649,6 +716,7 @@ fn settle_step<P: TurnPorts>(
     }
 
     let answered: Vec<StoredResult> = results.into_iter().flatten().collect();
+    let errors = answered.iter().any(|result| result.is_error);
     if !answered.is_empty() {
         ports.store_results(answered)?;
     }
@@ -662,7 +730,7 @@ fn settle_step<P: TurnPorts>(
             });
             Ok(Settled::Proposed)
         }
-        None => Ok(Settled::Continue),
+        None => Ok(Settled::Continue { errors }),
     }
 }
 
@@ -682,8 +750,9 @@ async fn run_steps<P: TurnPorts>(
             text: text.to_string(),
         }),
         AiEvent::ToolUseStarted { id, name } => {
-            let is_lookup =
-                tools::kind_of(name) == Some(ToolKind::Query) && plan.agent.tools.contains(&name);
+            let is_lookup = tools::kind_of(name) == Some(ToolKind::Query)
+                && plan.agent.tools.contains(&name)
+                && (plan.memory_enabled || !tools::is_memory_feature(name));
             let first = started
                 .lock()
                 .map(|mut seen| seen.insert(id.to_string()))
@@ -722,8 +791,17 @@ async fn run_steps<P: TurnPorts>(
             .iter()
             .map(|tool_use| parse_tool_input(&tool_use.input_json))
             .collect();
+        // A reply that answers in full and only saves or changes notes needs no second call just to
+        // acknowledge them: the answer is its own `chat` row (the exchange behind it is hidden from
+        // the next turn's history by the newer row), so its text is not stored twice.
+        let answers_with_notes = !reply.text.trim().is_empty()
+            && reply.tool_uses.iter().all(|tool_use| {
+                plan.memory_enabled
+                    && plan.agent.tools.contains(&tool_use.name.as_str())
+                    && tools::kind_of(&tool_use.name) == Some(ToolKind::Memory)
+            });
         ports.store_call(
-            &reply.text,
+            if answers_with_notes { "" } else { &reply.text },
             reply
                 .tool_uses
                 .iter()
@@ -741,15 +819,32 @@ async fn run_steps<P: TurnPorts>(
             tools::is_action(&tool_use.name) && plan.agent.actions.contains(&tool_use.name.as_str())
         });
         // A lookup asked for on the last call has no call left to answer it, so it is not run. A
-        // proposal needs no further call, so it is still checked and shown.
-        if last_call && !proposes {
+        // proposal needs no further call, so it is still checked and shown, and so is a note
+        // beside a full answer.
+        if last_call && !proposes && !answers_with_notes {
             return Ok(FinishReason::LookupLimit);
         }
 
-        match settle_step(ports, plan.agent, &reply.tool_uses, &inputs, &started, emit)? {
+        let settled = settle_step(
+            ports,
+            plan.agent,
+            plan.memory_enabled,
+            &reply.tool_uses,
+            &inputs,
+            &started,
+            emit,
+        )?;
+        match settled {
             Settled::Proposed => return Ok(FinishReason::Completed),
-            Settled::Continue if last_call => return Ok(FinishReason::LookupLimit),
-            Settled::Continue => {}
+            // Every note was saved: the answer beside the call is the end of the turn. A refused
+            // one (a shared note with an amount, a full list) falls through to the next call
+            // instead, so the model can read why and save it elsewhere.
+            Settled::Continue { errors: false } if answers_with_notes => {
+                ports.store_answer(&reply.text)?;
+                return Ok(FinishReason::Completed);
+            }
+            Settled::Continue { .. } if last_call => return Ok(FinishReason::LookupLimit),
+            Settled::Continue { .. } => {}
         }
     }
 
@@ -815,7 +910,22 @@ impl TurnPorts for DbPorts<'_, '_> {
     }
 
     fn run_query(&self, name: &str, input: &Value) -> Result<QueryRun, AppError> {
+        if name == tools::SEARCH_CONVERSATIONS_TOOL {
+            let active = self.db_state.0.lock().map_err(|e| AppError::Database {
+                message: e.to_string(),
+            })?;
+            let conn = active.conn.as_ref().ok_or(AppError::NotConfigured)?;
+            let (text, summary) = ai_memory_cmd::run_search_tool(conn, self.conv_id, input)?;
+            return Ok(QueryRun { text, summary });
+        }
         run_lookup(self.db_state, name, input)
+    }
+
+    fn run_memory(&self, input: &Value) -> Result<MemoryRun, AppError> {
+        let active = self.db_state.0.lock().map_err(|e| AppError::Database {
+            message: e.to_string(),
+        })?;
+        ai_memory_cmd::run_memory_tool(&active, self.conv_id, input)
     }
 
     fn check_proposal(&self, action_type: &str, input: &Value) -> Result<ActionPreview, AppError> {
@@ -840,7 +950,9 @@ async fn run_model_loop(
     let context = build_context(&db_state, agent_id)?;
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let household = household_prompt_facts(&db_state)?;
-    let prompt = chat_ai::build_system_prompt(agent_id, &today, &context, household.as_ref())?;
+    let (memory_enabled, memories) = memories_for_prompt(&db_state, agent_id)?;
+    let prompt = chat_ai::build_system_prompt(agent_id, &today, &context, household.as_ref())?
+        .with_memories(&memories);
 
     let ports = DbPorts {
         db_state: &db_state,
@@ -852,6 +964,7 @@ async fn run_model_loop(
         agent: spec,
         prompt: &prompt,
         attachment,
+        memory_enabled,
     };
 
     run_steps(&ports, &plan, emit).await
@@ -1679,6 +1792,7 @@ fn proposal_result_row(tool_use_id: &str, outcome: ActionOutcome, text: &str) ->
         text: text.to_string(),
         summary: None,
         outcome: Some(outcome),
+        memory: None,
     }])
 }
 
@@ -3275,6 +3389,7 @@ mod tests_turn_loop {
         sent: Mutex<Vec<Sent>>,
         queries: Mutex<Vec<String>>,
         proposals: Mutex<Vec<String>>,
+        memory_calls: Mutex<Vec<Value>>,
     }
 
     impl FakePorts {
@@ -3286,6 +3401,7 @@ mod tests_turn_loop {
                 sent: Mutex::new(Vec::new()),
                 queries: Mutex::new(Vec::new()),
                 proposals: Mutex::new(Vec::new()),
+                memory_calls: Mutex::new(Vec::new()),
             };
             ports.push("user", "how did I spend?", "chat");
             ports
@@ -3391,6 +3507,32 @@ mod tests_turn_loop {
             })
         }
 
+        /// A shared note with `"refuse"` in it is turned down the way the real check would.
+        fn run_memory(&self, input: &Value) -> Result<MemoryRun, AppError> {
+            self.memory_calls.lock().unwrap().push(input.clone());
+            let shared = input.get("scope") == Some(&json!("shared"));
+            if shared && input.to_string().contains("refuse") {
+                return Err(AppError::Validation {
+                    message: ai_memory_db::SHARED_REFUSED.to_string(),
+                    field: None,
+                });
+            }
+            Ok(MemoryRun {
+                text: "Saved as 17.".to_string(),
+                change: crate::ai::memory::MemoryChange {
+                    action: crate::ai::memory::MemoryAction::Add,
+                    scope: if shared {
+                        ai_memory_db::ScopeKind::Shared
+                    } else {
+                        ai_memory_db::ScopeKind::Agent
+                    },
+                    note_id: 17,
+                    previous: None,
+                    undone: false,
+                },
+            })
+        }
+
         fn check_proposal(
             &self,
             action_type: &str,
@@ -3435,8 +3577,26 @@ mod tests_turn_loop {
         AiReply::text_only(text.to_string())
     }
 
+    fn remember(id: &str, input_json: &str) -> ToolUse {
+        ToolUse {
+            id: id.to_string(),
+            name: "memory".to_string(),
+            input_json: input_json.to_string(),
+        }
+    }
+
+    const KEEP_SHORT: &str = r#"{"action":"add","scope":"shared","content":"keeps answers short"}"#;
+
     /// Runs the loop and returns how it ended with the events it emitted, as short labels.
     fn drive(ports: &FakePorts, attachment: bool) -> (FinishReason, Vec<String>) {
+        drive_with_memory(ports, attachment, true)
+    }
+
+    fn drive_with_memory(
+        ports: &FakePorts,
+        attachment: bool,
+        memory_enabled: bool,
+    ) -> (FinishReason, Vec<String>) {
         let prompt =
             chat_ai::build_system_prompt(ports.agent.id, "2026-12-09", "data", None).unwrap();
         let plan = TurnPlan {
@@ -3446,6 +3606,7 @@ mod tests_turn_loop {
                 format: crate::ai::backend::AiDocumentFormat::Csv,
                 bytes: vec![1],
             }),
+            memory_enabled,
         };
         let events = Mutex::new(Vec::<String>::new());
         let emit = |event: ChatStreamEvent| {
@@ -3459,6 +3620,11 @@ mod tests_turn_loop {
                     if is_error { "error" } else { "ok" }
                 ),
                 ChatStreamEvent::ActionProposed { call_id, .. } => format!("proposed:{call_id}"),
+                ChatStreamEvent::MemoryChanged {
+                    call_id,
+                    action,
+                    scope,
+                } => format!("memory:{call_id}:{action:?}:{scope:?}"),
                 ChatStreamEvent::StepStarted => "step".to_string(),
                 other => format!("{other:?}"),
             })
@@ -3619,6 +3785,157 @@ mod tests_turn_loop {
             vec!["a", "b"]
         );
         assert_eq!(rows.len(), 4, "one results row, not one per lookup");
+    }
+
+    #[test]
+    fn notes_beside_a_full_answer_end_the_turn_after_one_model_call() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![asks(
+                "Got it, short answers.",
+                vec![remember("m1", KEEP_SHORT)],
+            )],
+        );
+
+        let (reason, events) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(
+            ports.sent.lock().unwrap().len(),
+            1,
+            "no call to acknowledge a save"
+        );
+        assert_eq!(events, vec!["text", "memory:m1:Add:Shared"]);
+        assert_eq!(
+            ports.kinds(),
+            vec!["chat", "tool_call", "tool_result", "chat"]
+        );
+
+        let rows = ports.rows.lock().unwrap();
+        let call = decode_call(&rows[1].content).unwrap();
+        assert_eq!(call.text, "", "the answer is stored once, as the chat row");
+        assert_eq!(rows[3].content, "Got it, short answers.");
+        let stored = decode_results(&rows[2].content).unwrap().results;
+        assert_eq!(stored[0].memory.as_ref().unwrap().note_id, 17);
+        assert!(stored[0].summary.is_none());
+    }
+
+    #[test]
+    fn a_note_beside_a_lookup_or_without_an_answer_keeps_the_loop_going() {
+        let with_lookup = FakePorts::new(
+            "budget-helper",
+            vec![
+                asks("Checking.", vec![remember("m1", KEEP_SHORT), lookup("q")]),
+                answer("You spent $40."),
+            ],
+        );
+        let (reason, events) = drive(&with_lookup, false);
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(with_lookup.sent.lock().unwrap().len(), 2);
+        assert!(events.contains(&"memory:m1:Add:Shared".to_string()));
+        assert!(events.contains(&"finished:q:ok".to_string()));
+
+        let silent = FakePorts::new(
+            "budget-helper",
+            vec![asks("", vec![remember("m1", KEEP_SHORT)]), answer("Noted.")],
+        );
+        let (reason, _) = drive(&silent, false);
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(
+            silent.sent.lock().unwrap().len(),
+            2,
+            "there is no answer yet"
+        );
+    }
+
+    #[test]
+    fn a_refused_note_goes_back_to_the_model_which_then_saves_it_for_the_assistant() {
+        let refuse = r#"{"action":"add","scope":"shared","content":"refuse this"}"#;
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![
+                asks("Got it.", vec![remember("m1", refuse)]),
+                asks(
+                    "Saved for you only.",
+                    vec![remember(
+                        "m2",
+                        r#"{"action":"add","scope":"assistant","content":"x"}"#,
+                    )],
+                ),
+            ],
+        );
+
+        let (reason, events) = drive(&ports, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        assert_eq!(ports.sent.lock().unwrap().len(), 2);
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.starts_with("started:") || event.contains("error")),
+            "a refused note is not a step the user sees: {events:?}"
+        );
+        let seen = result_texts(&last_turn(&ports, 1));
+        assert_eq!(seen, vec![(true, ai_memory_db::SHARED_REFUSED.to_string())]);
+        assert!(events.contains(&"memory:m2:Add:Agent".to_string()));
+        assert_eq!(
+            ports.rows.lock().unwrap().last().unwrap().content,
+            "Saved for you only."
+        );
+    }
+
+    #[test]
+    fn with_memory_off_no_memory_tool_is_offered_and_one_that_is_called_anyway_is_refused() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![
+                asks(
+                    "Got it.",
+                    vec![
+                        remember("m1", KEEP_SHORT),
+                        ToolUse {
+                            id: "s1".to_string(),
+                            name: "search_conversations".to_string(),
+                            input_json: r#"{"query":"japan"}"#.to_string(),
+                        },
+                    ],
+                ),
+                answer("I can't save notes right now."),
+            ],
+        );
+
+        let (reason, events) = drive_with_memory(&ports, false, false);
+
+        assert_eq!(reason, FinishReason::Completed);
+        for sent in ports.sent.lock().unwrap().iter() {
+            assert!(!sent.tool_names.contains(&"memory"));
+            assert!(!sent.tool_names.contains(&"search_conversations"));
+            assert!(sent.tool_names.contains(&"query_expenses"));
+        }
+        assert!(ports.memory_calls.lock().unwrap().is_empty());
+        assert!(ports.queries.lock().unwrap().is_empty());
+        assert!(!events.iter().any(|event| event.starts_with("memory:")));
+        let seen = result_texts(&last_turn(&ports, 1));
+        assert_eq!(seen.len(), 2);
+        assert!(seen
+            .iter()
+            .all(|(is_error, text)| *is_error && text.contains("not available")));
+    }
+
+    #[test]
+    fn a_note_beside_a_proposal_is_not_run() {
+        let ports = FakePorts::new(
+            "budget-helper",
+            vec![asks(
+                "Here is a card.",
+                vec![action("p", "{}"), remember("m1", KEEP_SHORT)],
+            )],
+        );
+
+        let (_, events) = drive(&ports, false);
+
+        assert!(ports.memory_calls.lock().unwrap().is_empty());
+        assert_eq!(events.last().unwrap(), "proposed:p");
     }
 
     #[test]

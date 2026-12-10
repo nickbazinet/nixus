@@ -16,6 +16,7 @@ use std::collections::HashSet;
 
 use crate::ai::backend::{AiBlock, AiRole, AiTurn};
 use crate::ai::chat_stream::ToolSummary;
+use crate::ai::memory::MemoryChange;
 use crate::ai::tools;
 use crate::db::chat::ChatMessage;
 
@@ -61,6 +62,9 @@ pub struct StoredResult {
     pub summary: Option<ToolSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ActionOutcome>,
+    /// A `memory` call that changed a note: what an Undo reverts. Only these results carry one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryChange>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -331,6 +335,7 @@ mod tests {
                         text: text.to_string(),
                         summary: None,
                         outcome: None,
+                        memory: None,
                     })
                     .collect(),
             ),
@@ -539,6 +544,7 @@ mod tests {
                 text: "Done.".to_string(),
                 summary: None,
                 outcome: Some(ActionOutcome::Confirmed),
+                memory: None,
             },
             StoredResult {
                 id: "b".to_string(),
@@ -550,6 +556,7 @@ mod tests {
                     truncated: false,
                 }),
                 outcome: None,
+                memory: None,
             },
         ]);
         assert!(encoded.starts_with(V1_PREFIX));

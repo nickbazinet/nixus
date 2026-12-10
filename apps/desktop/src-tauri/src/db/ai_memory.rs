@@ -16,8 +16,13 @@ use std::sync::LazyLock;
 
 use crate::ai::agents::{self, AgentKind};
 use crate::db::audit as audit_db;
+use crate::db::config;
 use crate::db::ActiveDataset;
 use crate::error::AppError;
+
+/// The preference that switches memory on and off. A user setting, so it syncs like the others,
+/// and it lives in the open dataset's `config`: a household dataset keeps its own value.
+pub const ENABLED_KEY: &str = "ai_memory_enabled";
 
 pub const MAX_SHARED_MEMORIES: i64 = 20;
 pub const MAX_MEMORIES_PER_AGENT: i64 = 50;
@@ -93,6 +98,11 @@ impl VisibleMemories {
     pub fn is_empty(&self) -> bool {
         self.shared.is_empty() && self.own.is_empty()
     }
+}
+
+/// On unless the user turned it off. Turning it off deletes nothing.
+pub fn is_enabled(conn: &Connection) -> bool {
+    config::get(conn, ENABLED_KEY).as_deref() != Some("false")
 }
 
 fn refused(message: impl Into<String>) -> AppError {

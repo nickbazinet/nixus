@@ -12,6 +12,7 @@ pub mod hosted_bedrock;
 #[cfg(test)]
 mod hosted_e2e;
 pub mod hosted_state;
+pub mod memory;
 pub mod project_advice;
 /// Story 40.3's acceptance criteria: the assistant in household view.
 #[cfg(test)]

@@ -19,7 +19,9 @@ use serde_json::Value;
 use crate::ai::action_preview::ActionPreview;
 use crate::ai::chat_rows::{self, ActionOutcome};
 use crate::ai::chat_stream::ToolSummary;
+use crate::ai::memory::MemoryAction;
 use crate::ai::tools;
+use crate::db::ai_memory::ScopeKind;
 use crate::db::chat::ChatMessage;
 
 /// Where a proposal stands. `Pending` is the only one that can still be confirmed.
@@ -61,6 +63,14 @@ pub enum TranscriptPart {
         action_type: String,
         preview: Option<ActionPreview>,
         state: ProposalState,
+    },
+    /// A note was saved, rewritten or deleted. Carries no content: the answer already says it.
+    /// Always the last part of its message, so it reads as a quiet line under the answer.
+    Memory {
+        call_id: String,
+        action: MemoryAction,
+        scope: ScopeKind,
+        undone: bool,
     },
     /// The answer stopped because the model still wanted a lookup after its last permitted call.
     LookupLimit,
@@ -117,6 +127,9 @@ pub fn build_transcript(
     let mut pending_note: Option<ActionOutcome> = None;
     let mut legacy_call: Option<&str> = None;
     let mut answered: HashSet<String> = HashSet::new();
+    // Which message each `memory` call belongs to. A call has no part of its own until a result
+    // says a note really changed, and an undo finds that part again through here.
+    let mut memory_calls: HashMap<String, usize> = HashMap::new();
 
     fn open_message(
         messages: &mut Vec<TranscriptMessage>,
@@ -166,6 +179,10 @@ pub fn build_transcript(
                             .push(TranscriptPart::Text { text: call.text });
                     }
                     for tool_use in call.tool_uses {
+                        if tools::kind_of(&tool_use.name) == Some(tools::ToolKind::Memory) {
+                            memory_calls.insert(tool_use.id, index);
+                            continue;
+                        }
                         let part = if tools::is_action(&tool_use.name) {
                             TranscriptPart::Proposal {
                                 call_id: tool_use.id.clone(),
@@ -201,6 +218,12 @@ pub fn build_transcript(
                             pending_note = Some(outcome);
                         }
                         answered.insert(result.id.clone());
+                        if let Some(change) = &result.memory {
+                            if let Some(&index) = memory_calls.get(&result.id) {
+                                settle_memory(&mut messages[index], &result.id, change, row.id);
+                            }
+                            continue;
+                        }
                         let Some(slot) = slots.get(&result.id) else {
                             continue;
                         };
@@ -257,6 +280,10 @@ pub fn build_transcript(
                     messages[index].parts.push(TranscriptPart::Text {
                         text: row.content.clone(),
                     });
+                    // A note was saved before the answer was written down, and reads under it.
+                    messages[index]
+                        .parts
+                        .sort_by_key(|part| matches!(part, TranscriptPart::Memory { .. }));
                     open = None;
                     legacy_call = None;
                 }
@@ -271,6 +298,38 @@ pub fn build_transcript(
     }
 
     messages
+}
+
+/// A `memory` result: the line it leaves, or its being undone. A refusal leaves nothing.
+fn settle_memory(
+    message: &mut TranscriptMessage,
+    call_id: &str,
+    change: &crate::ai::memory::MemoryChange,
+    row_id: i64,
+) {
+    if change.undone {
+        for part in &mut message.parts {
+            if let TranscriptPart::Memory {
+                call_id: id,
+                undone,
+                ..
+            } = part
+            {
+                if id == call_id {
+                    *undone = true;
+                }
+            }
+        }
+        return;
+    }
+
+    message.parts.push(TranscriptPart::Memory {
+        call_id: call_id.to_string(),
+        action: change.action,
+        scope: change.scope,
+        undone: false,
+    });
+    message.id = row_id;
 }
 
 /// A lookup that was asked for and never answered did not run: the turn ran out of permitted calls.
@@ -337,6 +396,7 @@ mod tests {
                     truncated: false,
                 }),
                 outcome: None,
+                memory: None,
             }]),
             "tool_result",
         )
@@ -352,6 +412,31 @@ mod tests {
                 text: "t".to_string(),
                 summary: None,
                 outcome: Some(outcome),
+                memory: None,
+            }]),
+            "tool_result",
+        )
+    }
+
+    fn memory_result(id: i64, tool_id: &str, undone: bool, is_error: bool) -> ChatMessage {
+        use crate::ai::memory::{MemoryAction, MemoryChange};
+
+        row(
+            id,
+            "user",
+            &encode_results(vec![StoredResult {
+                id: tool_id.to_string(),
+                is_error,
+                text: "t".to_string(),
+                summary: None,
+                outcome: None,
+                memory: (!is_error).then_some(MemoryChange {
+                    action: MemoryAction::Add,
+                    scope: ScopeKind::Shared,
+                    note_id: 9,
+                    previous: None,
+                    undone,
+                }),
             }]),
             "tool_result",
         )
@@ -381,6 +466,8 @@ mod tests {
                 TranscriptPart::Tool { is_error: true, .. } => "error",
                 TranscriptPart::Tool { .. } => "tool",
                 TranscriptPart::Proposal { .. } => "proposal",
+                TranscriptPart::Memory { undone: true, .. } => "undone",
+                TranscriptPart::Memory { .. } => "memory",
                 TranscriptPart::LookupLimit => "limit",
             })
             .collect()
@@ -404,6 +491,36 @@ mod tests {
         };
         assert_eq!(summary.row_count, 12);
         assert_eq!(shown[1].id, 6);
+    }
+
+    #[test]
+    fn a_saved_note_is_a_line_under_the_answer_after_a_reload_and_an_undo_marks_it() {
+        let saved = [
+            row(1, "user", "keep answers short", "chat"),
+            call(2, "", &[("m", "memory")]),
+            memory_result(3, "m", false, false),
+            row(4, "assistant", "Got it.", "chat"),
+        ];
+
+        let shown = transcript(&saved);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(kinds(&shown[1]), vec!["text", "memory"]);
+        assert_eq!(shown[1].id, 4);
+
+        let undone = transcript(&[&saved[..], &[memory_result(5, "m", true, false)]].concat());
+        assert_eq!(kinds(&undone[1]), vec!["text", "undone"]);
+    }
+
+    #[test]
+    fn a_refused_note_leaves_no_line_and_no_step() {
+        let shown = transcript(&[
+            row(1, "user", "I save $5,000", "chat"),
+            call(2, "", &[("m", "memory")]),
+            memory_result(3, "m", false, true),
+            row(4, "assistant", "Noted.", "chat"),
+        ]);
+
+        assert_eq!(kinds(&shown[1]), vec!["text"]);
     }
 
     #[test]
