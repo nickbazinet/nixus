@@ -101,7 +101,11 @@ mod ceiling {
     use std::time::Duration;
 
     pub const SINGLE_INSERT_RATIO: f64 = 7.0;
-    pub const IMPORT_RATIO: f64 = 70.0;
+    // The recorded debug ratio is ~40x, but the OFF side is only ~2 ms and the ON side runs for
+    // ~140 ms under a saturated `cargo test`, so one slow ON run on a macOS CI runner read 73x
+    // against the old 70x. 100x still trips on a doubled capture cost; the release gate is the
+    // precise one.
+    pub const IMPORT_RATIO: f64 = 100.0;
     pub const SINGLE_INSERT_OVERHEAD: Option<Duration> = None;
     pub const IMPORT_OVERHEAD: Option<Duration> = None;
 }
