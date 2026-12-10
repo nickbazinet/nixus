@@ -185,33 +185,6 @@ export function YourDataSettings() {
         />
       </SettingsSection>
 
-      {/* The warning sits above the control rather than inside a confirm dialog after the fact:
-        * "restore replaces everything" is the thing to know before choosing a file, not after. */}
-      <SettingsSection heading={t("settings.sectionRestore")} icon={RotateCcw}>
-        <div className="px-card-pad pt-4">
-          <Alert variant="caution">
-            <AlertTitle>{t("settings.restoreWarningTitle")}</AlertTitle>
-            <AlertDescription>{t("settings.restoreWarningBody")}</AlertDescription>
-          </Alert>
-        </div>
-        <SettingRow
-          title={t("settings.restoreTitle")}
-          description={t("settings.restoreBody")}
-          control={
-            <Button
-              variant="outline"
-              onClick={handleRestore}
-              disabled={busy}
-              aria-disabled={busy || undefined}
-              data-testid="your-data-restore"
-            >
-              {restoring ? t("settings.restoring") : t("settings.restoreAction")}
-            </Button>
-          }
-          data-testid="setting-restore"
-        />
-      </SettingsSection>
-
       <SettingsSection heading={t("settings.sectionTemplates")} icon={LayoutTemplate}>
         {starterTemplates.isPending ? (
           <SettingRow
@@ -292,6 +265,33 @@ export function YourDataSettings() {
       </SettingsSection>
 
       <SyncSettings />
+
+      {/* The warning sits above the control rather than inside a confirm dialog after the fact:
+        * "restore replaces everything" is the thing to know before choosing a file, not after. */}
+      <SettingsSection heading={t("settings.sectionRestore")} icon={RotateCcw}>
+        <div className="px-card-pad pt-4">
+          <Alert variant="caution">
+            <AlertTitle>{t("settings.restoreWarningTitle")}</AlertTitle>
+            <AlertDescription>{t("settings.restoreWarningBody")}</AlertDescription>
+          </Alert>
+        </div>
+        <SettingRow
+          title={t("settings.restoreTitle")}
+          description={t("settings.restoreBody")}
+          control={
+            <Button
+              variant="outline"
+              onClick={handleRestore}
+              disabled={busy}
+              aria-disabled={busy || undefined}
+              data-testid="your-data-restore"
+            >
+              {restoring ? t("settings.restoring") : t("settings.restoreAction")}
+            </Button>
+          }
+          data-testid="setting-restore"
+        />
+      </SettingsSection>
 
       <RecentlyDeletedSettings />
 
