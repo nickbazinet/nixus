@@ -23,6 +23,16 @@ const SECTION_ITEMS: { id: SettingsSectionId; labelKey: string }[] = [
   { id: "about", labelKey: "settings.navAbout" },
 ];
 
+type SettingsNavItem = { id: SettingsSubNavId; labelKey: string };
+
+/** Household reads right after General: it is a route of its own, but one of the first things a
+ * member looks for. */
+const NAV_ITEMS: SettingsNavItem[] = [
+  SECTION_ITEMS[0],
+  { id: "household", labelKey: "household.settingsNav" },
+  ...SECTION_ITEMS.slice(1),
+];
+
 export function SettingsSubNav({ active }: { readonly active: SettingsSubNavId }) {
   const { t } = useTranslation();
 
@@ -32,30 +42,25 @@ export function SettingsSubNav({ active }: { readonly active: SettingsSubNavId }
       className="mb-section-gap"
       data-testid="settings-sub-nav"
     >
-      {SECTION_ITEMS.map((item) => (
+      {NAV_ITEMS.map((item) => (
         <SegmentedNavItem
           key={item.id}
           active={item.id === active}
           render={
-            <Link
-              to="/settings/ai-provider"
-              search={{ section: item.id }}
-              data-testid={`settings-nav-${item.id}`}
-            />
+            item.id === "household" ? (
+              <Link to="/settings/household" data-testid="settings-nav-household" />
+            ) : (
+              <Link
+                to="/settings/ai-provider"
+                search={{ section: item.id }}
+                data-testid={`settings-nav-${item.id}`}
+              />
+            )
           }
         >
           {t(item.labelKey)}
         </SegmentedNavItem>
       ))}
-
-      <SegmentedNavItem
-        active={active === "household"}
-        render={
-          <Link to="/settings/household" data-testid="settings-nav-household" />
-        }
-      >
-        {t("household.settingsNav")}
-      </SegmentedNavItem>
     </SegmentedNav>
   );
 }
