@@ -8,6 +8,7 @@ import { useActiveProfile } from "@/hooks/useDatasets";
 import { BillingUpgradeAction } from "@/components/billing/BillingUpgradeAction";
 import { HOSTED_AI_CAPABILITY, lacksCapability } from "@/lib/billing";
 import { CredentialsForm } from "./CredentialsForm";
+import { MemorySettings } from "./MemorySettings";
 
 export function ReadingStatementsSettings() {
   const { t } = useTranslation();
@@ -81,6 +82,8 @@ export function ReadingStatementsSettings() {
       )}
 
       <CredentialsForm />
+
+      <MemorySettings />
     </div>
   );
 }

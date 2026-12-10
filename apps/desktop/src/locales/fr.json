@@ -977,7 +977,7 @@
   "import.notConfiguredBody": "La lecture des relevés utilise un service d'IA pour lequel vous fournissez une clé. Votre relevé y est envoyé pour être lu, et tout le reste de Nixus fonctionne sans cela.",
   "import.setUpReading": "Configurer dans les réglages",
   "settings.navGeneral": "Général",
-  "settings.navReadingStatements": "Lecture des relevés",
+  "settings.navReadingStatements": "Intelligence",
   "settings.navYourData": "Vos données",
   "settings.navAbout": "À propos",
   "settings.subNavLabel": "Sections des réglages",

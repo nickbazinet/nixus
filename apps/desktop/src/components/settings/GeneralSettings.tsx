@@ -3,7 +3,6 @@ import { useTheme } from "next-themes";
 import { EyeOff, Palette } from "lucide-react";
 import { Switch } from "@nixus/shared";
 import { useValuesHidden } from "@/contexts/ValuesVisibilityContext";
-import { MemorySettings } from "./MemorySettings";
 import { SettingRow, SettingsSection, SegmentedControl } from "./SettingRow";
 
 const THEME_VALUES = ["light", "dark", "system"] as const;
@@ -79,8 +78,6 @@ export function GeneralSettings() {
           data-testid="setting-hide-amounts"
         />
       </SettingsSection>
-
-      <MemorySettings />
     </div>
   );
 }

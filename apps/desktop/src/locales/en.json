@@ -977,7 +977,7 @@
   "import.notConfiguredBody": "Reading statements uses an AI service you supply a key for. Your statement is sent there to be read, and everything else in Nixus works without it.",
   "import.setUpReading": "Set this up in Settings",
   "settings.navGeneral": "General",
-  "settings.navReadingStatements": "Reading statements",
+  "settings.navReadingStatements": "Intelligence",
   "settings.navYourData": "Your data",
   "settings.navAbout": "About",
   "settings.subNavLabel": "Settings sections",
